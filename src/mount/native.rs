@@ -10,10 +10,12 @@ fn run(cmd: &mut Command) -> io::Result<()> {
 #[cfg(target_os = "macos")]
 pub fn attach(host: &str, url: &str, rw: bool) -> io::Result<std::path::PathBuf> {
     use std::os::unix::fs::DirBuilderExt;
+    // AlreadyExists marks what a restart cannot fix; the worker stops on it.
+    let taken = |msg| io::Error::new(io::ErrorKind::AlreadyExists, msg);
     let profile = crate::profile::default_dir()?;
     let parent = profile
         .parent()
-        .ok_or_else(crate::invalid)?
+        .ok_or_else(|| taken("No home folder"))?
         .join("PortRipple");
     let first = match std::fs::DirBuilder::new().mode(0o700).create(&parent) {
         Ok(()) => true,
@@ -21,7 +23,7 @@ pub fn attach(host: &str, url: &str, rw: bool) -> io::Result<std::path::PathBuf>
         Err(e) => return Err(e),
     };
     if parent.is_symlink() {
-        return Err(crate::invalid());
+        return Err(taken("Unsafe mount folder"));
     }
     let label = crate::desktop::files::volume_label(&profile, host, rw);
 
@@ -29,14 +31,21 @@ pub fn attach(host: &str, url: &str, rw: bool) -> io::Result<std::path::PathBuf>
     // A failed mount or a reboot can leave an empty mount point behind.
     // Never reuse a symlink, a populated folder or an active volume.
     let stamp = profile.join(format!("volume-{host}.id"));
-    // AlreadyExists marks what a restart cannot fix; the worker stops on it.
-    let taken = |msg| io::Error::new(io::ErrorKind::AlreadyExists, msg);
-    if let Some(source) = mount_source(&path)? {
-        // A worker that died leaves its volume mounted. Remove only our own
-        // dead loopback volume, and never force it.
-        if !abandoned(&source) || run(Command::new("/sbin/umount").arg(&path)).is_err() {
+    // A worker that died leaves its volume mounted. Remove only our own dead
+    // loopback volume, never by force: while a program still holds it, wait.
+    let mut logged = false;
+    while let Some(source) = mount_source(&path)? {
+        if !abandoned(&source) {
             return Err(taken("Already mounted"));
         }
+        if run(Command::new("/sbin/umount").arg(&path)).is_ok() {
+            break;
+        }
+        if !logged {
+            eprintln!("PortRipple {host}: the old volume is in use. Waiting for it to close");
+            logged = true;
+        }
+        std::thread::sleep(std::time::Duration::from_secs(10));
     }
     if path.try_exists()? {
         use std::os::unix::fs::MetadataExt;
@@ -52,7 +61,7 @@ pub fn attach(host: &str, url: &str, rw: bool) -> io::Result<std::path::PathBuf>
     {
         use std::os::unix::fs::MetadataExt;
         if stamp.is_symlink() {
-            return Err(crate::invalid());
+            return Err(taken("Unsafe mount record"));
         }
         let mut id = tempfile::NamedTempFile::new_in(&profile)?;
         use std::io::Write;

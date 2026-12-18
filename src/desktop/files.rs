@@ -14,6 +14,8 @@ const SAVE: [&str; 5] = [
 ];
 const CREATE: [&str; 5] = ["共享目录", "共享目錄", "Share folder", "共有する", "공유"];
 const MOUNT: [&str; 5] = ["挂载", "掛載", "Mount", "マウント", "마운트"];
+#[cfg(target_os = "macos")]
+const UNMOUNT: [&str; 5] = ["卸载", "卸載", "Unmount", "解除", "해제"];
 const OPEN: [&str; 5] = ["浏览", "瀏覽", "Browse", "開く", "열기"];
 const UP: [&str; 5] = ["上一级", "上一層", "Up", "上へ", "상위 폴더"];
 const GET: [&str; 5] = ["下载", "下載", "Download", "保存", "다운로드"];
@@ -96,10 +98,15 @@ impl Files {
         let ctx = ctx.clone();
         std::thread::spawn(move || {
             let result = (|| {
-                let changed = action.as_ref().is_some_and(|a| a.0 != "mount");
+                let changed = action
+                    .as_ref()
+                    .is_some_and(|a| !matches!(a.0, "mount" | "unmount"));
                 if let Some((op, target, local)) = action {
                     if op == "mount" {
                         crate::mount::start(&host)?;
+                    } else if op == "unmount" {
+                        #[cfg(target_os = "macos")]
+                        crate::mount::stop(&host)?;
                     } else {
                         storage::remote(&host, op, &target, &local)?;
                     }
@@ -239,12 +246,22 @@ impl Console {
                     .collect()
             });
             let mut selected = None;
-            let mut mount = false;
+            let mut mount = None;
             for (i, host) in profiles.iter().enumerate() {
                 let top = y + 104. + i as f32 * 55.;
                 glyph(&p, pos2(x + 24., top + 22.), Kind::Drive);
                 label(
-                    &p.with_clip_rect(r(x + 58., top, w - 286., 44.)),
+                    // Leave room for the buttons on the right of the row.
+                    &p.with_clip_rect(r(
+                        x + 58.,
+                        top,
+                        w - if cfg!(target_os = "macos") {
+                            383.
+                        } else {
+                            286.
+                        },
+                        44.,
+                    )),
                     x + 58.,
                     top + 22.,
                     host,
@@ -258,7 +275,22 @@ impl Console {
                     .inner
                 {
                     selected = Some(host.clone());
-                    mount = true;
+                    mount = Some("mount");
+                }
+                #[cfg(target_os = "macos")]
+                if ui
+                    .push_id(("unmount", host), |ui| {
+                        button(
+                            ui,
+                            r(a.right() - 319., top + 4., 89., 36.),
+                            UNMOUNT[l],
+                            false,
+                        )
+                    })
+                    .inner
+                {
+                    selected = Some(host.clone());
+                    mount = Some("unmount");
                 }
                 if ui
                     .push_id(host, |ui| {
@@ -275,7 +307,7 @@ impl Console {
                 f.start(
                     ui.ctx(),
                     String::new(),
-                    mount.then(|| ("mount", String::new(), PathBuf::new())),
+                    mount.map(|op| (op, String::new(), PathBuf::new())),
                 )
             }
 
