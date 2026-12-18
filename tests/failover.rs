@@ -35,6 +35,8 @@ fn send(port: u16, data: &[u8]) -> TcpStream {
 fn accept(l: &TcpListener) -> TcpStream {
     for _ in 0..400 {
         if let Ok((s, _)) = l.accept() {
+            // Darwin can inherit O_NONBLOCK from the listener. Bound read_exact by the timeout.
+            s.set_nonblocking(false).unwrap();
             s.set_read_timeout(Some(Duration::from_secs(4))).unwrap();
             return s;
         }
