@@ -4,3 +4,6 @@ target/
 share-*.conf
 pin-paused
 *.pem
+
+.client-*
+console.sock

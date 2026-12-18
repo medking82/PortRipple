@@ -462,3 +462,20 @@ pub const INSTALLER: [&str; 5] = [
     "설치 프로그램에서 계속",
 ];
 pub const QUIT: [&str; 5] = ["退出应用", "結束應用程式", "Quit app", "終了", "종료"];
+pub const CONNECTED: [&str; 5] = ["已连接", "已連線", "Connected", "接続中", "연결됨"];
+pub const IDLE: [&str; 5] = ["等待连接", "等待連線", "Waiting", "待機中", "대기 중"];
+pub const CLIENTS: [&str; 5] = [
+    "已连接客户端",
+    "已連線用戶端",
+    "Connected clients",
+    "接続クライアント",
+    "연결된 클라이언트",
+];
+#[cfg(target_os = "linux")]
+pub const OPEN: [&str; 5] = [
+    "打开 PortRipple",
+    "開啟 PortRipple",
+    "Open PortRipple",
+    "PortRipple を開く",
+    "PortRipple 열기",
+];

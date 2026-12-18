@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=PortRipple
+Comment=Share USB devices over LAN
+Comment[zh_CN]=USB 局域网共享
+Exec=portripple gui
+Terminal=false
+Icon=portripple
+Categories=Utility;
+Keywords=USB;YubiKey;FIDO;LAN;
+StartupWMClass=portripple

@@ -1,0 +1,86 @@
+//! One lock per serving process. A crashed process cannot leave a live client.
+use std::{
+    fs::{self, File, OpenOptions},
+    io,
+    net::IpAddr,
+    path::{Path, PathBuf},
+};
+
+pub struct Session(PathBuf, Option<File>);
+impl Session {
+    pub fn start(dir: &Path, share: &str) -> io::Result<Self> {
+        let peer = std::env::var("SSH_CONNECTION")
+            .ok()
+            .and_then(|s| s.split_whitespace().next()?.parse::<IpAddr>().ok())
+            .map(|p| p.to_string().replace(':', "_"))
+            .unwrap_or_else(|| "local".into());
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let path = dir.join(format!(
+            ".client-{}-{ts}-{peer}-{share}",
+            std::process::id()
+        ));
+        let file = OpenOptions::new()
+            .create_new(true)
+            .read(true)
+            .write(true)
+            .open(&path)?;
+        file.lock()?;
+        Ok(Self(path, Some(file)))
+    }
+}
+impl Drop for Session {
+    fn drop(&mut self) {
+        drop(self.1.take());
+        let _ = fs::remove_file(&self.0);
+    }
+}
+#[cfg(any(feature = "desktop", test))]
+pub fn clients(
+    dir: &Path,
+) -> std::collections::BTreeMap<String, std::collections::BTreeSet<String>> {
+    let mut by_share = std::collections::BTreeMap::<_, std::collections::BTreeSet<_>>::new();
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = entry.file_name();
+        let Some(rest) = name.to_str().and_then(|s| s.strip_prefix(".client-")) else {
+            continue;
+        };
+        let mut parts = rest.splitn(4, '-');
+        let (Some(_), Some(_), Some(peer), Some(share)) =
+            (parts.next(), parts.next(), parts.next(), parts.next())
+        else {
+            continue;
+        };
+        let peer = peer.replace('_', ":");
+        if peer != "local" && peer.parse::<IpAddr>().is_err() {
+            continue;
+        }
+        if !entry.file_type().is_ok_and(|f| f.is_file()) {
+            continue;
+        }
+        if let Ok(f) = OpenOptions::new().read(true).write(true).open(entry.path())
+            && matches!(f.try_lock(), Err(fs::TryLockError::WouldBlock))
+        {
+            by_share.entry(share.to_owned()).or_default().insert(peer);
+        }
+    }
+    by_share
+}
+#[test]
+fn active_sessions_only() {
+    let dir = std::env::temp_dir().join(format!("pr-client-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let first = Session::start(&dir, "key-1").unwrap();
+    let second = Session::start(&dir, "key-1").unwrap();
+    assert_eq!(clients(&dir)["key-1"].len(), 1);
+    drop(first);
+    assert_eq!(clients(&dir).len(), 1);
+    let stale = second.0.clone();
+    drop(second);
+    fs::write(&stale, b"").unwrap();
+    assert!(clients(&dir).is_empty());
+    fs::remove_file(stale).unwrap();
+    fs::remove_dir(dir).unwrap();
+}

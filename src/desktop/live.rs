@@ -1,0 +1,117 @@
+use eframe::egui::Context;
+use notify::{RecursiveMode, Watcher};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+    sync::mpsc::{self, Receiver},
+    time::{Duration, Instant},
+};
+type Target = std::sync::Arc<std::sync::Mutex<Context>>;
+pub struct Live {
+    #[cfg(target_os = "linux")]
+    target: Target,
+    pub clients: BTreeMap<String, BTreeSet<String>>,
+    rx: Receiver<bool>,
+    _watch: Option<notify::RecommendedWatcher>,
+    next: Instant,
+    usb: bool,
+}
+impl Live {
+    pub fn new(ctx: &Context, dir: &Path) -> Self {
+        let (tx, rx) = mpsc::channel();
+        let target = Target::new(std::sync::Mutex::new(ctx.clone()));
+        let context = target.clone();
+        let files = tx.clone();
+        let mut watch = notify::recommended_watcher(move |ev: notify::Result<notify::Event>| {
+            if let Ok(ev) = ev
+                && !ev.kind.is_access()
+            {
+                for p in ev.paths {
+                    let Some(name) = p.file_name().and_then(|n| n.to_str()) else {
+                        continue;
+                    };
+                    if name.starts_with(".client-") || name.starts_with("share-") {
+                        let _ = files.send(name.starts_with("share-"));
+                        context.lock().unwrap().request_repaint();
+                    }
+                }
+            }
+        })
+        .ok();
+        if watch
+            .as_mut()
+            .is_some_and(|w| w.watch(dir, RecursiveMode::NonRecursive).is_err())
+        {
+            watch = None
+        }
+        let usb = if let Ok(events) = nusb::watch_devices() {
+            let ctx = target.clone();
+            std::thread::spawn(move || {
+                for _ in futures_lite::stream::block_on(events) {
+                    if tx.send(true).is_err() {
+                        break;
+                    }
+                    ctx.lock()
+                        .unwrap()
+                        .request_repaint_after(Duration::from_millis(180));
+                }
+            });
+            true
+        } else {
+            false
+        };
+        Self {
+            #[cfg(target_os = "linux")]
+            target,
+            clients: crate::sessions::clients(dir),
+            rx,
+            _watch: watch,
+            next: Instant::now() + Duration::from_secs(4),
+            usb,
+        }
+    }
+    #[cfg(target_os = "linux")]
+    pub fn rebind(&self, ctx: &Context) {
+        *self.target.lock().unwrap() = ctx.clone();
+    }
+    pub fn changes(&mut self, ctx: &Context, dir: &Path) -> bool {
+        let mut scan = false;
+        let mut changed = false;
+        for usb in self.rx.try_iter() {
+            scan |= usb;
+            changed = true;
+        }
+        let fallback = !self.usb || self._watch.is_none();
+        let monitor = fallback || !self.clients.is_empty();
+        let now = Instant::now();
+        if changed || (monitor && now >= self.next) {
+            scan |= fallback && now >= self.next;
+            self.clients = crate::sessions::clients(dir);
+            self.next = now + Duration::from_secs(4);
+        }
+        if fallback || !self.clients.is_empty() {
+            ctx.request_repaint_after(self.next.saturating_duration_since(now));
+        }
+        scan
+    }
+}
+
+#[test]
+fn session_events_update_without_manual_refresh() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = Context::default();
+    let mut live = Live::new(&ctx, dir.path());
+    let mut session = Some(crate::sessions::Session::start(dir.path(), "key-1").unwrap());
+    for connected in [true, false] {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while live.clients.contains_key("key-1") != connected {
+            assert!(Instant::now() < deadline, "missing session change");
+            std::thread::sleep(Duration::from_millis(40));
+            live.changes(&ctx, dir.path());
+        }
+        if connected {
+            drop(session.take());
+        }
+    }
+    drop(session);
+}

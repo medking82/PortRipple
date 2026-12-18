@@ -92,6 +92,7 @@ pub fn list(dir: &Path) -> io::Result<()> {
 }
 pub fn serve(dir: &Path, name: &str) -> io::Result<()> {
     let spec = load(path(dir, name)?)?;
+    let _session = crate::sessions::Session::start(dir, name)?;
     match spec.split_whitespace().collect::<Vec<_>>().as_slice() {
         ["ipp", p] => relay(backend(port(p)?)?),
         ["usbip", p, bus, pin] => usbip::serve(port(p)?, bus, pin, dir),

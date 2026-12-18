@@ -3,6 +3,7 @@ mod desktop;
 mod fido;
 #[cfg(target_os = "macos")]
 mod mac;
+mod sessions;
 mod shares;
 #[cfg(target_os = "linux")]
 mod uhid;

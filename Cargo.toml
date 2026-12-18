@@ -1,6 +1,6 @@
 [package]
 name = "portripple"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
 rust-version = "1.95"
 license = "MIT"
@@ -12,8 +12,10 @@ path="src/main.rs"
 [features]
 default = ["desktop"]
 visual-tests = ["desktop","dep:image"]
-desktop = ["dep:ed25519-compact","dep:sha2","dep:tempfile","dep:eframe", "dep:sys-locale","dep:window-vibrancy","dep:image","dep:url"]
+desktop = ["dep:futures-lite","dep:notify","dep:ksni","dep:ed25519-compact","dep:sha2","dep:tempfile","dep:eframe", "dep:sys-locale","dep:window-vibrancy","dep:image","dep:url"]
 [dependencies]
+futures-lite={version="2.6",optional=true}
+notify={version="8.2",optional=true}
 ed25519-compact = {version="2.2", default-features=false,features=["std"],optional=true}
 sha2 = {version="0.10",optional=true}
 tempfile = {version="3.27",optional=true}
@@ -25,6 +27,7 @@ hidapi = {version="2.6.7", default-features=false, features=["linux-native-basic
 nusb = "0.2.1"
 [target.'cfg(target_os="linux")'.dependencies]
 libc="0.2"
+ksni={version="0.3.9",features=["blocking"],optional=true}
 [profile.release]
 strip = true
 

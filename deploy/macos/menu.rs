@@ -13,8 +13,16 @@ define_class!(
     #[ivars=PathBuf]
     struct Launcher;
     impl Launcher {
+        #[unsafe(method(quitConsole:))]
+        fn quit_console(&self, _sender:&NSMenuItem){
+            let id=NSString::from_str("io.github.medking82.PortRipple");
+            let apps=NSRunningApplication::runningApplicationsWithBundleIdentifier(&id);for i in 0..apps.count(){let gui=apps.objectAtIndex(i);
+                if gui.activationPolicy()==NSApplicationActivationPolicy::Regular {gui.terminate();}
+            }
+            NSApplication::sharedApplication(self.mtm()).terminate(None);
+        }
         #[unsafe(method(openConsole:))]
-        fn open_console(&self, _button: &NSStatusBarButton) {
+        fn open_console(&self, _button: &NSMenuItem) {
             // Use Launch Services to raise an existing window on repeated clicks.
             match Command::new("/usr/bin/open").arg(self.ivars()).status() {
                 Ok(status) if status.success() => (),
@@ -45,8 +53,27 @@ fn main() {
     // The target stays alive throughout the main run loop.
     unsafe {
         let launcher: Retained<Launcher> = msg_send![super(obj), init];
-        button.setTarget(Some(&launcher));
-        button.setAction(Some(sel!(openConsole:)));
+        let menu = NSMenu::new(mt);
+        let code = std::env::var_os("HOME")
+            .and_then(|h| {
+                std::fs::read_to_string(PathBuf::from(h).join(".yubiswitch/language")).ok()
+            })
+            .unwrap_or_default();
+        let (open, quit) = match code.trim() {
+            "zh-Hans" => ("打开 PortRipple", "退出 PortRipple"),
+            "zh-Hant" => ("開啟 PortRipple", "結束 PortRipple"),
+            "ja" => ("PortRipple を開く", "PortRipple を終了"),
+            "ko" => ("PortRipple 열기", "PortRipple 종료"),
+            _ => ("Open PortRipple", "Quit PortRipple"),
+        };
+        for (title, action) in [(open, sel!(openConsole:)), (quit, sel!(quitConsole:))] {
+            let entry = NSMenuItem::new(mt);
+            entry.setTitle(&NSString::from_str(title));
+            entry.setTarget(Some(&launcher));
+            entry.setAction(Some(action));
+            menu.addItem(&entry);
+        }
+        item.setMenu(Some(&menu));
         app.run();
     }
 }

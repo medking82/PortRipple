@@ -4,6 +4,9 @@ mod update;
 use appearance::Finish;
 mod glass;
 mod lang;
+mod live;
+#[cfg(target_os = "linux")]
+mod tray;
 use lang::{Lang, NAMES};
 mod model;
 mod paint;
@@ -45,6 +48,11 @@ fn hid_job(job: impl FnOnce() + Send + 'static) {
 }
 
 struct Console {
+    live: live::Live,
+    #[cfg(target_os = "linux")]
+    tray: Option<tray::Tray>,
+    #[cfg(target_os = "linux")]
+    reopen: bool,
     brand: TextureHandle,
     quitting: bool,
     update: update::Update,
@@ -74,19 +82,19 @@ struct Console {
     scan: Option<Receiver<io::Result<Vec<Row>>>>,
     worker: Option<Receiver<io::Result<()>>>,
 }
+fn brand_texture(ctx: &Context) -> TextureHandle {
+    let icon = app_icon();
+    ctx.load_texture(
+        "PortRipple",
+        ColorImage::from_rgba_unmultiplied([icon.width as usize, icon.height as usize], &icon.rgba),
+        TextureOptions::LINEAR,
+    )
+}
 impl Console {
     fn new(ctx: &Context, dir: PathBuf) -> Self {
         fonts(ctx);
-        let icon = app_icon();
         let mut app = Self {
-            brand: ctx.load_texture(
-                "PortRipple",
-                ColorImage::from_rgba_unmultiplied(
-                    [icon.width as usize, icon.height as usize],
-                    &icon.rgba,
-                ),
-                TextureOptions::LINEAR,
-            ),
+            brand: brand_texture(ctx),
             quitting: false,
             update: update::Update::default(),
             #[cfg(target_os = "macos")]
@@ -96,6 +104,11 @@ impl Console {
             #[cfg(target_os = "linux")]
             wall_job: None,
             lang: Lang::load(&dir),
+            live: live::Live::new(ctx, &dir),
+            #[cfg(target_os = "linux")]
+            tray: None,
+            #[cfg(target_os = "linux")]
+            reopen: false,
             dir,
             wall: glass::Glass::new(ctx),
             page: Page::Local,
@@ -281,6 +294,10 @@ impl Console {
             },
         );
         if self.lang != old {
+            #[cfg(target_os = "linux")]
+            if let Some(t) = &self.tray {
+                t.language(self.lang);
+            }
             self.error.clear();
             self.ctx
                 .send_viewport_cmd(ViewportCommand::Title(lang::TITLE[self.lang.0].into()));
@@ -332,6 +349,20 @@ impl Console {
         }
         .replace("{}", &rows.len().to_string());
         label(&p, x, y, &desc, 14., MUTED);
+        let count = self
+            .live
+            .clients
+            .values()
+            .flatten()
+            .collect::<std::collections::BTreeSet<_>>()
+            .len();
+        p.text(
+            pos2(area.right(), y),
+            Align2::RIGHT_CENTER,
+            format!("{} · {count}", lang::CLIENTS[self.lang.0]),
+            FontId::proportional(14.),
+            if count > 0 { rgb(0x087444) } else { MUTED },
+        );
         if button(
             ui,
             r(area.right() - 85., y - 53., 85., 35.),
@@ -343,7 +374,7 @@ impl Console {
         }
         let mut toggle = None;
         let mut add = None;
-        if local && self.scan.is_some() {
+        if local && self.scan.is_some() && rows.is_empty() {
             label(&p, x, y + 55., lang::WAIT[self.lang.0], 15., MUTED);
             return;
         }
@@ -416,13 +447,27 @@ impl Console {
                             let text_rect = r(x + 62., cy - 26., end - x - 204., 54.);
                             let clipped = p.with_clip_rect(text_rect.intersect(p.clip_rect()));
                             label(&clipped, x + 64., cy - 10., &row.title, 17., INK);
-                            label(&clipped, x + 64., cy + 14., &row.detail, 13., MUTED);
+                            let peers = row
+                                .grant
+                                .as_ref()
+                                .and_then(|name| self.live.clients.get(name));
+                            let detail = peers.map_or_else(
+                                || row.detail.clone(),
+                                |set| {
+                                    format!(
+                                        "{}  ·  {}",
+                                        row.detail,
+                                        set.iter().cloned().collect::<Vec<_>>().join(", ")
+                                    )
+                                },
+                            );
+                            label(&clipped, x + 64., cy + 14., &detail, 13., MUTED);
                             ui.interact(
                                 text_rect,
                                 ui.scope_id().with(("device", i)),
                                 Sense::hover(),
                             )
-                            .on_hover_text(&row.title);
+                            .on_hover_text(format!("{}\n{detail}", row.title));
                             if row.spec.is_empty() {
                                 let print = row.kind == Kind::Printer;
                                 let t = if print {
@@ -475,8 +520,10 @@ impl Console {
                                 p.text(
                                     pos2(end - 60., cy),
                                     Align2::RIGHT_CENTER,
-                                    if on {
-                                        lang::SHARED[self.lang.0]
+                                    if peers.is_some() {
+                                        lang::CONNECTED[self.lang.0]
+                                    } else if on {
+                                        lang::IDLE[self.lang.0]
                                     } else {
                                         lang::OFF[self.lang.0]
                                     },
@@ -794,18 +841,27 @@ impl eframe::App for Console {
     fn clear_color(&self, _: &Visuals) -> [f32; 4] {
         [0.; 4]
     }
-    fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
-        let ctx = ui.ctx();
+    fn logic(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
+        #[cfg(target_os = "linux")]
+        if self.tray.as_ref().is_some_and(tray::Tray::exiting) {
+            self.quitting = true;
+            ctx.send_viewport_cmd(ViewportCommand::Close);
+        }
         if ctx.input(|i| i.viewport().close_requested()) && !self.quitting {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
         }
+    }
+    fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         self.update_effect(frame);
         self.render(ui)
     }
 }
 impl Console {
     fn render(&mut self, ui: &mut Ui) {
+        if self.live.changes(ui.ctx(), &self.dir) {
+            self.refresh();
+        }
         if let Some(result) = self.scan.as_ref().and_then(|r| r.try_recv().ok()) {
             self.scan = None;
             match result {
@@ -945,6 +1001,29 @@ pub fn run(path: Option<&Path>) -> io::Result<()> {
         builder.mode(0o700);
     }
     builder.recursive(true).create(&dir)?;
+    #[cfg(target_os = "macos")]
+    if path.is_none()
+        && std::env::current_exe()?.ends_with("PortRipple.app/Contents/MacOS/yubiswitch")
+    {
+        let _ = std::process::Command::new("/bin/launchctl")
+            .args([
+                "kickstart",
+                &format!(
+                    "gui/{}/io.github.medking82.PortRipple.menu",
+                    std::os::unix::fs::MetadataExt::uid(&dir.metadata()?)
+                ),
+            ])
+            .output();
+    }
+    #[cfg(target_os = "linux")]
+    let listener = if path.is_none() {
+        let Some(s) = tray::primary(&dir)? else {
+            return Ok(());
+        };
+        Some(s)
+    } else {
+        None
+    };
     let size = [990., 690.];
     #[cfg(feature = "visual-tests")]
     let size = if std::env::var_os("YS_SMALL").is_some() {
@@ -954,6 +1033,7 @@ pub fn run(path: Option<&Path>) -> io::Result<()> {
     };
     let opts = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
+            .with_app_id("portripple")
             .with_title(lang::TITLE[Lang::load(&dir).0])
             .with_transparent(cfg!(any(target_os = "macos", windows)))
             .with_icon(app_icon())
@@ -961,6 +1041,10 @@ pub fn run(path: Option<&Path>) -> io::Result<()> {
             .with_min_inner_size([780., 590.]),
         ..Default::default()
     };
+    #[cfg(target_os = "linux")]
+    if let Some(socket) = listener {
+        return tray::run(opts, dir, socket);
+    }
     eframe::run_native(
         "PortRipple",
         opts,

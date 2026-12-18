@@ -1,0 +1,11 @@
+[Unit]
+Description=PortRipple desktop and system tray
+PartOf=graphical-session.target
+After=graphical-session-pre.target
+[Service]
+ExecStart=%h/Applications/PortRipple.AppImage gui
+Environment=PORTRIPPLE_START_MINIMIZED=1
+Restart=on-failure
+RestartSec=4
+[Install]
+WantedBy=graphical-session.target
