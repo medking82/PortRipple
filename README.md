@@ -10,7 +10,7 @@ Share a security key, a print service or a selected USB/IP device with several t
 
 ## Connect computers on your LAN
 
-A Mac can serve several clients. Verify its SSH host fingerprint and restrict each client key to one share.
+macOS, Linux and Windows can each serve devices, connect to other servers, or do both. Device support varies by platform. Windows remains experimental. Verify the SSH host fingerprint and restrict each client key to one share.
 
 ![Connect computers on your LAN](docs/guide/pair.svg)
 

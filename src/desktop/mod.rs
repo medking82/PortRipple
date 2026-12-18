@@ -62,6 +62,7 @@ struct Console {
     update: update::Update,
     #[cfg(target_os = "macos")]
     backdrop: Option<objc2::rc::Retained<objc2_app_kit::NSVisualEffectView>>,
+    choosing_language: bool,
     lang: Lang,
     dir: PathBuf,
     wall: glass::Glass,
@@ -113,6 +114,7 @@ impl Console {
             compositor: gnome::Controller::default(),
             #[cfg(target_os = "linux")]
             wall_job: None,
+            choosing_language: false,
             lang: Lang::load(&dir),
             live: live::Live::new(ctx, &dir),
             #[cfg(target_os = "linux")]
@@ -189,148 +191,172 @@ impl Console {
             PAPER,
         );
         label(&p, x + 65., y + 44., "PortRipple", 21., INK);
-        for (title, top) in [
-            (lang::SERVER[self.lang.0], 103.),
-            (lang::CLIENT[self.lang.0], 294.),
-        ] {
-            label(&p, x + 23., y + top, title, 13., MUTED)
-        }
-        for (i, (page, title, dy)) in [
-            (Page::Local, lang::LOCAL[self.lang.0], 140.),
-            (Page::Shared, lang::SHARED[self.lang.0], 189.),
-            (Page::Add, lang::ADD[self.lang.0], 238.),
-            (Page::Client, lang::REMOTE[self.lang.0], 331.),
-            (Page::Guide, lang::GUIDE[self.lang.0], 380.),
-            (Page::Appearance, lang::APPEARANCE[self.lang.0], 424.),
-        ]
-        .iter()
-        .enumerate()
-        {
-            let cy = y + dy;
-            let rect = r(x + 12., cy - 21., side.width() - 24., 42.);
-            let resp = hit(ui, rect, ("page", i), title);
-            let active = *page == self.page;
-            if active {
-                self.wall.pane(&p, ui.max_rect(), rect, 21, 215)
-            } else if resp.hovered() {
-                p.rect_filled(rect, 21, Color32::from_white_alpha(100));
-            }
-            let col = if active { BLUE } else { INK };
-            let c = pos2(x + 35., cy);
-            let stroke = Stroke::new(1.8, col);
-            let line = |a, b| {
-                p.line_segment([c + a, c + b], stroke);
-            };
-            let outline = |dx, dy, w, h, rad| {
-                p.rect_stroke(
-                    Rect::from_center_size(c + vec2(dx, dy), vec2(w, h)),
-                    rad,
-                    stroke,
-                    StrokeKind::Middle,
-                );
-            };
-            match page {
-                Page::Local => {
-                    outline(0., -2., 18., 13., 3);
-                    line(vec2(0., 4.), vec2(0., 8.));
-                    line(vec2(-5., 8.), vec2(5., 8.));
-                }
-                Page::Shared => {
-                    for a in [vec2(6., -6.), vec2(6., 6.)] {
-                        line(vec2(-5., 0.), a);
-                        p.circle_filled(c + a, 3.4, col);
-                    }
-                    p.circle_filled(c + vec2(-6., 0.), 3.5, col);
-                }
-                Page::Add => {
-                    p.circle_stroke(c, 9., stroke);
-                    line(vec2(0., -5.), vec2(0., 5.));
-                    line(vec2(-5., 0.), vec2(5., 0.));
-                }
-                Page::Client => {
-                    outline(-4., -3., 13., 10., 2);
-                    outline(4., 4., 13., 10., 2);
-                }
-                Page::Appearance => {
-                    p.circle_stroke(c, 9., stroke);
-                    p.circle_stroke(c, 4., stroke);
-                    for n in 0..8 {
-                        let v = Vec2::angled(n as f32 * std::f32::consts::FRAC_PI_4);
-                        line(v * 8., v * 11.);
-                    }
-                }
-                Page::Guide => {
-                    p.circle_stroke(c, 9., stroke);
-                    line(vec2(0., -1.), vec2(0., 5.));
-                    p.circle_filled(c + vec2(0., -5.), 1.3, col);
-                }
-            }
-            label(&p, x + 56., cy, title, 16., col);
-            if *page == Page::Client && !self.live.remote.is_empty() {
-                let ok = self.live.remote.iter().any(|k| k.2);
-                p.circle_filled(
-                    pos2(side.right() - 29., cy),
-                    4.5,
-                    if ok { rgb(0x128851) } else { MUTED },
-                );
-            }
-            if *page == Page::Shared {
-                p.text(
-                    pos2(side.right() - 29., cy),
-                    Align2::RIGHT_CENTER,
-                    self.shared.len().to_string(),
-                    FontId::proportional(14.),
-                    col,
-                );
-            }
-            if resp.clicked() {
-                self.navigate(*page)
-            }
-        }
         let base = side.bottom() - 35.;
-        let old = self.lang;
-        ui.scope_builder(
-            UiBuilder::new().max_rect(r(x + 20., base - 73., side.width() - 40., 35.)),
-            |ui| {
-                ui.spacing_mut().interact_size.y = 32.;
-                ui.style_mut().visuals.widgets.inactive.corner_radius = 16.into();
-                ui.style_mut().visuals.widgets.inactive.weak_bg_fill =
-                    Color32::from_white_alpha(174);
-                ui.style_mut().visuals.widgets.hovered.corner_radius = 16.into();
-                ComboBox::from_id_salt("language")
-                    .width(side.width() - 40.)
-                    .selected_text(RichText::new(NAMES[self.lang.0]).size(15.).color(INK))
-                    .show_ui(ui, |ui| {
-                        for (i, n) in NAMES.iter().enumerate() {
-                            let _choice = ui.selectable_value(
-                                &mut self.lang,
-                                Lang(i),
-                                RichText::new(*n).size(15.),
-                            );
-
-                            #[cfg(test)]
-                            if i == 0 {
-                                let pos = _choice.rect.center();
-                                ui.data_mut(|d| d.insert_temp(Id::unique("lang0"), pos));
+        let picker = r(x + 20., base - 73., side.width() - 40., 35.);
+        if self.choosing_language {
+            for (i, name) in NAMES.iter().enumerate() {
+                let row = r(x + 16., y + 104. + i as f32 * 51., side.width() - 32., 41.);
+                if button(ui, row, name, self.lang.0 == i) {
+                    self.choosing_language = false;
+                    if self.lang.0 != i {
+                        let next = Lang(i);
+                        if let Err(e) = next.save(&self.dir) {
+                            self.error = e.to_string();
+                        } else {
+                            self.lang = next;
+                            self.error.clear();
+                            #[cfg(target_os = "linux")]
+                            if let Some(t) = &self.tray {
+                                t.language(next);
                             }
+                            #[cfg(target_os = "macos")]
+                            if !cfg!(test)
+                                && self.dir
+                                    == PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
+                                        .join(".yubiswitch")
+                            {
+                                crate::mac_install::refresh_menu();
+                            }
+                            self.ctx
+                                .send_viewport_cmd(ViewportCommand::Title(lang::TITLE[i].into()));
                         }
-                    });
-            },
-        );
-        if self.lang != old {
-            #[cfg(target_os = "linux")]
-            if let Some(t) = &self.tray {
-                t.language(self.lang);
+                    }
+                    ui.ctx().request_repaint();
+                }
             }
-            self.error.clear();
-            self.ctx
-                .send_viewport_cmd(ViewportCommand::Title(lang::TITLE[self.lang.0].into()));
-            if let Err(e) = self.lang.save(&self.dir) {
-                self.error = e.to_string()
+            if ui.input(|v| {
+                v.key_pressed(Key::Escape)
+                    || (v.pointer.any_pressed()
+                        && v.pointer
+                            .interact_pos()
+                            .is_some_and(|pt| !side.contains(pt)))
+            }) {
+                self.choosing_language = false;
             }
+        } else {
+            for (title, top) in [
+                (lang::SERVER[self.lang.0], 103.),
+                (lang::CLIENT[self.lang.0], 294.),
+            ] {
+                label(&p, x + 23., y + top, title, 13., MUTED)
+            }
+            for (i, (page, title, dy)) in [
+                (Page::Local, lang::LOCAL[self.lang.0], 140.),
+                (Page::Shared, lang::SHARED[self.lang.0], 189.),
+                (Page::Add, lang::ADD[self.lang.0], 238.),
+                (Page::Client, lang::REMOTE[self.lang.0], 331.),
+                (Page::Guide, lang::GUIDE[self.lang.0], 380.),
+                (Page::Appearance, lang::APPEARANCE[self.lang.0], 424.),
+            ]
+            .iter()
+            .enumerate()
+            {
+                let cy = y + dy;
+                let rect = r(x + 12., cy - 21., side.width() - 24., 42.);
+                let resp = hit(ui, rect, ("page", i), title);
+                let active = *page == self.page;
+                if active {
+                    self.wall.pane(&p, ui.max_rect(), rect, 21, 215)
+                } else if resp.hovered() {
+                    p.rect_filled(rect, 21, Color32::from_white_alpha(100));
+                }
+                let col = if active { BLUE } else { INK };
+                let c = pos2(x + 35., cy);
+                let stroke = Stroke::new(1.8, col);
+                let line = |a, b| {
+                    p.line_segment([c + a, c + b], stroke);
+                };
+                let outline = |dx, dy, w, h, rad| {
+                    p.rect_stroke(
+                        Rect::from_center_size(c + vec2(dx, dy), vec2(w, h)),
+                        rad,
+                        stroke,
+                        StrokeKind::Middle,
+                    );
+                };
+                match page {
+                    Page::Local => {
+                        outline(0., -2., 18., 13., 3);
+                        line(vec2(0., 4.), vec2(0., 8.));
+                        line(vec2(-5., 8.), vec2(5., 8.));
+                    }
+                    Page::Shared => {
+                        for a in [vec2(6., -6.), vec2(6., 6.)] {
+                            line(vec2(-5., 0.), a);
+                            p.circle_filled(c + a, 3.4, col);
+                        }
+                        p.circle_filled(c + vec2(-6., 0.), 3.5, col);
+                    }
+                    Page::Add => {
+                        p.circle_stroke(c, 9., stroke);
+                        line(vec2(0., -5.), vec2(0., 5.));
+                        line(vec2(-5., 0.), vec2(5., 0.));
+                    }
+                    Page::Client => {
+                        outline(-4., -3., 13., 10., 2);
+                        outline(4., 4., 13., 10., 2);
+                    }
+                    Page::Appearance => {
+                        p.circle_stroke(c, 9., stroke);
+                        p.circle_stroke(c, 4., stroke);
+                        for n in 0..8 {
+                            let v = Vec2::angled(n as f32 * std::f32::consts::FRAC_PI_4);
+                            line(v * 8., v * 11.);
+                        }
+                    }
+                    Page::Guide => {
+                        p.circle_stroke(c, 9., stroke);
+                        line(vec2(0., -1.), vec2(0., 5.));
+                        p.circle_filled(c + vec2(0., -5.), 1.3, col);
+                    }
+                }
+                label(&p, x + 56., cy, title, 16., col);
+                if *page == Page::Client && !self.live.remote.is_empty() {
+                    let ok = self.live.remote.iter().any(|k| k.2);
+                    p.circle_filled(
+                        pos2(side.right() - 29., cy),
+                        4.5,
+                        if ok { rgb(0x128851) } else { MUTED },
+                    );
+                }
+                if *page == Page::Shared {
+                    p.text(
+                        pos2(side.right() - 29., cy),
+                        Align2::RIGHT_CENTER,
+                        self.shared.len().to_string(),
+                        FontId::proportional(14.),
+                        col,
+                    );
+                }
+                if resp.clicked() {
+                    self.navigate(*page)
+                }
+            }
+        }
+        let current = NAMES[self.lang.0];
+        if hit(ui, picker, "locale-switch", current).clicked() {
+            self.choosing_language = !self.choosing_language;
             ui.ctx().request_repaint();
         }
-
+        p.rect_filled(picker, 18, Color32::from_white_alpha(224));
+        label(
+            &p,
+            picker.left() + 14.,
+            picker.center().y,
+            current,
+            15.,
+            INK,
+        );
+        let arrow = pos2(picker.right() - 19., picker.center().y);
+        let dy = if self.choosing_language { -2.5 } else { 2.5 };
+        p.line_segment(
+            [arrow + vec2(-5., -dy), arrow + vec2(0., dy)],
+            Stroke::new(2., INK),
+        );
+        p.line_segment(
+            [arrow + vec2(5., -dy), arrow + vec2(0., dy)],
+            Stroke::new(2., INK),
+        );
         p.line_segment(
             [
                 pos2(x + 22., base - 29.),
@@ -1213,17 +1239,9 @@ pub fn run(path: Option<&Path>) -> io::Result<()> {
     builder.recursive(true).create(&dir)?;
     #[cfg(target_os = "macos")]
     if path.is_none()
-        && std::env::current_exe()?.ends_with("PortRipple.app/Contents/MacOS/yubiswitch")
+        && let Err(e) = crate::mac_install::reconcile()
     {
-        let _ = std::process::Command::new("/bin/launchctl")
-            .args([
-                "kickstart",
-                &format!(
-                    "gui/{}/io.github.medking82.PortRipple.menu",
-                    std::os::unix::fs::MetadataExt::uid(&dir.metadata()?)
-                ),
-            ])
-            .output();
+        eprintln!("PortRipple migration: {e}");
     }
     #[cfg(target_os = "linux")]
     let listener = if path.is_none() {
@@ -1361,17 +1379,16 @@ mod tests {
                 frame(&mut app, vec![]);
             }
         }
-        click(&mut app, 112., 581.);
-        for _ in 0..5 {
+        for i in [0, 1, 2, 3, 4, 0] {
             frame(&mut app, vec![]);
+            click(&mut app, 112., 581.);
+            frame(&mut app, vec![]);
+            assert!(app.choosing_language);
+            click(&mut app, 110., 142. + i as f32 * 51.);
+            assert!(!app.choosing_language);
+            assert_eq!(app.lang.0, i);
+            assert_eq!(Lang::load(&dir).0, i);
         }
-        let pos = app
-            .ctx
-            .data(|d| d.get_temp::<Pos2>(Id::unique("lang0")))
-            .unwrap();
-        click(&mut app, pos.x, pos.y);
-        assert_eq!(app.lang.0, 0);
-        assert_eq!(Lang::load(&dir).0, app.lang.0);
         fs::remove_file(dir.join("language")).unwrap();
         fs::remove_dir(dir).unwrap();
     }

@@ -5,6 +5,8 @@ mod desktop;
 mod fido;
 #[cfg(target_os = "macos")]
 mod mac;
+#[cfg(target_os = "macos")]
+mod mac_install;
 #[cfg(target_os = "linux")]
 mod remote;
 mod scheduler;
@@ -222,6 +224,10 @@ fn listen(host: &str, p: u16) -> io::Result<()> {
     Ok(())
 }
 fn run(args: &[&str]) -> io::Result<()> {
+    #[cfg(target_os = "macos")]
+    if args == ["--reconcile-install"] {
+        return mac_install::reconcile();
+    }
     match args {
         ["storage", rest @ ..] => storage::cli(rest),
         #[cfg(feature = "desktop")]
