@@ -3,6 +3,8 @@ mod desktop;
 mod fido;
 #[cfg(target_os = "macos")]
 mod mac;
+#[cfg(target_os = "linux")]
+mod remote;
 mod sessions;
 mod shares;
 #[cfg(target_os = "linux")]
@@ -199,6 +201,9 @@ fn run(args: &[&str]) -> io::Result<()> {
         ["unshare", d, name] => shares::remove(Path::new(d), name),
         ["serve", d, name] => shares::serve(Path::new(d), name),
         ["key-stdio", host] => {
+            #[cfg(target_os = "linux")]
+            let status = remote::run(host)?;
+            #[cfg(not(target_os = "linux"))]
             let status = ssh(host)?.status()?;
             if status.success() {
                 Ok(())

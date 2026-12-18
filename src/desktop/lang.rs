@@ -479,3 +479,32 @@ pub const OPEN: [&str; 5] = [
     "PortRipple を開く",
     "PortRipple 열기",
 ];
+pub const NEW_LINK: [&str; 5] = [
+    "+ 新建连接",
+    "+ 新增連線",
+    "+ New connection",
+    "+ 新規接続",
+    "+ 새 연결",
+];
+pub const BACK_LINK: [&str; 5] = [
+    "返回列表",
+    "返回列表",
+    "Back to list",
+    "一覧に戻る",
+    "목록으로",
+];
+pub const NO_LINKS: [&str; 5] = [
+    "暂无连接",
+    "尚無連線",
+    "No connections",
+    "接続なし",
+    "연결 없음",
+];
+pub const OFFLINE: [&str; 5] = ["已断开", "已中斷", "Disconnected", "切断済み", "연결 끊김"];
+pub const REMOTE_KEYS: [&str; 5] = [
+    "已连接的安全密钥",
+    "已連線的安全金鑰",
+    "Connected security keys",
+    "接続中のセキュリティキー",
+    "연결된 보안 키",
+];

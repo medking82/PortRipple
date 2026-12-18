@@ -7,7 +7,37 @@ use std::{
     time::{Duration, Instant},
 };
 type Target = std::sync::Arc<std::sync::Mutex<Context>>;
+fn remote_keys(dir: &Path) -> Vec<(String, String, bool)> {
+    #[cfg(target_os = "linux")]
+    {
+        let mut keys = crate::remote::keys(dir);
+        if !keys.is_empty()
+            && !std::fs::read_dir("/sys/class/hidraw")
+                .into_iter()
+                .flatten()
+                .flatten()
+                .any(|e| {
+                    std::fs::read_to_string(e.path().join("device/uevent")).is_ok_and(|s| {
+                        s.lines().any(|l| {
+                            matches!(l, "HID_NAME=YubiSwitch FIDO" | "HID_NAME=PortRipple FIDO")
+                        })
+                    })
+                })
+        {
+            for key in &mut keys {
+                key.2 = false;
+            }
+        }
+        keys
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = dir;
+        Vec::new()
+    }
+}
 pub struct Live {
+    pub remote: Vec<(String, String, bool)>,
     #[cfg(target_os = "linux")]
     target: Target,
     pub clients: BTreeMap<String, BTreeSet<String>>,
@@ -30,7 +60,10 @@ impl Live {
                     let Some(name) = p.file_name().and_then(|n| n.to_str()) else {
                         continue;
                     };
-                    if name.starts_with(".client-") || name.starts_with("share-") {
+                    if name.starts_with(".remote-")
+                        || name.starts_with(".client-")
+                        || name.starts_with("share-")
+                    {
                         let _ = files.send(name.starts_with("share-"));
                         context.lock().unwrap().request_repaint();
                     }
@@ -63,6 +96,7 @@ impl Live {
         Self {
             #[cfg(target_os = "linux")]
             target,
+            remote: remote_keys(dir),
             clients: crate::sessions::clients(dir),
             rx,
             _watch: watch,
@@ -82,14 +116,15 @@ impl Live {
             changed = true;
         }
         let fallback = !self.usb || self._watch.is_none();
-        let monitor = fallback || !self.clients.is_empty();
+        let monitor = fallback || !self.clients.is_empty() || !self.remote.is_empty();
         let now = Instant::now();
         if changed || (monitor && now >= self.next) {
             scan |= fallback && now >= self.next;
+            self.remote = remote_keys(dir);
             self.clients = crate::sessions::clients(dir);
             self.next = now + Duration::from_secs(4);
         }
-        if fallback || !self.clients.is_empty() {
+        if fallback || !self.clients.is_empty() || !self.remote.is_empty() {
             ctx.request_repaint_after(self.next.saturating_duration_since(now));
         }
         scan

@@ -77,6 +77,7 @@ struct Console {
     host: String,
     local_port: String,
     key: bool,
+    adding_link: bool,
     tunnels: Vec<Tunnel>,
     ctx: Context,
     scan: Option<Receiver<io::Result<Vec<Row>>>>,
@@ -123,11 +124,15 @@ impl Console {
             host: String::new(),
             local_port: "18631".into(),
             key: false,
+            adding_link: false,
             tunnels: vec![],
             ctx: ctx.clone(),
             scan: None,
             worker: None,
         };
+        if !app.live.remote.is_empty() {
+            app.page = Page::Client;
+        }
         app.refresh();
         app
     }
@@ -156,6 +161,7 @@ impl Console {
     }
     fn navigate(&mut self, page: Page) {
         self.page = page;
+        self.adding_link = false;
         self.error.clear();
         if matches!(page, Page::Local | Page::Shared) {
             self.refresh()
@@ -250,6 +256,14 @@ impl Console {
                 }
             }
             label(&p, x + 56., cy, title, 16., col);
+            if *page == Page::Client && !self.live.remote.is_empty() {
+                let ok = self.live.remote.iter().any(|k| k.2);
+                p.circle_filled(
+                    pos2(side.right() - 29., cy),
+                    4.5,
+                    if ok { rgb(0x128851) } else { MUTED },
+                );
+            }
             if *page == Page::Shared {
                 p.text(
                     pos2(side.right() - 29., cy),
@@ -605,7 +619,10 @@ impl Console {
                 self.key,
                 self.lang,
             ) {
-                Ok(t) => self.tunnels.push(t),
+                Ok(t) => {
+                    self.tunnels.push(t);
+                    self.adding_link = false;
+                }
                 Err(e) => self.error = e.to_string(),
             }
             return;
@@ -757,53 +774,153 @@ impl Console {
         if self.worker.is_some() {
             label(&p, x, bottom + 67., lang::WAIT[self.lang.0], 14., MUTED);
         }
-        if client {
-            let mut stop = None;
-            ui.scope_builder(
-                UiBuilder::new().max_rect(r(
-                    x,
-                    bottom + 105.,
-                    area.width(),
-                    (area.height() - 282.).max(52.),
-                )),
-                |ui| {
-                    ScrollArea::vertical().show(ui, |ui| {
-                        for (i, t) in self.tunnels.iter().enumerate() {
-                            let (line, _) = ui.allocate_exact_size(
-                                vec2(ui.available_width(), 49.),
+    }
+    fn connections(&mut self, ui: &mut Ui, area: Rect) {
+        let l = self.lang.0;
+        let p = ui.painter().clone();
+        let x = area.left();
+        let y = area.top();
+        if self.adding_link {
+            if button(
+                ui,
+                r(area.right() - 128., y - 53., 128., 35.),
+                lang::BACK_LINK[l],
+                false,
+            ) || ui.input(|i| i.key_pressed(Key::Escape))
+            {
+                self.navigate(Page::Client);
+            } else {
+                self.form(ui, area);
+            }
+            return;
+        }
+        let count = self.live.remote.iter().filter(|k| k.2).count();
+        if !self.live.remote.is_empty() {
+            label(
+                &p,
+                x,
+                y,
+                &format!("{} · {count}", lang::REMOTE_KEYS[l]),
+                14.,
+                MUTED,
+            );
+        }
+        let empty = self.live.remote.is_empty() && self.tunnels.is_empty();
+        let add = if empty {
+            let c = area.center();
+            glyph(&p, c - vec2(0., 62.), Kind::Usb);
+            p.text(
+                c,
+                Align2::CENTER_CENTER,
+                lang::NO_LINKS[l],
+                FontId::proportional(18.),
+                INK,
+            );
+            Rect::from_center_size(c + vec2(0., 52.), vec2(174., 38.))
+        } else {
+            r(x, area.bottom() - 35., 174., 38.)
+        };
+        if button(ui, add, lang::NEW_LINK[l], true) {
+            self.adding_link = true;
+            self.error.clear();
+            return;
+        }
+        let mut stop = None;
+        ui.scope_builder(
+            UiBuilder::new().max_rect(r(x, y + 24., area.width(), area.height() - 78.)),
+            |ui| {
+                ScrollArea::vertical()
+                    .id_salt("connections")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        let mut row = |kind,
+                                       title: &str,
+                                       detail: &str,
+                                       online: Option<bool>,
+                                       index: usize| {
+                            let (rect, response) = ui.allocate_exact_size(
+                                vec2(ui.available_width(), 73.),
                                 Sense::hover(),
                             );
-                            let cy = line.center().y;
-                            let painter = ui.painter().with_clip_rect(
-                                line.shrink2(vec2(0., 1.))
-                                    .intersect(ui.clip_rect())
-                                    .intersect(r(x, line.top(), line.width() - 93., 49.)),
+                            if !ui.is_rect_visible(rect) {
+                                return;
+                            }
+                            let p = ui.painter().clone();
+                            let cy = rect.center().y;
+                            let end = rect.right() - 8.;
+                            if index > 0 {
+                                p.line_segment(
+                                    [pos2(x + 64., rect.top()), pos2(end, rect.top())],
+                                    Stroke::new(1., rgb(0xdce6ef)),
+                                );
+                            }
+                            glyph(&p, pos2(x + 24., cy), kind);
+                            let clipped = p.with_clip_rect(
+                                r(x + 62., cy - 26., end - x - 194., 54.).intersect(p.clip_rect()),
                             );
-                            label(
-                                &painter,
-                                x,
-                                cy,
-                                &format!("{}    {}", t.label, t.endpoint),
-                                14.,
-                                INK,
+                            label(&clipped, x + 64., cy - 10., title, 17., INK);
+                            label(&clipped, x + 64., cy + 14., detail, 13., MUTED);
+                            response.on_hover_text(format!("{title}\n{detail}"));
+                            if let Some(ok) = online {
+                                let color = if ok { rgb(0x087444) } else { MUTED };
+                                let text = if ok {
+                                    lang::CONNECTED[l]
+                                } else {
+                                    lang::OFFLINE[l]
+                                };
+                                let bounds = p.text(
+                                    pos2(end, cy),
+                                    Align2::RIGHT_CENTER,
+                                    text,
+                                    FontId::proportional(14.),
+                                    color,
+                                );
+                                p.circle_filled(pos2(bounds.left() - 10., cy), 4., color);
+                            } else {
+                                ui.push_id(index, |ui| {
+                                    if button(
+                                        ui,
+                                        r(end - 82., cy - 16., 82., 32.),
+                                        lang::STOP[l],
+                                        false,
+                                    ) {
+                                        stop = Some(index - self.live.remote.len())
+                                    }
+                                });
+                            }
+                        };
+                        for (i, (host, id, online)) in self.live.remote.iter().enumerate() {
+                            let name = if id.starts_with("1050:") {
+                                "YubiKey"
+                            } else {
+                                "FIDO2"
+                            };
+                            row(
+                                Kind::Key,
+                                name,
+                                &format!("{host}    FIDO2    {id}"),
+                                Some(*online),
+                                i,
                             );
-                            ui.push_id(i, |ui| {
-                                if button(
-                                    ui,
-                                    r(line.right() - 82., cy - 16., 78., 32.),
-                                    lang::STOP[self.lang.0],
-                                    false,
-                                ) {
-                                    stop = Some(i)
-                                }
-                            });
+                        }
+                        for (i, t) in self.tunnels.iter().enumerate() {
+                            row(
+                                if t.endpoint.starts_with("FIDO2") {
+                                    Kind::Key
+                                } else {
+                                    Kind::Usb
+                                },
+                                &t.label,
+                                &t.endpoint,
+                                None,
+                                i + self.live.remote.len(),
+                            );
                         }
                     });
-                },
-            );
-            if let Some(i) = stop {
-                self.tunnels.remove(i);
-            }
+            },
+        );
+        if let Some(i) = stop {
+            self.tunnels.remove(i);
         }
     }
     fn guide(&self, ui: &mut Ui, a: Rect) {
@@ -842,6 +959,13 @@ impl eframe::App for Console {
         [0.; 4]
     }
     fn logic(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
+        if self.live.changes(ctx, &self.dir) {
+            self.refresh();
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(t) = &mut self.tray {
+            t.sync(&self.live.remote);
+        }
         #[cfg(target_os = "linux")]
         if self.tray.as_ref().is_some_and(tray::Tray::exiting) {
             self.quitting = true;
@@ -859,9 +983,6 @@ impl eframe::App for Console {
 }
 impl Console {
     fn render(&mut self, ui: &mut Ui) {
-        if self.live.changes(ui.ctx(), &self.dir) {
-            self.refresh();
-        }
         if let Some(result) = self.scan.as_ref().and_then(|r| r.try_recv().ok()) {
             self.scan = None;
             match result {
@@ -963,7 +1084,8 @@ impl Console {
         );
         match self.page {
             Page::Local | Page::Shared => self.list(ui, body),
-            Page::Client | Page::Add => self.form(ui, body),
+            Page::Client => self.connections(ui, body),
+            Page::Add => self.form(ui, body),
             Page::Appearance => self.appearance(ui, body),
             Page::Guide => self.guide(ui, body),
         }
@@ -1114,6 +1236,13 @@ mod tests {
         assert!(model::grants(&dir).unwrap().is_empty());
         click(&mut app, 78., 350.);
         assert!(app.page == Page::Client);
+        app.live.remote = vec![("lab".into(), "1050:0406".into(), true)];
+        frame(&mut app, vec![]);
+        click(&mut app, 355., 625.);
+        assert!(app.adding_link);
+        frame(&mut app, vec![]);
+        click(&mut app, 860., 65.);
+        assert!(!app.adding_link);
         click(&mut app, 77., 398.);
         assert!(app.page == Page::Guide);
         click(&mut app, 85., 442.);

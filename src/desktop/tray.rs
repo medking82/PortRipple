@@ -10,6 +10,7 @@ use std::{
     },
 };
 struct Item {
+    status: Option<(bool, bool)>,
     ctx: Context,
     lang: Lang,
     quit: Arc<AtomicBool>,
@@ -48,7 +49,25 @@ impl ksni::Tray for Item {
         show(&self.ctx)
     }
     fn menu(&self) -> Vec<MenuItem<Self>> {
-        vec![
+        let mut menu = Vec::new();
+        if let Some((yubi, ok)) = self.status {
+            let name = if yubi { "YubiKey" } else { "FIDO2" };
+            let state = if ok {
+                lang::CONNECTED[self.lang.0]
+            } else {
+                lang::OFFLINE[self.lang.0]
+            };
+            menu.push(
+                StandardItem {
+                    label: format!("{name}  ·  {state}"),
+                    enabled: false,
+                    ..Default::default()
+                }
+                .into(),
+            );
+            menu.push(MenuItem::Separator);
+        }
+        menu.extend([
             StandardItem {
                 label: lang::OPEN[self.lang.0].into(),
                 activate: Box::new(|s: &mut Item| show(&s.ctx)),
@@ -65,10 +84,12 @@ impl ksni::Tray for Item {
                 ..Default::default()
             }
             .into(),
-        ]
+        ]);
+        menu
     }
 }
 pub struct Tray {
+    status: Option<(bool, bool)>,
     handle: Option<ksni::blocking::Handle<Item>>,
     quit: Arc<AtomicBool>,
 }
@@ -76,13 +97,30 @@ impl Tray {
     pub fn start(ctx: &Context, lang: Lang) -> Self {
         let quit = Arc::new(AtomicBool::new(false));
         let handle = Item {
+            status: None,
             ctx: ctx.clone(),
             lang,
             quit: quit.clone(),
         }
         .spawn()
         .ok();
-        Self { handle, quit }
+        Self {
+            handle,
+            quit,
+            status: None,
+        }
+    }
+    pub fn sync(&mut self, keys: &[(String, String, bool)]) {
+        let status = keys
+            .iter()
+            .max_by_key(|k| k.2)
+            .map(|k| (k.1.starts_with("1050:"), k.2));
+        if status != self.status {
+            self.status = status;
+            if let Some(h) = &self.handle {
+                h.update(|s| s.status = status);
+            }
+        }
     }
     pub fn language(&self, lang: Lang) {
         if let Some(h) = &self.handle {

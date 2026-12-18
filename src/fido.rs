@@ -267,6 +267,9 @@ fn run(
 pub fn serve(vid: u16, pid: u16, dir: &std::path::Path) -> io::Result<()> {
     super::state_dir(dir)?;
     let device = open(vid, pid)?;
+    if std::env::var_os("SSH_CONNECTION").is_some() {
+        eprintln!("PortRipple/FIDO {vid:04X}:{pid:04X}");
+    }
     run(
         io::stdout(),
         incoming(io::stdin()),

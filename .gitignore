@@ -7,3 +7,4 @@ pin-paused
 
 .client-*
 console.sock
+.remote-*
