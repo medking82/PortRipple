@@ -29,6 +29,9 @@ pub fn attach(host: &str, url: &str, rw: bool) -> io::Result<std::path::PathBuf>
     // A failed mount or a reboot can leave an empty mount point behind.
     // Never reuse a symlink, a populated folder or an active volume.
     let stamp = profile.join(format!("volume-{host}.id"));
+    if in_mount_table(&path)? {
+        return Err(io::Error::other("Already mounted"));
+    }
     if path.try_exists()? {
         use std::os::unix::fs::MetadataExt;
         if path.is_symlink()
@@ -65,21 +68,58 @@ pub fn attach(host: &str, url: &str, rw: bool) -> io::Result<std::path::PathBuf>
     if first {
         favorite(&parent);
     }
-    let _ = run(Command::new("/usr/bin/open").arg(&path));
+    let _ = run(Command::new("/usr/bin/open").arg(&parent));
     Ok(path)
 }
 #[cfg(target_os = "macos")]
-pub fn mounted(path: &std::path::Path) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    if let (Ok(a), Some(b)) = (
-        path.metadata(),
-        path.parent().and_then(|p| p.metadata().ok()),
-    ) && a.dev() == b.dev()
-    {
-        let _ = std::fs::remove_dir(path);
-        return false;
+fn in_mount_table(path: &std::path::Path) -> io::Result<bool> {
+    use std::{ffi::CStr, os::unix::ffi::OsStrExt};
+    // Never stat a network volume to check liveness: this can trigger
+    // privacy prompts and block on a disconnected server.
+    for _ in 0..3 {
+        // SAFETY: a null buffer requests the number of mounts.
+        let n = unsafe { libc::getfsstat(std::ptr::null_mut(), 0, libc::MNT_NOWAIT) };
+        if n < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let count = n as usize + 8;
+        let bytes = (count * size_of::<libc::statfs>())
+            .try_into()
+            .map_err(|_| crate::invalid())?;
+        let mut entries = Vec::<libc::statfs>::with_capacity(count);
+        // SAFETY: bytes covers count writable records. Only inspect the
+        // records reported as initialized, retry if the table grew.
+        let read = unsafe { libc::getfsstat(entries.as_mut_ptr(), bytes, libc::MNT_NOWAIT) };
+        if read < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if read as usize >= count {
+            continue;
+        }
+        unsafe {
+            entries.set_len(read as usize);
+        }
+        return Ok(entries.iter().any(|entry| {
+            // SAFETY: Darwin supplies a NUL-terminated mount point.
+            let name = unsafe { CStr::from_ptr(entry.f_mntonname.as_ptr()) };
+            name.to_bytes() == path.as_os_str().as_bytes()
+        }));
     }
-    path.exists()
+    Err(io::Error::other("Mount table changed"))
+}
+#[cfg(target_os = "macos")]
+pub fn mounted(path: &std::path::Path) -> bool {
+    if in_mount_table(path).unwrap_or(true) {
+        return true;
+    }
+    let _ = std::fs::remove_dir(path);
+    false
+}
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn mount_table_distinguishes_root_from_ordinary_directory() {
+    assert!(in_mount_table(std::path::Path::new("/")).unwrap());
+    assert!(!in_mount_table(tempfile::tempdir().unwrap().path()).unwrap());
 }
 #[cfg(target_os = "linux")]
 pub fn attach(_: &str, url: &str, _: bool) -> io::Result<String> {
