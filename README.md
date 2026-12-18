@@ -70,7 +70,7 @@ Finder uses `mount_webdav` on macOS. Ubuntu GNOME Files needs `gio` and the GVfs
 
 Only copy new, non-empty files to a writable volume. Use PortRipple to upload empty files. Existing files cannot be edited, overwritten or deleted. Keep your source copy until you have checked the transfer.
 
-Each volume uses WebDAV on the client’s loopback interface. SSH carries the files across the LAN. Eject or disconnect the network volume when finished.
+Each volume uses WebDAV on the client’s loopback interface. SSH carries the files across the LAN. Eject or disconnect the network volume when finished. On macOS a mounted share returns at the next login and after a crash, and waits for its server if the server is offline. Ejecting it in Finder stops it until the next login. `portripple storage unmount ALIAS` stops it for good.
 
 ## Check for updates
 
@@ -257,6 +257,7 @@ portripple storage access drop rw
 portripple storage list archive
 portripple storage mount archive
 portripple storage mount drop
+portripple storage unmount drop
 portripple storage put drop report.pdf ./report.pdf
 portripple storage get drop report.pdf ./copy.pdf
 ```

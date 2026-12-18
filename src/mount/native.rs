@@ -29,8 +29,14 @@ pub fn attach(host: &str, url: &str, rw: bool) -> io::Result<std::path::PathBuf>
     // A failed mount or a reboot can leave an empty mount point behind.
     // Never reuse a symlink, a populated folder or an active volume.
     let stamp = profile.join(format!("volume-{host}.id"));
-    if in_mount_table(&path)? {
-        return Err(io::Error::other("Already mounted"));
+    // AlreadyExists marks what a restart cannot fix; the worker stops on it.
+    let taken = |msg| io::Error::new(io::ErrorKind::AlreadyExists, msg);
+    if let Some(source) = mount_source(&path)? {
+        // A worker that died leaves its volume mounted. Remove only our own
+        // dead loopback volume, and never force it.
+        if !abandoned(&source) || run(Command::new("/sbin/umount").arg(&path)).is_err() {
+            return Err(taken("Already mounted"));
+        }
     }
     if path.try_exists()? {
         use std::os::unix::fs::MetadataExt;
@@ -38,9 +44,9 @@ pub fn attach(host: &str, url: &str, rw: bool) -> io::Result<std::path::PathBuf>
             || path.metadata()?.dev() != parent.metadata()?.dev()
             || std::fs::read_to_string(&stamp).ok() != Some(path.metadata()?.ino().to_string())
         {
-            return Err(io::Error::other("Already mounted or unsafe mount point"));
+            return Err(taken("Already mounted or unsafe mount point"));
         }
-        std::fs::remove_dir(&path)?;
+        std::fs::remove_dir(&path).map_err(|_| taken("Mount point is not empty"))?;
     }
     std::fs::DirBuilder::new().mode(0o700).create(&path)?;
     {
@@ -68,11 +74,43 @@ pub fn attach(host: &str, url: &str, rw: bool) -> io::Result<std::path::PathBuf>
     if first {
         favorite(&parent);
     }
-    let _ = run(Command::new("/usr/bin/open").arg(&parent));
     Ok(path)
 }
+/// The folder that holds the PortRipple volumes, opened after a mount the
+/// user asked for; automatic mounts at login stay silent.
 #[cfg(target_os = "macos")]
-fn in_mount_table(path: &std::path::Path) -> io::Result<bool> {
+pub fn reveal(volume: &std::path::Path) {
+    if let Some(parent) = volume.parent() {
+        let _ = run(Command::new("/usr/bin/open").arg(parent));
+    }
+}
+/// The mounted volume of a share, from the mount table only.
+#[cfg(target_os = "macos")]
+pub fn find(host: &str) -> io::Result<Option<std::path::PathBuf>> {
+    let profile = crate::profile::default_dir()?;
+    let parent = profile
+        .parent()
+        .ok_or_else(crate::invalid)?
+        .join("PortRipple");
+    for rw in [false, true] {
+        let path = parent.join(crate::desktop::files::volume_label(&profile, host, rw));
+        // A dead worker's volume is still listed until its successor removes it.
+        if mount_source(&path)?.is_some_and(|source| !abandoned(&source)) {
+            return Ok(Some(path));
+        }
+    }
+    Ok(None)
+}
+#[cfg(target_os = "macos")]
+pub fn unmount(path: &std::path::Path) -> io::Result<()> {
+    run(Command::new("/sbin/umount").arg(path))
+        .map_err(|_| io::Error::other("Volume is in use. Close its files and try again."))?;
+    // Only an empty folder goes; anything left inside stays for the user.
+    let _ = std::fs::remove_dir(path);
+    Ok(())
+}
+#[cfg(target_os = "macos")]
+fn mount_source(path: &std::path::Path) -> io::Result<Option<String>> {
     use std::{ffi::CStr, os::unix::ffi::OsStrExt};
     // Never stat a network volume to check liveness: this can trigger
     // privacy prompts and block on a disconnected server.
@@ -99,13 +137,35 @@ fn in_mount_table(path: &std::path::Path) -> io::Result<bool> {
         unsafe {
             entries.set_len(read as usize);
         }
-        return Ok(entries.iter().any(|entry| {
-            // SAFETY: Darwin supplies a NUL-terminated mount point.
+        return Ok(entries.iter().find_map(|entry| {
+            // SAFETY: Darwin supplies NUL-terminated mount names.
             let name = unsafe { CStr::from_ptr(entry.f_mntonname.as_ptr()) };
-            name.to_bytes() == path.as_os_str().as_bytes()
+            let from = unsafe { CStr::from_ptr(entry.f_mntfromname.as_ptr()) };
+            (name.to_bytes() == path.as_os_str().as_bytes())
+                .then(|| from.to_string_lossy().into_owned())
         }));
     }
     Err(io::Error::other("Mount table changed"))
+}
+#[cfg(target_os = "macos")]
+fn in_mount_table(path: &std::path::Path) -> io::Result<bool> {
+    mount_source(path).map(|s| s.is_some())
+}
+/// A loopback WebDAV volume whose worker no longer answers. Only such a
+/// volume is ours to unmount; anything else at the mount point is left alone.
+#[cfg(target_os = "macos")]
+fn abandoned(source: &str) -> bool {
+    source
+        .strip_prefix("http://127.0.0.1:")
+        .and_then(|s| s.split_once('/'))
+        .and_then(|(port, _)| port.parse::<u16>().ok())
+        .is_some_and(|port| {
+            std::net::TcpStream::connect_timeout(
+                &(std::net::Ipv4Addr::LOCALHOST, port).into(),
+                std::time::Duration::from_secs(1),
+            )
+            .is_err_and(|e| e.kind() == io::ErrorKind::ConnectionRefused)
+        })
 }
 #[cfg(target_os = "macos")]
 pub fn mounted(path: &std::path::Path) -> bool {
@@ -233,4 +293,18 @@ fn favorite(path: &std::path::Path) {
         }
         CFRelease(url);
     }
+}
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn only_dead_loopback_volumes_are_abandoned() {
+    let live = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = live.local_addr().unwrap().port();
+    let dead = {
+        let l = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        l.local_addr().unwrap().port()
+    };
+    assert!(!abandoned(&format!("http://127.0.0.1:{port}/x/share/")));
+    assert!(abandoned(&format!("http://127.0.0.1:{dead}/x/share/")));
+    assert!(!abandoned("http://10.0.0.168:80/share/"));
+    assert!(!abandoned("/dev/disk4s1"));
 }

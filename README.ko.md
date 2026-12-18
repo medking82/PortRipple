@@ -70,7 +70,7 @@ macOS Finder는 `mount_webdav`를 사용합니다. Ubuntu GNOME 파일에는 `gi
 
 쓰기 가능한 볼륨에는 비어 있지 않은 새 파일만 복사하세요. 빈 파일은 앱에서 업로드하세요. 기존 파일은 편집하거나 덮어쓰거나 삭제할 수 없습니다. 전송을 확인할 때까지 원본을 보관하세요.
 
-WebDAV는 클라이언트의 루프백에서만 작동하며 LAN에서는 SSH를 통해 파일을 전송합니다. 작업을 마치면 파일 관리자에서 네트워크 드라이브를 꺼내거나 연결을 끊으세요.
+WebDAV는 클라이언트의 루프백에서만 작동하며 LAN에서는 SSH를 통해 파일을 전송합니다. 작업을 마치면 파일 관리자에서 네트워크 드라이브를 꺼내거나 연결을 끊으세요. macOS에서는 마운트한 공유가 다음 로그인과 프로세스 충돌 후에 자동으로 복구되며, 서버가 오프라인이면 다시 연결될 때까지 기다립니다. Finder에서 꺼내면 다음 로그인까지 멈추고, `portripple storage unmount 별칭`으로 완전히 중지합니다.
 
 ## 업데이트 확인
 
@@ -147,6 +147,7 @@ portripple storage access drop rw
 portripple storage list archive
 portripple storage mount archive
 portripple storage mount drop
+portripple storage unmount drop
 portripple storage put drop report.pdf ./report.pdf
 portripple storage get drop report.pdf ./copy.pdf
 ```
