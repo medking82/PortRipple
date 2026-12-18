@@ -419,3 +419,46 @@ pub const TITLE: [&str; 5] = [
     "PortRipple · LAN 内の USB 共有",
     "PortRipple · LAN USB 공유",
 ];
+pub const CHECK: [&str; 5] = [
+    "检查更新",
+    "檢查更新",
+    "Check for updates",
+    "更新を確認",
+    "업데이트 확인",
+];
+pub const CURRENT: [&str; 5] = [
+    "已是最新版",
+    "已是最新版",
+    "Up to date",
+    "最新です",
+    "최신 버전입니다",
+];
+pub const UPDATE: [&str; 5] = [
+    "下载并安装",
+    "下載並安裝",
+    "Download and install",
+    "ダウンロードして更新",
+    "다운로드 및 설치",
+];
+pub const FAILED: [&str; 5] = [
+    "更新失败，点击重试",
+    "更新失敗，按一下重試",
+    "Update failed. Retry",
+    "更新失敗・再試行",
+    "업데이트 실패 · 재시도",
+];
+pub const REOPEN: [&str; 5] = [
+    "重启应用以完成更新",
+    "重新啟動應用程式以完成更新",
+    "Restart to finish updating",
+    "再起動して更新を完了",
+    "앱을 다시 시작하세요",
+];
+pub const INSTALLER: [&str; 5] = [
+    "请在安装器中继续",
+    "請在安裝程式中繼續",
+    "Continue in installer",
+    "インストーラで続行",
+    "설치 프로그램에서 계속",
+];
+pub const QUIT: [&str; 5] = ["退出应用", "結束應用程式", "Quit app", "終了", "종료"];

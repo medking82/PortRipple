@@ -1,5 +1,6 @@
 //! The same immediate-mode Rust UI and device policy run on all three platforms.
 mod appearance;
+mod update;
 use appearance::Finish;
 mod glass;
 mod lang;
@@ -44,6 +45,9 @@ fn hid_job(job: impl FnOnce() + Send + 'static) {
 }
 
 struct Console {
+    brand: TextureHandle,
+    quitting: bool,
+    update: update::Update,
     #[cfg(target_os = "macos")]
     backdrop: Option<objc2::rc::Retained<objc2_app_kit::NSVisualEffectView>>,
     lang: Lang,
@@ -73,7 +77,18 @@ struct Console {
 impl Console {
     fn new(ctx: &Context, dir: PathBuf) -> Self {
         fonts(ctx);
+        let icon = app_icon();
         let mut app = Self {
+            brand: ctx.load_texture(
+                "PortRipple",
+                ColorImage::from_rgba_unmultiplied(
+                    [icon.width as usize, icon.height as usize],
+                    &icon.rgba,
+                ),
+                TextureOptions::LINEAR,
+            ),
+            quitting: false,
+            update: update::Update::default(),
             #[cfg(target_os = "macos")]
             backdrop: None,
             finish: Finish::load(&dir),
@@ -138,7 +153,12 @@ impl Console {
         let x = side.left();
         let y = side.top();
         self.wall.pane(&p, ui.max_rect(), side, 29, 146);
-        logo(&p, pos2(x + 37., y + 44.));
+        p.image(
+            self.brand.id(),
+            r(x + 15., y + 22., 44., 44.),
+            r(0., 0., 1., 1.),
+            PAPER,
+        );
         label(&p, x + 65., y + 44., "PortRipple", 21., INK);
         for (title, top) in [
             (lang::SERVER[self.lang.0], 103.),
@@ -775,6 +795,11 @@ impl eframe::App for Console {
         [0.; 4]
     }
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
+        let ctx = ui.ctx();
+        if ctx.input(|i| i.viewport().close_requested()) && !self.quitting {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+        }
         self.update_effect(frame);
         self.render(ui)
     }
@@ -849,6 +874,13 @@ impl Console {
         let box_ = ui.max_rect();
         let p = ui.painter().clone();
         self.wall.background(&p, box_);
+        p.rect_stroke(box_, 14, Stroke::new(1., rgb(0x637991)), StrokeKind::Inside);
+        p.rect_stroke(
+            box_.shrink(1.),
+            13,
+            Stroke::new(1., Color32::from_white_alpha(185)),
+            StrokeKind::Inside,
+        );
         let sidebar = if box_.width() < 860. { 202. } else { 226. };
         let edge = box_.left() + 18.;
         self.sidebar(ui, r(edge, box_.top() + 18., sidebar, box_.height() - 36.));

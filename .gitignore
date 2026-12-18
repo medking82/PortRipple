@@ -1,4 +1,4 @@
-/target/
+target/
 *.app/
 .DS_Store
 share-*.conf

@@ -1,0 +1,15 @@
+[package]
+name = "portripple-menu"
+edition = "2024"
+version = "0.1.1"
+license = "MIT"
+publish = false
+
+[[bin]]
+name = "PortRippleMenu"
+path = "menu.rs"
+
+[dependencies]
+objc2 = "0.6.5"
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString", "NSObject","NSData","NSGeometry"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "objc2-core-foundation","NSStatusBar","NSStatusItem","NSStatusBarButton","NSApplication","NSRunningApplication","NSButton","NSCell","NSImage","NSControl","NSView","NSResponder"] }

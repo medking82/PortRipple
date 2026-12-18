@@ -19,6 +19,10 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           mkdir -p PortRipple.app/Contents/MacOS PortRipple.app/Contents/Resources
+          cargo build --release --locked --manifest-path deploy/macos/Cargo.toml
+          mkdir -p PortRipple.app/Contents/Helpers
+          cp deploy/macos/target/release/PortRippleMenu PortRipple.app/Contents/Helpers/
+          cp assets/PortRipple.icns PortRipple.app/Contents/Resources/
           cp LICENSE src/desktop/fonts/OFL.txt PortRipple.app/Contents/Resources/
           cp deploy/Info.plist PortRipple.app/Contents/
           cp target/release/yubiswitch PortRipple.app/Contents/MacOS/

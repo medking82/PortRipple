@@ -228,9 +228,45 @@ impl Console {
             |ui| {
                 ui.spacing_mut().slider_width = a.width() - 95.;
                 ui.spacing_mut().interact_size.y = 26.;
-                ui.add(Slider::new(&mut self.finish.opacity, 45..=95).suffix("%"));
+                ui.horizontal(|ui| {
+                    ui.scope(|ui| {
+                        ui.spacing_mut().slider_rail_height = 7.;
+                        let v = ui.visuals_mut();
+                        v.selection.bg_fill = BLUE;
+                        v.widgets.inactive.bg_fill = rgb(0x7489a3);
+                        v.widgets.inactive.corner_radius = 5.into();
+                        v.widgets.inactive.fg_stroke = Stroke::new(2.5, PAPER);
+                        for w in [&mut v.widgets.hovered, &mut v.widgets.active] {
+                            w.bg_fill = BLUE;
+                            w.fg_stroke = Stroke::new(2.5, PAPER);
+                        }
+                        ui.add(
+                            Slider::new(&mut self.finish.opacity, 45..=95)
+                                .handle_shape(eframe::egui::style::HandleShape::Circle)
+                                .show_value(false)
+                                .trailing_fill(true),
+                        );
+                    });
+                    ui.visuals_mut().widgets.inactive.bg_fill = PAPER;
+                    ui.visuals_mut().widgets.inactive.bg_stroke = Stroke::new(1., rgb(0x8298b3));
+                    ui.add(
+                        DragValue::new(&mut self.finish.opacity)
+                            .range(45..=95)
+                            .suffix("%"),
+                    );
+                });
             },
         );
+        self.update.draw(ui, r(x, y + 365., 284., 36.), i);
+        if button(
+            ui,
+            r(a.right() - 136., y + 365., 136., 36.),
+            lang::QUIT[i],
+            false,
+        ) {
+            self.quitting = true;
+            self.ctx.send_viewport_cmd(ViewportCommand::Close);
+        }
         if before != self.finish {
             self.error.clear();
             if let Err(e) = self.finish.save(&self.dir) {
@@ -271,7 +307,8 @@ fn mac_backdrop(
     // would blur the controls themselves, so insert a sibling behind it.
     let view = unsafe { h.ns_view.cast::<NSView>().as_ref() };
     let parent = unsafe { view.superview() }?;
-    let blur = NSVisualEffectView::initWithFrame(NSVisualEffectView::alloc(mt), view.frame());
+    view.window()?.setTitlebarAppearsTransparent(false);
+    let blur = NSVisualEffectView::initWithFrame(NSVisualEffectView::alloc(mt), parent.bounds());
     let mask =
         NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable;
     blur.setAutoresizingMask(mask);

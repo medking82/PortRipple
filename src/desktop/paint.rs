@@ -69,13 +69,6 @@ pub fn label(p: &Painter, x: f32, y: f32, t: &str, size: f32, c: Color32) {
     };
     p.text(pos2(x, y), Align2::LEFT_CENTER, t, font, c);
 }
-pub fn logo(p: &Painter, c: Pos2) {
-    for (dy, dx, ink) in [(-7., 7., BLUE), (7., -7., rgb(0x143d80))] {
-        let m = c + vec2(0., dy);
-        p.rect_filled(Rect::from_center_size(m, vec2(34., 13.)), 8, ink);
-        p.circle_filled(m + vec2(dx, 0.), 4.4, PAPER);
-    }
-}
 pub fn hit(
     ui: &mut Ui,
     rect: Rect,
@@ -212,32 +205,13 @@ pub fn glyph(p: &Painter, c: Pos2, kind: Kind) {
     }
 }
 
-// Application mark in physical pixels, with coverage at the rounded edges.
 pub fn app_icon() -> IconData {
-    let mut rgba = Vec::with_capacity(128 * 128 * 4);
-    for y in 0..128 {
-        for x in 0..128 {
-            let v = vec2(x as f32 - 63.5, y as f32 - 63.5);
-            let distance = |v: Vec2, half: Vec2, rad: f32| {
-                (v.abs() - half + Vec2::splat(rad)).max(Vec2::ZERO).length() - rad
-            };
-            let alpha = ((0.5 - distance(v, vec2(62., 62.), 31.)) * 255.).clamp(0., 255.) as u8;
-            let mut col = [235, 246, 255, alpha];
-            for (dy, dx, base) in [(-19., 20., BLUE), (19., -20., rgb(0x143d80))] {
-                let xy = v - vec2(0., dy);
-                if distance(xy, vec2(44., 17.), 17.) < 0. {
-                    col = base.to_array();
-                }
-                if (xy - vec2(dx, 0.)).length() < 11.5 {
-                    col = PAPER.to_array();
-                }
-            }
-            rgba.extend(col);
-        }
-    }
+    let img = image::load_from_memory(include_bytes!("../../assets/symbol.png"))
+        .expect("embedded app icon")
+        .to_rgba8();
     IconData {
-        width: 128,
-        height: 128,
-        rgba,
+        width: img.width(),
+        height: img.height(),
+        rgba: img.into_raw(),
     }
 }

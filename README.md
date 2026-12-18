@@ -1,6 +1,8 @@
+<img src="assets/PortRipple.png" alt="PortRipple" width="88">
+
 # PortRipple · USB sharing over LAN
 
-[中文说明](README.zh-CN.md) · [MIT](LICENSE) · [Security](SECURITY.md)
+[English](README.md) · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [MIT](LICENSE) · [Security](SECURITY.md)
 
 Share a security key, a print service or a selected USB/IP device with several trusted computers on a LAN. The server chooses what to expose. Each client connects with its own OpenSSH key. New installations have no shares.
 
@@ -23,6 +25,12 @@ Open PortRipple or run `yubiswitch gui [DIR]`. The existing executable name and 
 The Rust UI supports Simplified and Traditional Chinese, English, Japanese and Korean. Appearance lets you switch between the built-in background and Desktop, select frosted or liquid glass and adjust opacity. The profile stores these preferences in language and appearance.
 
 Desktop uses macOS window blur with Liquid Glass where available, Windows Acrylic, or a locally decoded GNOME wallpaper on Ubuntu (PNG, JPEG or WebP). Ubuntu shows the wallpaper only. No screen recording is required. Unsupported backgrounds fall back to built-in light patterns. The bundled CJK font subsets are distributed under the [SIL Open Font License](src/desktop/fonts/OFL.txt).
+
+## Installation and updates
+
+[Downloads](https://github.com/medking82/PortRipple/releases/latest) include macOS Apple Silicon, Ubuntu 26.04 x64 and Windows x64. On Ubuntu, download PortRipple-x86_64.AppImage, run `chmod +x PortRipple-x86_64.AppImage` and launch it. The AppImage needs FUSE and does not install drivers. Closing the window minimizes it. Use Appearance → Quit app to exit the console.
+
+From 0.1.1, choose Appearance → Check for updates and confirm the download. The app uses system curl, verifies the Ed25519 signature on update.bin and the SHA-256 digest of the selected package. The installer opens on macOS, Windows and Debian package installs. A writable AppImage replaces itself on disk. Restart after updating. Restart separate background clients when idle. Version 0.1.0 needs a one-time manual upgrade. The packages do not have publisher signatures.
 
 ## Build
 

@@ -128,12 +128,18 @@ impl Glass {
     pub fn pane(&self, p: &Painter, bounds: Rect, rect: Rect, radius: u8, tint: u8) {
         let pill = radius == 21;
         let tint = (i16::from(tint) + (i16::from(self.opacity) - 70) * 2).clamp(103, 250) as u8;
+        p.rect_stroke(
+            rect,
+            radius,
+            Stroke::new(1., Color32::from_rgba_unmultiplied(28, 58, 99, 122)),
+            StrokeKind::Outside,
+        );
         if !self.liquid {
             p.rect(
                 rect,
                 radius,
                 Color32::from_white_alpha(tint.saturating_add(14)),
-                Stroke::new(1., Color32::from_white_alpha(125)),
+                Stroke::new(1., Color32::from_white_alpha(214)),
                 StrokeKind::Inside,
             );
             return;

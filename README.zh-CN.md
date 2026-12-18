@@ -1,6 +1,16 @@
+<img src="assets/PortRipple.png" alt="PortRipple" width="88">
+
 # PortRipple · USB 局域网共享
 
+[English](README.md) · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md) · [日本語](README.ja.md) · [한국어](README.ko.md)
+
 一个服务器，多个客户端。默认不开放任何设备。服务器管理员选择设备，并为每台客户端单独配置 SSH 公钥。使用 Rust 编写，采用 MIT 许可。
+
+## 安装与更新
+
+[下载](https://github.com/medking82/PortRipple/releases/latest)适用于 Apple 芯片 Mac、Ubuntu 26.04 x64 和 Windows x64 的版本。Ubuntu 可下载 PortRipple-x86_64.AppImage，运行 `chmod +x PortRipple-x86_64.AppImage` 后双击启动。需要 FUSE，不包含虚拟设备驱动。
+
+关闭窗口会最小化。要退出控制台，请选择「外观 → 退出应用」。0.1.0 需要先手动升级一次。从 0.1.1 起可在「外观 → 检查更新」确认下载。程序通过系统 curl 下载，核验 Ed25519 签名和 SHA-256 后打开系统安装器，或替换可写的 AppImage。更新后重启应用，独立后台客户端应在空闲时重启。安装包未做发行者签名。
 
 ## 桌面应用
 
