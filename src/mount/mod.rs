@@ -5,14 +5,14 @@ mod native;
 use dav_server::{DavHandler, DavMethodSet, memls::MemLs};
 use hyper::{Request, Response, body::Incoming, server::conn::http1, service::service_fn};
 use hyper_util::rt::TokioIo;
-use std::{
-    io::{self, BufRead},
-    process::{Command, Stdio},
-    sync::Arc,
-    time::Duration,
-};
+use std::{io, sync::Arc, time::Duration};
 
+#[cfg(not(target_os = "macos"))]
 pub fn start(host: &str) -> io::Result<()> {
+    use std::{
+        io::BufRead,
+        process::{Command, Stdio},
+    };
     let host = crate::alias(host)?;
     let mut cmd = Command::new(std::env::current_exe()?);
     #[cfg(windows)]
@@ -39,14 +39,174 @@ pub fn start(host: &str) -> io::Result<()> {
         ))
     }
 }
-pub fn worker(host: &str) -> io::Result<()> {
-    crate::alias(host)?;
-    if host.len() > 64 || matches!(host, "." | "..") {
-        return Err(crate::invalid());
+/// On macOS a mount is a per-user LaunchAgent: launchd starts it at login and
+/// restarts its worker after a failure. Ejecting the volume stops it until
+/// the next login; `storage unmount` removes it.
+#[cfg(target_os = "macos")]
+pub fn start(host: &str) -> io::Result<()> {
+    let host = crate::alias(host)?;
+    agent::install(host)?;
+    for _ in 0..60 {
+        if let Some(volume) = native::find(host)? {
+            native::reveal(&volume);
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(500));
     }
-    let writable = crate::storage::remote(host, "list", "", std::path::Path::new(""))?
-        .ok_or_else(crate::invalid)?
-        .writable;
+    Err(io::Error::other(
+        "Saved. The share appears when its server is reachable.",
+    ))
+}
+#[cfg(target_os = "macos")]
+pub fn stop(host: &str) -> io::Result<()> {
+    let host = crate::alias(host)?;
+    if let Some(volume) = native::find(host)? {
+        native::unmount(&volume)?;
+    }
+    agent::remove(host)
+}
+#[cfg(target_os = "macos")]
+mod agent {
+    use std::{fs, io, io::Write, path::PathBuf, process::Command};
+    fn label(host: &str) -> String {
+        format!("io.github.medking82.PortRipple.mount.{host}")
+    }
+    fn domain() -> String {
+        // SAFETY: getuid has no preconditions.
+        format!("gui/{}", unsafe { libc::getuid() })
+    }
+    fn file(host: &str) -> io::Result<PathBuf> {
+        let home = std::env::home_dir().ok_or_else(crate::invalid)?;
+        Ok(home.join(format!("Library/LaunchAgents/{}.plist", label(host))))
+    }
+    fn launchctl(args: &[&str]) -> io::Result<()> {
+        let out = Command::new("/bin/launchctl").args(args).output()?;
+        if out.status.success() {
+            Ok(())
+        } else {
+            Err(io::Error::other(format!(
+                "launchctl {}: {}",
+                args[0],
+                String::from_utf8_lossy(&out.stderr).trim()
+            )))
+        }
+    }
+    fn xml(s: &str) -> String {
+        s.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+    }
+    pub(super) fn install(host: &str) -> io::Result<()> {
+        let exe = std::env::current_exe()?.canonicalize()?;
+        let exe = xml(exe.to_str().ok_or_else(crate::invalid)?);
+        let home = std::env::home_dir().ok_or_else(crate::invalid)?;
+        let log = home.join(format!("Library/Logs/PortRipple-mount-{host}.log"));
+        let log = xml(log.to_str().ok_or_else(crate::invalid)?);
+        let label = label(host);
+        let body = format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>{label}</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>{exe}</string>
+		<string>storage</string>
+		<string>mount-worker</string>
+		<string>{host}</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<dict>
+		<key>SuccessfulExit</key>
+		<false/>
+	</dict>
+	<key>ThrottleInterval</key>
+	<integer>30</integer>
+	<key>LimitLoadToSessionType</key>
+	<string>Aqua</string>
+	<key>ProcessType</key>
+	<string>Background</string>
+	<key>StandardErrorPath</key>
+	<string>{log}</string>
+</dict>
+</plist>
+"#
+        );
+        let path = file(host)?;
+        let target = format!("{}/{label}", domain());
+        let loaded = launchctl(&["print", &target]).is_ok();
+        if loaded && fs::read_to_string(&path).is_ok_and(|s| s == body) {
+            // Already saved; start it again if the volume was ejected.
+            return launchctl(&["kickstart", &target]);
+        }
+        let dir = path.parent().ok_or_else(crate::invalid)?;
+        fs::create_dir_all(dir)?;
+        let mut temp = tempfile::NamedTempFile::new_in(dir)?;
+        temp.write_all(body.as_bytes())?;
+        temp.as_file().sync_all()?;
+        temp.persist(&path).map_err(|e| e.error)?;
+        if loaded {
+            let _ = launchctl(&["bootout", &target]);
+        }
+        let path = path.to_str().ok_or_else(crate::invalid)?;
+        // bootout finishes asynchronously; a quick bootstrap can still collide.
+        let mut result = launchctl(&["bootstrap", &domain(), path]);
+        for _ in 0..10 {
+            if result.is_ok() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            result = launchctl(&["bootstrap", &domain(), path]);
+        }
+        result
+    }
+    pub(super) fn remove(host: &str) -> io::Result<()> {
+        let _ = launchctl(&["bootout", &format!("{}/{}", domain(), label(host))]);
+        match fs::remove_file(file(host)?) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        }
+    }
+}
+/// Exit 0 for what a restart cannot fix, so launchd stops trying.
+pub fn worker(host: &str) -> io::Result<()> {
+    match serve(host) {
+        Err(e)
+            if matches!(
+                e.kind(),
+                io::ErrorKind::AlreadyExists | io::ErrorKind::InvalidInput
+            ) =>
+        {
+            eprintln!("PortRipple {host}: {e}");
+            Ok(())
+        }
+        result => result,
+    }
+}
+fn serve(host: &str) -> io::Result<()> {
+    if crate::alias(host).is_err() || host.len() > 64 || matches!(host, "." | "..") {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Invalid share alias",
+        ));
+    }
+    let mut wait = Duration::from_secs(5);
+    let writable = loop {
+        match crate::storage::remote(host, "list", "", std::path::Path::new("")) {
+            Ok(list) => break list.ok_or_else(crate::invalid)?.writable,
+            // At login the network or the server may not be up yet.
+            Err(e) if cfg!(target_os = "macos") => {
+                eprintln!("PortRipple {host}: {e}. Retrying in {}s", wait.as_secs());
+                std::thread::sleep(wait);
+                wait = (wait * 2).min(Duration::from_secs(300));
+            }
+            Err(e) => return Err(e),
+        }
+    };
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(3)
         .enable_all()

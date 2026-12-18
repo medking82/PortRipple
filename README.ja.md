@@ -70,7 +70,7 @@ macOS の Finder は `mount_webdav` を使用します。Ubuntu の GNOME ファ
 
 書き込み可能なボリュームには空でない新規ファイルをコピーできます。空ファイルはアプリからアップロードしてください。既存のファイルは編集、上書き、削除できません。転送を確認するまでは元のファイルを保管してください。
 
-WebDAV はクライアントのループバックでのみ動作し、LAN 上では SSH でファイルを転送します。作業後はネットワークドライブを取り出すか、接続を切断してください。
+WebDAV はクライアントのループバックでのみ動作し、LAN 上では SSH でファイルを転送します。作業後はネットワークドライブを取り出すか、接続を切断してください。macOS では、マウントした共有は次回ログイン時とプロセスのクラッシュ後に自動で戻り、サーバーがオフラインなら復帰を待ちます。Finder で取り出すと次回ログインまで停止し、`portripple storage unmount エイリアス` で完全に停止します。
 
 ## 更新を確認する
 
@@ -147,6 +147,7 @@ portripple storage access drop rw
 portripple storage list archive
 portripple storage mount archive
 portripple storage mount drop
+portripple storage unmount drop
 portripple storage put drop report.pdf ./report.pdf
 portripple storage get drop report.pdf ./copy.pdf
 ```

@@ -70,7 +70,7 @@ macOS 访达使用 `mount_webdav`。Ubuntu 的 GNOME 文件管理器需要 `gio`
 
 读写卷只允许复制新的非空文件。空文件请通过应用内上传。不能原位编辑、覆盖或删除已有文件。请在核对传输结果后再处理源文件。
 
-WebDAV 只在客户端本机运行，文件经 SSH 在局域网内传输。用完后在文件管理器中推出网络卷或断开网络驱动器。
+WebDAV 只在客户端本机运行，文件经 SSH 在局域网内传输。用完后在文件管理器中推出网络卷或断开网络驱动器。在 macOS 上，挂载过的共享会在下次登录和进程崩溃后自动恢复；服务器离线时会等它上线。在访达中推出只停到下次登录，`portripple storage unmount 别名` 才会彻底停止。
 
 ## 检查在线更新
 
@@ -175,6 +175,7 @@ portripple storage access drop rw
 portripple storage list archive
 portripple storage mount archive
 portripple storage mount drop
+portripple storage unmount drop
 portripple storage put drop report.pdf ./report.pdf
 portripple storage get drop report.pdf ./copy.pdf
 ```

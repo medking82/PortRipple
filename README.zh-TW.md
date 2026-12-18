@@ -70,7 +70,7 @@ macOS Finder 使用 `mount_webdav`。Ubuntu 的 GNOME 檔案管理員需要 `gio
 
 讀寫卷只允許複製新的非空檔案。空檔案請透過應用程式上傳。無法就地編輯、覆寫或刪除既有檔案。請先確認傳輸結果再處理來源檔案。
 
-WebDAV 僅在用戶端本機執行，檔案經由 SSH 在區域網路傳輸。使用完畢後，請退出網路磁碟或中斷網路磁碟機連線。
+WebDAV 僅在用戶端本機執行，檔案經由 SSH 在區域網路傳輸。使用完畢後，請退出網路磁碟或中斷網路磁碟機連線。在 macOS 上，掛載過的共享會在下次登入和程序當機後自動恢復；伺服器離線時會等它上線。在 Finder 中退出只會停到下次登入，`portripple storage unmount 別名` 才會徹底停止。
 
 ## 檢查更新
 
@@ -147,6 +147,7 @@ portripple storage access drop rw
 portripple storage list archive
 portripple storage mount archive
 portripple storage mount drop
+portripple storage unmount drop
 portripple storage put drop report.pdf ./report.pdf
 portripple storage get drop report.pdf ./copy.pdf
 ```
