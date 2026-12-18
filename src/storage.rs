@@ -1,5 +1,7 @@
-//! One file operation per forced SSH command. Only the local grant selects
-//! the root. No raw block access, shell commands, delete or overwrite requests.
+//! File operations over a forced SSH command; a client may keep the session
+//! open for further requests. Only the local grant selects the root, and the
+//! grant is checked again for every request. No raw block access, shell
+//! commands, delete or overwrite requests.
 use cap_fs_ext::{DirExt, FollowSymlinks, MetadataExt, OpenOptionsFollowExt};
 use cap_std::{
     ambient_authority,
@@ -8,10 +10,13 @@ use cap_std::{
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::HashMap,
     fs,
     io::{self, Read, Write},
     path::{Path, PathBuf},
     process::Stdio,
+    sync::{LazyLock, Mutex},
+    time::{Duration, Instant},
 };
 const MAGIC: &[u8] = b"PortRipple/Files/1\n";
 const PART: &str = ".portripple-part-";
@@ -233,6 +238,9 @@ enum Request {
     Get(String),
     Put(String, u64),
     Mkdir(String),
+    /// Asks the endpoint to confirm it serves more than one request.
+    /// Endpoints before 0.3.4 reject it and close.
+    Session,
 }
 #[derive(Serialize, Deserialize, Debug)]
 pub struct Entry {
@@ -267,6 +275,24 @@ fn send(out: &mut impl Write, item: &impl Serialize) -> io::Result<()> {
 fn recv<T: DeserializeOwned>(input: &mut impl Read, max: usize) -> io::Result<T> {
     let mut size = [0; 4];
     input.read_exact(&mut size)?;
+    frame(size, input, max)
+}
+/// Next request of a session, or None when the client closed its input
+/// between requests.
+fn next<T: DeserializeOwned>(input: &mut impl Read) -> io::Result<Option<T>> {
+    let mut size = [0; 4];
+    loop {
+        match input.read(&mut size[..1]) {
+            Ok(0) => return Ok(None),
+            Ok(_) => break,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    input.read_exact(&mut size[1..])?;
+    frame(size, input, 8192).map(Some)
+}
+fn frame<T: DeserializeOwned>(size: [u8; 4], input: &mut impl Read, max: usize) -> io::Result<T> {
     let size = u32::from_be_bytes(size) as usize;
     if size > max {
         return Err(invalid());
@@ -334,9 +360,31 @@ impl Session<'_> {
         let (rw, root) = decode(self.spec)?;
         out.write_all(MAGIC)?;
         out.flush()?;
-        let request: Request = recv(input, 8192)?;
-        self.check()?;
+        // A refused request leaves the stream in step, so the session goes on.
+        // A failure once file data moves, or a changed grant, ends it.
+        while let Some(request) = next(input)? {
+            self.check()?;
+            let mut moving = false;
+            if let Err(e) = self.handle(rw, &root, request, input, out, &mut moving) {
+                if moving {
+                    return Err(e);
+                }
+                send(out, &Reply::Error(e.to_string()))?;
+            }
+        }
+        Ok(())
+    }
+    fn handle(
+        &self,
+        rw: bool,
+        root: &Root,
+        request: Request,
+        input: &mut impl Read,
+        out: &mut impl Write,
+        moving: &mut bool,
+    ) -> io::Result<()> {
         match request {
+            Request::Session => send(out, &Reply::Ready),
             Request::List(path) => {
                 let dir = root.folder(&path)?;
                 let mut entries = vec![];
@@ -396,6 +444,7 @@ impl Session<'_> {
                 if !meta.is_file() || meta.dev() != dir.dir_metadata()?.dev() || meta.nlink() != 1 {
                     return Err(invalid());
                 }
+                *moving = true;
                 send(out, &Reply::Data(meta.len()))?;
                 let hash = transfer(&mut f, out, meta.len())?;
                 if f.metadata()?.modified()? != meta.modified()? {
@@ -428,6 +477,7 @@ impl Session<'_> {
                 );
                 let mut f =
                     dir.open_with(&part, OpenOptions::new().write(true).create_new(true))?;
+                *moving = true;
                 let result = (|| -> io::Result<()> {
                     send(out, &Reply::Ready)?;
                     receive(input, &mut f, n)?;
@@ -475,17 +525,43 @@ fn reply(input: &mut impl Read) -> io::Result<Reply> {
         r => Ok(r),
     }
 }
+/// How far a request got, which decides whether its connection stays usable.
+#[derive(Clone, Copy, PartialEq)]
+enum Phase {
+    /// Nothing was sent.
+    Idle,
+    /// The request was sent and no answer arrived.
+    Sent,
+    /// The endpoint refused the request; the stream is still in step.
+    Refused,
+    /// The endpoint accepted the request.
+    Moving,
+}
+fn answer(input: &mut impl Read, phase: &mut Phase) -> io::Result<Reply> {
+    let r = recv(input, 4 * 1024 * 1024)?;
+    *phase = if matches!(r, Reply::Error(_)) {
+        Phase::Refused
+    } else {
+        Phase::Moving
+    };
+    match r {
+        Reply::Error(e) => Err(err(&e)),
+        r => Ok(r),
+    }
+}
 fn exchange(
     input: &mut impl Read,
     out: &mut impl Write,
     op: &str,
     remote: &str,
     local: &Path,
+    phase: &mut Phase,
 ) -> io::Result<Option<Listing>> {
     match op {
         "list" => {
+            *phase = Phase::Sent;
             send(out, &Request::List(remote.into()))?;
-            if let Reply::List(list) = reply(input)? {
+            if let Reply::List(list) = answer(input, phase)? {
                 return Ok(Some(list));
             }
         }
@@ -498,8 +574,9 @@ fn exchange(
                 .filter(|p| !p.as_os_str().is_empty())
                 .unwrap_or(Path::new("."));
             let mut f = tempfile::NamedTempFile::new_in(parent)?;
+            *phase = Phase::Sent;
             send(out, &Request::Get(remote.into()))?;
-            if let Reply::Data(n) = reply(input)? {
+            if let Reply::Data(n) = answer(input, phase)? {
                 receive(input, &mut f, n)?;
                 f.as_file().sync_all()?;
                 f.persist_noclobber(local).map_err(|e| e.error)?;
@@ -512,8 +589,9 @@ fn exchange(
             }
             let mut f = fs::File::open(local)?;
             let meta = f.metadata()?;
+            *phase = Phase::Sent;
             send(out, &Request::Put(remote.into(), meta.len()))?;
-            if let Reply::Ready = reply(input)? {
+            if let Reply::Ready = answer(input, phase)? {
                 let hash = transfer(&mut f, out, meta.len())?;
                 if f.metadata()?.modified()? != meta.modified()? {
                     return Err(err("Source changed during upload"));
@@ -526,21 +604,118 @@ fn exchange(
             }
         }
         "mkdir" => {
+            *phase = Phase::Sent;
             send(out, &Request::Mkdir(remote.into()))?;
-            if let Reply::Done = reply(input)? {
+            if let Reply::Done = answer(input, phase)? {
                 return Ok(None);
             }
         }
         _ => return Err(invalid()),
     }
+    *phase = Phase::Moving;
     Err(err("Unexpected storage response"))
 }
-pub fn remote(host: &str, op: &str, path: &str, local: &Path) -> io::Result<Option<Listing>> {
+
+/// An open SSH session to one storage endpoint.
+struct Link {
+    proc: std::process::Child,
+    input: std::process::ChildStdout,
+    out: std::process::ChildStdin,
+    since: Instant,
+}
+impl Link {
+    fn close(self) {
+        let Link { mut proc, out, .. } = self;
+        drop(out);
+        let _ = proc.kill();
+        let _ = proc.wait();
+    }
+    fn alive(&mut self) -> bool {
+        self.since.elapsed() < IDLE && matches!(self.proc.try_wait(), Ok(None))
+    }
+}
+/// Idle sessions close after this, so a paired host is not held open forever.
+const IDLE: Duration = Duration::from_secs(120);
+/// Idle sessions kept per host; more run in parallel when needed.
+const SPARE: usize = 4;
+/// How long to stop offering sessions to an endpoint that refused one.
+const LEGACY: Duration = Duration::from_secs(600);
+#[derive(Default)]
+struct Pool {
+    idle: HashMap<String, Vec<Link>>,
+    legacy: HashMap<String, Instant>,
+    reaper: bool,
+}
+static POOL: LazyLock<Mutex<Pool>> = LazyLock::new(Default::default);
+fn pool() -> std::sync::MutexGuard<'static, Pool> {
+    POOL.lock().unwrap_or_else(|e| e.into_inner())
+}
+fn take(host: &str) -> Option<Link> {
+    let mut stale = vec![];
+    let found = {
+        let mut p = pool();
+        let links = p.idle.get_mut(host)?;
+        loop {
+            match links.pop() {
+                Some(mut link) => {
+                    if link.alive() {
+                        break Some(link);
+                    }
+                    stale.push(link)
+                }
+                None => break None,
+            }
+        }
+    };
+    stale.into_iter().for_each(Link::close);
+    found
+}
+fn keep(host: &str, mut link: Link) {
+    link.since = Instant::now();
+    let mut p = pool();
+    let links = p.idle.entry(host.to_owned()).or_default();
+    if links.len() >= SPARE {
+        drop(p);
+        return link.close();
+    }
+    links.push(link);
+    if !p.reaper {
+        p.reaper = true;
+        std::thread::spawn(reap);
+    }
+}
+/// Closes idle sessions; runs only while some are open.
+fn reap() {
+    loop {
+        std::thread::sleep(IDLE / 4);
+        let mut stale = vec![];
+        let done = {
+            let mut p = pool();
+            for links in p.idle.values_mut() {
+                let (fresh, old): (Vec<_>, Vec<_>) =
+                    links.drain(..).partition(|l| l.since.elapsed() < IDLE);
+                *links = fresh;
+                stale.extend(old);
+            }
+            p.idle.retain(|_, l| !l.is_empty());
+            p.reaper = !p.idle.is_empty();
+            !p.reaper
+        };
+        stale.into_iter().for_each(Link::close);
+        if done {
+            return;
+        }
+    }
+}
+/// Opens a session. With `session`, None means the endpoint predates
+/// sessions and closed after refusing.
+fn connect(host: &str, session: bool) -> io::Result<Option<Link>> {
     let mut proc = crate::ssh(host)?
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()?;
     let mut input = proc.stdout.take().unwrap();
+    let mut out = proc.stdin.take().unwrap();
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
     std::thread::spawn(move || {
         let _ = tx.send((|| -> io::Result<_> {
@@ -549,21 +724,43 @@ pub fn remote(host: &str, op: &str, path: &str, local: &Path) -> io::Result<Opti
             if header != MAGIC {
                 return Err(err("Not a PortRipple storage endpoint"));
             }
-            Ok(input)
+            let mut ready = true;
+            if session {
+                send(&mut out, &Request::Session)?;
+                ready = matches!(recv(&mut input, 4096)?, Reply::Ready);
+            }
+            Ok((input, out, ready))
         })());
     });
     let result = rx
-        .recv_timeout(std::time::Duration::from_secs(15))
+        .recv_timeout(Duration::from_secs(15))
         .map_err(|_| err("Storage handshake timed out"))
-        .and_then(|stream| {
-            exchange(
-                &mut stream?,
-                &mut proc.stdin.take().unwrap(),
-                op,
-                path,
-                local,
-            )
-        });
+        .and_then(|r| r);
+    match result {
+        Ok((input, out, true)) => Ok(Some(Link {
+            proc,
+            input,
+            out,
+            since: Instant::now(),
+        })),
+        failed => {
+            let _ = proc.kill();
+            let _ = proc.wait();
+            failed.map(|_| None)
+        }
+    }
+}
+/// One request on its own SSH session, for endpoints before 0.3.4.
+fn once(host: &str, op: &str, path: &str, local: &Path) -> io::Result<Option<Listing>> {
+    let link = connect(host, false)?.ok_or_else(invalid)?;
+    let Link {
+        mut proc,
+        mut input,
+        mut out,
+        ..
+    } = link;
+    let result = exchange(&mut input, &mut out, op, path, local, &mut Phase::Idle);
+    drop(out);
     if result.is_err() {
         let _ = proc.kill();
     }
@@ -572,6 +769,52 @@ pub fn remote(host: &str, op: &str, path: &str, local: &Path) -> io::Result<Opti
         return Err(err("SSH connection failed"));
     }
     result
+}
+pub fn remote(host: &str, op: &str, path: &str, local: &Path) -> io::Result<Option<Listing>> {
+    // A kept session may have ended without the client noticing yet, and a
+    // folder must not be created twice, so mkdir always gets its own session.
+    if op == "mkdir" {
+        return once(host, op, path, local);
+    }
+    let mut retry = true;
+    loop {
+        let reused = take(host);
+        let fresh = reused.is_none();
+        let mut link = match reused {
+            Some(link) => link,
+            None => {
+                let legacy = pool()
+                    .legacy
+                    .get(host)
+                    .is_some_and(|t| t.elapsed() < LEGACY);
+                if legacy {
+                    return once(host, op, path, local);
+                }
+                match connect(host, true)? {
+                    Some(link) => link,
+                    None => {
+                        pool().legacy.insert(host.to_owned(), Instant::now());
+                        return once(host, op, path, local);
+                    }
+                }
+            }
+        };
+        let mut phase = Phase::Idle;
+        let result = exchange(&mut link.input, &mut link.out, op, path, local, &mut phase);
+        match phase {
+            _ if result.is_ok() => keep(host, link),
+            Phase::Idle | Phase::Refused => keep(host, link),
+            // A kept session may have died while idle. Reads are safe to
+            // repeat, and an upload publishes only after its data arrives.
+            Phase::Sent if retry && !fresh => {
+                link.close();
+                retry = false;
+                continue;
+            }
+            _ => link.close(),
+        }
+        return result;
+    }
 }
 pub fn cli(args: &[&str]) -> io::Result<()> {
     let base = crate::profile::default_dir()?;
@@ -589,9 +832,9 @@ pub fn cli(args: &[&str]) -> io::Result<()> {
         #[cfg(target_os = "linux")]
         ["remember", name] => return identity::remember(&base, name),
         ["access", name, perm] => return access(&base, name, perm),
-        ["list", host] => remote(host, "list", "", Path::new(""))?,
-        [op @ ("mkdir" | "list"), host, path] => remote(host, op, path, Path::new(""))?,
-        [op @ ("get" | "put"), host, path, local] => remote(host, op, path, Path::new(local))?,
+        ["list", host] => once(host, "list", "", Path::new(""))?,
+        [op @ ("mkdir" | "list"), host, path] => once(host, op, path, Path::new(""))?,
+        [op @ ("get" | "put"), host, path, local] => once(host, op, path, Path::new(local))?,
         _ => return Err(crate::invalid()),
     };
     if let Some(list) = result {
@@ -626,7 +869,57 @@ mod tests {
             spec: &spec,
         }
         .run(&mut buf.as_slice(), &mut out)?;
+        if let Reply::Error(e) = recv(&mut &out[MAGIC.len()..], 1 << 22)? {
+            return Err(err(&e));
+        }
         Ok(out)
+    }
+    #[test]
+    fn one_session_serves_many_requests() {
+        let state = tempfile::tempdir().unwrap();
+        let volume = tempfile::tempdir().unwrap();
+        let dir = state.path();
+        grant(dir, "test", "rw", volume.path()).unwrap();
+        let data = b"hello";
+        let mut input = vec![];
+        for req in [
+            Request::Session,
+            Request::Mkdir("a".into()),
+            Request::Get("missing".into()),
+            Request::Mkdir("a".into()),
+            Request::List(String::new()),
+            Request::Put("a/f".into(), 5),
+        ] {
+            send(&mut input, &req).unwrap();
+        }
+        input.extend(data);
+        input.extend(Sha256::digest(data));
+        send(&mut input, &Request::Get("a/f".into())).unwrap();
+        let spec = crate::shares::load(crate::shares::path(dir, "test").unwrap()).unwrap();
+        let session = Session {
+            base: dir,
+            name: "test",
+            spec: &spec,
+        };
+        let mut out = vec![];
+        session.run(&mut input.as_slice(), &mut out).unwrap();
+        let mut r = &out[MAGIC.len()..];
+        let mut next = || recv::<Reply>(&mut r, 1 << 22).unwrap();
+        assert!(matches!(next(), Reply::Ready));
+        assert!(matches!(next(), Reply::Done));
+        assert!(matches!(next(), Reply::Error(_)));
+        assert!(matches!(next(), Reply::Error(_)));
+        assert!(matches!(next(), Reply::List(l) if l.entries.len() == 1 && l.entries[0].folder));
+        assert!(matches!(next(), Reply::Ready));
+        assert!(matches!(next(), Reply::Done));
+        assert!(matches!(next(), Reply::Data(5)));
+        assert_eq!(&r[..5], data);
+        assert_eq!(&r[5..], Sha256::digest(data).as_slice());
+        // A changed grant ends the session instead of serving the old one.
+        access(dir, "test", "ro").unwrap();
+        let mut input = vec![];
+        send(&mut input, &Request::List(String::new())).unwrap();
+        assert!(session.run(&mut input.as_slice(), &mut vec![]).is_err());
     }
     #[test]
     fn confinement_and_permissions() {
