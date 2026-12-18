@@ -99,7 +99,10 @@ pub(crate) fn load(file: PathBuf) -> io::Result<String> {
         .ok_or_else(invalid)
 }
 pub fn remove(dir: &Path, name: &str) -> io::Result<()> {
-    let _lock = if load(path(dir, name)?)?.starts_with("storage ") {
+    let _lock = if load(path(dir, name)?)?
+        .trim_start_matches("paused ")
+        .starts_with("storage ")
+    {
         Some(crate::storage::lock(dir, name)?)
     } else {
         None

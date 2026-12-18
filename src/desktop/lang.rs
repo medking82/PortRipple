@@ -82,12 +82,34 @@ pub const COUNT: [&str; 5] = [
     "USB 장치 {}개 감지됨",
 ];
 pub const GRANTED: [&str; 5] = [
-    "{} 项共享。关闭后会拒绝新连接，已有会话将继续。",
-    "共 {} 項。關閉後拒絕新連線，現有連線不受影響。",
-    "Shares: {}. Turning off a share only blocks new connections.",
-    "共有 {} 件。オフにしても既存の接続は維持されます。",
-    "공유 {}개. 끄더라도 기존 연결은 유지됩니다.",
+    "已保存 {} 项共享",
+    "已儲存 {} 項共享",
+    "Saved shares · {}",
+    "保存済みの共有 · {}",
+    "저장된 공유 · {}",
 ];
+pub const PAUSE: [&str; 5] = ["暂停", "暫停", "Pause", "一時停止", "일시 중지"];
+pub const RESUME: [&str; 5] = ["恢复", "恢復", "Resume", "再開", "재개"];
+pub const PAUSED: [&str; 5] = ["已暂停", "已暫停", "Paused", "停止中", "일시 중지됨"];
+pub const MISSING: [&str; 5] = ["离线", "離線", "Offline", "オフライン", "오프라인"];
+pub const VERIFY_DISK: [&str; 5] = [
+    "需重新核对磁盘",
+    "需重新核對磁碟",
+    "Check volume",
+    "ドライブを確認",
+    "볼륨 확인",
+];
+pub const READY_DISK: [&str; 5] = ["可用", "可用", "Available", "利用可能", "사용 가능"];
+pub const REMOVE: [&str; 5] = ["移除共享", "移除共享", "Remove", "共有解除", "공유 해제"];
+pub const CANCEL_REMOVE: [&str; 5] = ["取消", "取消", "Cancel", "キャンセル", "취소"];
+pub const KEEP_FILES: [&str; 5] = [
+    "仅移除共享配置，保留磁盘文件和 SSH 配对。",
+    "只移除共享設定，保留磁碟檔案與 SSH 配對。",
+    "Only the share settings will be removed. Files and SSH pairings stay intact.",
+    "共有設定のみ削除します。ファイルと SSH のペアリングは残ります。",
+    "공유 설정만 삭제됩니다. 파일과 SSH 페어링은 유지됩니다.",
+];
+
 pub const REFRESH: [&str; 5] = ["刷新", "重新整理", "Refresh", "更新", "새로 고침"];
 pub const EMPTY: [&str; 5] = [
     "未检测到 USB 设备",

@@ -20,6 +20,7 @@ pub enum Kind {
 }
 #[derive(Clone)]
 pub struct Row {
+    pub volume: Option<crate::storage::Volume>,
     pub title: String,
     pub detail: String,
     pub kind: Kind,
@@ -60,13 +61,15 @@ pub fn grants(dir: &Path) -> io::Result<Vec<Row>> {
             continue;
         };
         let content = fs::read_to_string(file.path())?;
-        if content.starts_with("storage ") {
-            let (rw, path) = crate::storage::detail(content.trim_end())?;
+        let active = content.strip_prefix("paused ").unwrap_or(&content);
+        if active.starts_with("storage ") {
+            let (rw, path) = crate::storage::detail(active.trim_end())?;
             let mode = if rw { "RW" } else { "RO" };
             rows.push(Row {
                 title: name.into(),
                 detail: format!("{mode}    {}", path.display()),
                 kind: Kind::Drive,
+                volume: Some(crate::storage::volume(content.trim_end())),
                 grant: Some(name.into()),
                 spec: vec!["storage".into(), content],
             });
@@ -80,6 +83,7 @@ pub fn grants(dir: &Path) -> io::Result<Vec<Row>> {
             _ => continue,
         };
         rows.push(Row {
+            volume: None,
             title: name.into(),
             detail,
             kind,
@@ -142,6 +146,7 @@ pub fn devices(grants: &[Row]) -> io::Result<Vec<Row>> {
             if kind == Kind::Key { "FIDO2" } else { "USB" }
         );
         rows.push(Row {
+            volume: None,
             title,
             detail,
             kind,

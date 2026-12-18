@@ -75,6 +75,7 @@ struct Console {
     page: Page,
     local: Vec<Row>,
     shared: Vec<Row>,
+    removing: Option<Row>,
     scan_error: String,
     error: String,
     name: String,
@@ -126,6 +127,7 @@ impl Console {
             page: Page::Local,
             local: vec![],
             shared: vec![],
+            removing: None,
             scan_error: String::new(),
             error: String::new(),
             name: String::new(),
@@ -421,6 +423,7 @@ impl Console {
             return;
         }
         let mut storage = None;
+        let mut change = None;
         let mut toggle = None;
         let mut add = None;
         if local && self.scan.is_some() && rows.is_empty() {
@@ -476,8 +479,9 @@ impl Console {
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         for (i, row) in rows.iter().enumerate() {
+                            let disk = row.volume.is_some();
                             let (rect, _) = ui.allocate_exact_size(
-                                vec2(ui.available_width(), 73.),
+                                vec2(ui.available_width(), if disk { 104. } else { 73. }),
                                 Sense::hover(),
                             );
                             if !ui.is_rect_visible(rect) {
@@ -493,6 +497,72 @@ impl Console {
                                 );
                             }
                             glyph(&p, pos2(x + 24., cy), row.kind);
+                            if let Some(volume) = row.volume {
+                                use crate::storage::Volume;
+                                let l = self.lang.0;
+                                let paused = volume == Volume::Paused;
+                                let (state, color) = if paused {
+                                    (lang::PAUSED[l], MUTED)
+                                } else if volume == Volume::Verify {
+                                    (lang::VERIFY_DISK[l], rgb(0x9b4d05))
+                                } else if volume == Volume::Offline {
+                                    (lang::MISSING[l], rgb(0x9b4d05))
+                                } else if self.live.clients.contains_key(&row.title) {
+                                    (lang::CONNECTED[l], rgb(0x087444))
+                                } else {
+                                    (lang::READY_DISK[l], rgb(0x087444))
+                                };
+                                let left = x + 64.;
+                                let clip = r(left, cy - 44., end - left - 104., 57.);
+                                let text = p.with_clip_rect(clip.intersect(p.clip_rect()));
+                                label(&text, left, cy - 29., &row.title, 17., INK);
+                                label(&text, left, cy - 6., &row.detail, 13., MUTED);
+                                ui.interact(clip, ui.scope_id().with(("path", i)), Sense::hover())
+                                    .on_hover_text(format!("{}\n{}", row.title, row.detail));
+                                let status = p.with_clip_rect(
+                                    r(left - 6., cy + 10., end - left - 194., 32.)
+                                        .intersect(p.clip_rect()),
+                                );
+                                status.circle_filled(pos2(left + 4., cy + 26.), 4., color);
+                                label(&status, left + 16., cy + 26., state, 13., color);
+                                ui.push_id(&row.title, |ui| {
+                                    if volume == Volume::Online
+                                        && button(
+                                            ui,
+                                            r(end - 66., cy - 40., 66., 30.),
+                                            if row.detail.starts_with("RW") {
+                                                "RW"
+                                            } else {
+                                                "RO"
+                                            },
+                                            false,
+                                        )
+                                    {
+                                        storage = Some(i);
+                                    }
+                                    if button(
+                                        ui,
+                                        r(end - 190., cy + 10., 92., 32.),
+                                        if paused {
+                                            lang::RESUME[l]
+                                        } else {
+                                            lang::PAUSE[l]
+                                        },
+                                        false,
+                                    ) {
+                                        change = Some((row.clone(), false));
+                                    }
+                                    if button(
+                                        ui,
+                                        r(end - 92., cy + 10., 92., 32.),
+                                        lang::REMOVE[l],
+                                        false,
+                                    ) {
+                                        self.removing = Some(row.clone());
+                                    }
+                                });
+                                continue;
+                            }
                             let text_rect = r(x + 62., cy - 26., end - x - 204., 54.);
                             let clipped = p.with_clip_rect(text_rect.intersect(p.clip_rect()));
                             label(&clipped, x + 64., cy - 10., &row.title, 17., INK);
@@ -571,21 +641,7 @@ impl Console {
                                         StrokeKind::Outside,
                                     );
                                 }
-                                if row.kind == Kind::Drive {
-                                    let edit = r(end - 130., cy - 16., 70., 32.);
-                                    if button(
-                                        ui,
-                                        edit,
-                                        if row.detail.starts_with("RW") {
-                                            "RW"
-                                        } else {
-                                            "RO"
-                                        },
-                                        false,
-                                    ) {
-                                        storage = Some(i)
-                                    }
-                                } else {
+                                {
                                     let color = if on { rgb(0x13854e) } else { MUTED };
                                     p.text(
                                         pos2(end - 60., cy),
@@ -628,6 +684,40 @@ impl Console {
                     });
             },
         );
+        if let Some(row) = self.removing.clone() {
+            let l = self.lang.0;
+            let modal = Modal::new(Id::unique("remove-storage")).show(ui.ctx(), |ui| {
+                ui.set_width(360.);
+                ui.heading(format!("{} · {}", lang::REMOVE[l], row.title));
+                ui.label(&row.detail);
+                ui.add_space(8.);
+                ui.label(lang::KEEP_FILES[l]);
+                ui.add_space(12.);
+                ui.horizontal(|ui| {
+                    if ui.button(lang::CANCEL_REMOVE[l]).clicked() {
+                        self.removing = None;
+                    }
+                    if ui
+                        .button(RichText::new(lang::REMOVE[l]).color(rgb(0xc5382f)))
+                        .clicked()
+                    {
+                        change = Some((row, true));
+                        self.removing = None;
+                    }
+                });
+            });
+            if modal.should_close() {
+                self.removing = None;
+            }
+        }
+        if let Some((row, remove)) = change {
+            let result = crate::storage::change_share(&self.dir, &row.title, &row.spec[1], remove);
+            self.refresh();
+            if let Err(e) = result {
+                self.error = e.to_string();
+            }
+            return;
+        }
         if let Some(i) = storage {
             let row = rows[i].clone();
             self.navigate(Page::Add);
@@ -1307,6 +1397,27 @@ mod tests {
                 ],
             );
         }
+    }
+    #[test]
+    fn disk_controls() {
+        let t = tempfile::tempdir().unwrap();
+        let d = tempfile::tempdir().unwrap();
+        crate::storage::grant(t.path(), "disk", "ro", d.path()).unwrap();
+        let mut app = Console::new(&Context::default(), t.path().into());
+        app.page = Page::Shared;
+        app.lang = Lang(2);
+        frame(&mut app, vec![]);
+        click(&mut app, 790., 202.);
+        assert!(app.shared[0].spec[1].starts_with("paused "));
+        frame(&mut app, vec![]);
+        click(&mut app, 790., 202.);
+        assert_eq!(app.shared[0].volume, Some(crate::storage::Volume::Online));
+        click(&mut app, 890., 202.);
+        assert!(app.removing.is_some());
+        frame(&mut app, vec![]);
+        click(&mut app, 150., 500.);
+        assert!(app.removing.is_none());
+        assert_eq!(app.shared.len(), 1);
     }
     #[test]
     fn desktop_round_trip() {

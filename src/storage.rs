@@ -131,6 +131,50 @@ fn decode(spec: &str) -> io::Result<(bool, Root)> {
 pub fn detail(spec: &str) -> io::Result<(bool, PathBuf)> {
     decode(spec).map(|(rw, root)| (rw, root.path))
 }
+
+#[cfg(feature = "desktop")]
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Volume {
+    Online,
+    Offline,
+    Verify,
+    Paused,
+}
+#[cfg(feature = "desktop")]
+pub fn volume(spec: &str) -> Volume {
+    if spec.starts_with("paused ") {
+        return Volume::Paused;
+    }
+    match decode(spec).and_then(|(_, root)| root.verify()) {
+        Ok(_) => Volume::Online,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Volume::Offline,
+        Err(_) => Volume::Verify,
+    }
+}
+#[cfg(feature = "desktop")]
+pub fn change_share(base: &Path, name: &str, expected: &str, remove: bool) -> io::Result<()> {
+    let file = crate::shares::path(base, name)?;
+    let _lock = lock(base, name)?;
+    let current = fs::read_to_string(&file)?;
+    if current != expected {
+        return Err(err("Share changed"));
+    }
+    let active = current.strip_prefix("paused ").unwrap_or(&current);
+    let (_, root) = decode(active.trim_end())?;
+    if remove {
+        return fs::remove_file(file);
+    }
+    let mut next = tempfile::NamedTempFile::new_in(base)?;
+    if active == current {
+        write!(next, "paused ")?;
+    } else {
+        root.verify()?;
+    }
+    next.write_all(active.as_bytes())?;
+    next.as_file().sync_all()?;
+    next.persist(file)?;
+    Ok(())
+}
 pub fn grant(base: &Path, name: &str, access: &str, path: &Path) -> io::Result<()> {
     mode(access)?;
     if !path.is_absolute() || path.is_symlink() {
@@ -617,4 +661,38 @@ mod tests {
         let out = run(dir, &Request::Get("报告 한글.txt".into()), &[]).unwrap();
         assert!(out.ends_with(&body));
     }
+}
+
+#[cfg(all(test, feature = "desktop"))]
+#[test]
+fn pause_revalidate_and_remove_without_deleting_files() -> io::Result<()> {
+    let t = tempfile::tempdir()?;
+    let base = t.path().join("profile");
+    let path = t.path().join("disk");
+    fs::create_dir(&base)?;
+    fs::create_dir(&path)?;
+    fs::write(path.join("keep"), b"keep")?;
+    grant(&base, "lab", "rw", &path)?;
+    let file = crate::shares::path(&base, "lab")?;
+    let original = fs::read_to_string(&file)?;
+    assert_eq!(volume(original.trim_end()), Volume::Online);
+    change_share(&base, "lab", &original, false)?;
+    let paused = fs::read_to_string(&file)?;
+    assert!(decode(paused.trim_end()).is_err());
+    assert!(change_share(&base, "lab", &original, true).is_err());
+    assert!(crate::shares::serve(&base, "lab").is_err());
+    change_share(&base, "lab", &paused, false)?;
+    assert_eq!(fs::read_to_string(&file)?, original);
+    let saved = t.path().join("saved");
+    fs::rename(&path, &saved)?;
+    assert_eq!(volume(original.trim_end()), Volume::Offline);
+    change_share(&base, "lab", &original, false)?;
+    fs::create_dir(&path)?;
+    assert_eq!(volume(original.trim_end()), Volume::Verify);
+    assert!(change_share(&base, "lab", &paused, false).is_err());
+    change_share(&base, "lab", &paused, true)?;
+    assert!(!file.exists());
+    assert_eq!(fs::read(saved.join("keep"))?, b"keep");
+    assert!(path.exists());
+    Ok(())
 }
