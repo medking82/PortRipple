@@ -152,10 +152,9 @@ pub fn ready(host: &str, kind: Kind) -> io::Result<(Child, String)> {
 
 #[cfg(target_os = "linux")]
 pub fn key(hosts: &str, socket: &std::path::Path) -> io::Result<()> {
-    use std::{os::unix::net::UnixStream, path::PathBuf};
+    use std::os::unix::net::UnixStream;
     let pool = Pool::new(hosts)?;
-    let dir =
-        PathBuf::from(std::env::var_os("HOME").ok_or_else(crate::invalid)?).join(".yubiswitch");
+    let dir = crate::profile::default_dir()?;
     std::fs::create_dir_all(&dir)?;
     let _owner = crate::lease(&dir, "key-auto")?;
     let mut delay = 1;

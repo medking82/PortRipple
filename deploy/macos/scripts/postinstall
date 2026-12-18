@@ -3,5 +3,5 @@
 [ "$3" = / ] || exit 0
 uid=$(/usr/bin/stat -f %u /dev/console) || exit 0
 [ "$uid" -ge 501 ] || exit 0
-/usr/bin/sudo -n -H -u "#$uid" -- /Applications/PortRipple.app/Contents/MacOS/yubiswitch --reconcile-install || echo "PortRipple will retry on first launch."
+/usr/bin/sudo -n -H -u "#$uid" -- /Applications/PortRipple.app/Contents/MacOS/portripple --reconcile-install || echo "PortRipple will retry on first launch."
 exit 0

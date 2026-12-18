@@ -7,7 +7,7 @@ license = "MIT"
 description = "Share local printer, USB/IP and FIDO endpoints over authenticated SSH sessions"
 publish = false
 [[bin]]
-name="yubiswitch"
+name="portripple"
 path="src/main.rs"
 [features]
 default = ["desktop"]

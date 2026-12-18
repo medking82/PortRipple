@@ -385,8 +385,8 @@ impl Controller {
                     "2    配置客户端",
                     "核对服务器指纹，为这台设备配置 SSH 别名，例如 lab-key。",
                 ),
-                ("3    连接设备", "Ubuntu 安全密钥    yubiswitch key lab-key"),
-                ("打印机或 USB/IP", "yubiswitch client lab-printer 18631"),
+                ("3    连接设备", "Ubuntu 安全密钥    portripple key lab-key"),
+                ("打印机或 USB/IP", "portripple client lab-printer 18631"),
             ]
             .iter()
             .enumerate()
@@ -545,7 +545,7 @@ impl Controller {
 pub fn run(dir: Option<&Path>) -> io::Result<()> {
     let dir = match dir {
         Some(p) => p.to_path_buf(),
-        None => PathBuf::from(std::env::var_os("HOME").ok_or_else(invalid)?).join(".yubiswitch"),
+        None => crate::profile::default_dir()?,
     };
     if !dir.is_absolute() {
         return Err(invalid());

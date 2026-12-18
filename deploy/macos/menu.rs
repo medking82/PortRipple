@@ -1,4 +1,6 @@
-//! Separate from the SSH service and desktop window so neither owns the other.
+#[path = "../../src/profile.rs"]
+mod profile;
+// Separate from the SSH service and desktop window so neither owns the other.
 use objc2::AnyThread;
 use objc2::{
     DefinedClass, MainThreadOnly, define_class, msg_send, rc::Retained, runtime::NSObject, sel,
@@ -34,7 +36,7 @@ define_class!(
 
 fn main() {
     let path = PathBuf::from(std::env::args_os().nth(1).expect("PortRipple.app path"));
-    assert!(path.is_absolute() && path.join("Contents/MacOS/yubiswitch").is_file());
+    assert!(path.is_absolute() && path.join("Contents/MacOS/portripple").is_file());
     let mt = MainThreadMarker::new().unwrap();
     let app = NSApplication::sharedApplication(mt);
     app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
@@ -54,10 +56,9 @@ fn main() {
     unsafe {
         let launcher: Retained<Launcher> = msg_send![super(obj), init];
         let menu = NSMenu::new(mt);
-        let code = std::env::var_os("HOME")
-            .and_then(|h| {
-                std::fs::read_to_string(PathBuf::from(h).join(".yubiswitch/language")).ok()
-            })
+        let code = profile::default_dir()
+            .ok()
+            .and_then(|dir| std::fs::read_to_string(dir.join("language")).ok())
             .unwrap_or_default();
         let (open, quit) = match code.trim() {
             "zh-Hans" => ("打开 PortRipple", "退出 PortRipple"),

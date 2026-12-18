@@ -7,8 +7,8 @@ out=$3
 echo "617aa77314d57c8b8e4fae9c3f0b35af7b30d5529cb69e98f64f92510ed98a46  $runtime" | sha256sum -c -
 app=$(mktemp -d)
 trap 'rm -rf "$app"' EXIT
-install -Dm755 "$bin" "$app/usr/bin/yubiswitch"
-ln -s usr/bin/yubiswitch "$app/AppRun"
+install -Dm755 "$bin" "$app/usr/bin/portripple"
+ln -s usr/bin/portripple "$app/AppRun"
 cp LICENSE deploy/linux/runtime-LICENSE src/desktop/fonts/OFL.txt "$app/"
 cp assets/PortRipple.png "$app/portripple.png"
 ln -s portripple.png "$app/.DirIcon"
@@ -16,7 +16,7 @@ cat > "$app/portripple.desktop" <<'DESKTOP'
 [Desktop Entry]
 Type=Application
 Name=PortRipple
-Exec=yubiswitch
+Exec=portripple
 Icon=portripple
 Categories=Network;Utility;
 Terminal=false

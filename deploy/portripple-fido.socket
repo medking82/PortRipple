@@ -1,7 +1,7 @@
 [Unit]
 Description=PortRipple private FIDO endpoint
 [Socket]
-ListenStream=/run/yubiswitch-fido.sock
+ListenStream=/run/portripple-fido.sock
 SocketUser=root
 SocketMode=0600
 Accept=yes

@@ -1,9 +1,9 @@
 [Unit]
 Description=PortRipple FIDO device
-BindsTo=yubiswitch-fido.socket
-After=yubiswitch-fido.socket
+BindsTo=portripple-fido.socket
+After=portripple-fido.socket
 [Service]
-ExecStart=/usr/local/bin/yubiswitch uhid
+ExecStart=/usr/local/bin/portripple uhid
 OpenFile=/dev/uhid:uhid
 DynamicUser=yes
 NoNewPrivileges=yes

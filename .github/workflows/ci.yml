@@ -25,15 +25,16 @@ jobs:
           cp assets/PortRipple.icns PortRipple.app/Contents/Resources/
           cp LICENSE src/desktop/fonts/OFL.txt PortRipple.app/Contents/Resources/
           cp deploy/Info.plist PortRipple.app/Contents/
-          cp target/release/yubiswitch PortRipple.app/Contents/MacOS/
+          cp target/release/portripple PortRipple.app/Contents/MacOS/
+          ln -s portripple PortRipple.app/Contents/MacOS/yubiswitch
           codesign --force --sign - PortRipple.app
           ditto -ck --keepParent PortRipple.app PortRipple-macOS.zip
       - uses: actions/upload-artifact@v4
         with:
           name: PortRipple-${{ runner.os }}-${{ runner.arch }}
           path: |
-            target/release/yubiswitch
-            target/release/yubiswitch.exe
+            target/release/portripple
+            target/release/portripple.exe
             PortRipple-macOS.zip
             LICENSE
             src/desktop/fonts/OFL.txt

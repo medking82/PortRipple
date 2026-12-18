@@ -96,29 +96,29 @@ Ubuntu の「外観」で「ライブ」を選ぶと背後のウィンドウが�
 
 ## 複数サーバーと UPS
 
-Mac と Ubuntu は共有と接続を同時に実行できます。全端末を 0.1.5 以降に更新し、同じ用途で使用を許可した SSH 別名を優先順にカンマで区切って最大 8 件指定します。印刷の例は `yubiswitch client printer-a,printer-b 18631` です。新規接続で切り替え、中断した処理は再送しません。USB/IP は再接続が必要です。Linux の予備キーは個別に登録し、切替後に再認証してください。
+Mac と Ubuntu は共有と接続を同時に実行できます。全端末を 0.1.5 以降に更新し、同じ用途で使用を許可した SSH 別名を優先順にカンマで区切って最大 8 件指定します。印刷の例は `portripple client printer-a,printer-b 18631` です。新規接続で切り替え、中断した処理は再送しません。USB/IP は再接続が必要です。Linux の予備キーは個別に登録し、切替後に再認証してください。
 
 Mac と PC が同じ UPS から給電される場合、データケーブルは Mac に接続し、[NUT](https://networkupstools.org/docs/man/macosx-ups.html) を使います。Windows または Ubuntu では netclient で実際の給電元を監視します。ネットワーク機器の電源も確保し、UPS を切替対象から除外してください。
 
 ## Rust CLI と MCP
 
-同梱の `yubiswitch` または AppImage を使います。macOS では `PortRipple.app/Contents/MacOS` にあります。Windows では `yubiswitch.exe` を使います。
+同梱の `portripple` または AppImage を使います。macOS では `PortRipple.app/Contents/MacOS` にあります。Windows では `portripple.exe` を使います。
 
 ```sh
-yubiswitch doctor --json
-yubiswitch status --json
-yubiswitch devices --json
-yubiswitch install --apply --json
-yubiswitch mcp
+portripple doctor --json
+portripple status --json
+portripple devices --json
+portripple install --apply --json
+portripple mcp
 ```
 
 `install --apply` でユーザー専用の CLI と MCP をインストールし、出力された `command` と `args` をエージェントに登録します。`rollback --apply` で以前のコピーに戻せます。Windows では別の配布コピーから実行します。`update` は署名を検証し、`update --apply` はインストーラーを開くか AppImage を置き換えます。
 
 ```sh
-yubiswitch plan configure printer ipp 631
-yubiswitch pool lab primary,backup --apply
-yubiswitch pools --json
-yubiswitch client @lab 18631
+portripple plan configure printer ipp 631
+portripple pool lab primary,backup --apply
+portripple pools --json
+portripple client @lab 18631
 ```
 
 新しい設定コマンドは確認後に `--apply` を付けて適用します。従来の `share` と `unshare` は即時適用です。プールにはペアリング済みで代替可能な機器の別名だけを指定します。次回起動時に反映されます。`key-auto` には Linux HID ソケットが必要です。マウント中のドライブは公開しないでください。
@@ -127,16 +127,16 @@ yubiswitch client @lab 18631
 
 ## ストレージ共有
 
-サーバー側でディスクをマウントしたまま、共有の追加でフォルダーと権限を選びます。共有一覧の RO または RW で変更できます。共有ごとに強制コマンド付きの SSH 鍵と別名を設定します。クライアント側では新規接続からストレージを選択します。`~/.yubiswitch/storage-hosts` に別名を 1 行ずつ登録できます。
+サーバー側でディスクをマウントしたまま、共有の追加でフォルダーと権限を選びます。共有一覧の RO または RW で変更できます。共有ごとに強制コマンド付きの SSH 鍵と別名を設定します。クライアント側では新規接続からストレージを選択します。`~/.portripple/storage-hosts` に別名を 1 行ずつ登録できます。
 
 ```sh
-yubiswitch storage share archive ro "/media/usb"
-yubiswitch storage share drop rw "/media/usb/PortRipple"
-yubiswitch storage access drop ro
-yubiswitch storage access drop rw
-yubiswitch storage list archive
-yubiswitch storage put drop report.pdf ./report.pdf
-yubiswitch storage get drop report.pdf ./copy.pdf
+portripple storage share archive ro "/media/usb"
+portripple storage share drop rw "/media/usb/PortRipple"
+portripple storage access drop ro
+portripple storage access drop rw
+portripple storage list archive
+portripple storage put drop report.pdf ./report.pdf
+portripple storage get drop report.pdf ./copy.pdf
 ```
 
 読み取り専用のディスクと書き込み可能なフォルダーには別の別名を使います。アプリ内での新規作成のみ許可し、上書き、削除、リンク、範囲外へのアクセスを拒否します。Windows サーバーにはハードリンクが必要です。Linux はマウントを識別するため、再起動または再マウント後にディスクを確認して共有を作り直してください。

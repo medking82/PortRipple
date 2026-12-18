@@ -6,13 +6,13 @@ use std::{
     time::{Duration, Instant},
 };
 #[test]
-#[ignore = "set YUBISWITCH_TEST_VID and YUBISWITCH_TEST_PID for an idle FIDO key"]
+#[ignore = "set PORTRIPPLE_TEST_VID and PORTRIPPLE_TEST_PID for an idle FIDO key"]
 fn discover() {
-    let dir = std::env::temp_dir().join(format!("yubiswitch-discovery-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("portripple-discovery-{}", std::process::id()));
     std::fs::create_dir(&dir).unwrap();
-    let vid = std::env::var("YUBISWITCH_TEST_VID").unwrap();
-    let pid = std::env::var("YUBISWITCH_TEST_PID").unwrap();
-    let exe = env!("CARGO_BIN_EXE_yubiswitch");
+    let vid = std::env::var("PORTRIPPLE_TEST_VID").unwrap();
+    let pid = std::env::var("PORTRIPPLE_TEST_PID").unwrap();
+    let exe = env!("CARGO_BIN_EXE_portripple");
     assert!(
         Command::new(exe)
             .arg("share")
@@ -23,7 +23,7 @@ fn discover() {
             .success()
     );
     let start = || {
-        Command::new(env!("CARGO_BIN_EXE_yubiswitch"))
+        Command::new(env!("CARGO_BIN_EXE_portripple"))
             .arg("serve")
             .arg(&dir)
             .arg("key")

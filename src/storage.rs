@@ -496,10 +496,7 @@ pub fn remote(host: &str, op: &str, path: &str, local: &Path) -> io::Result<Opti
     result
 }
 pub fn cli(args: &[&str]) -> io::Result<()> {
-    let base = PathBuf::from(
-        std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).ok_or_else(invalid)?,
-    )
-    .join(".yubiswitch");
+    let base = crate::profile::default_dir()?;
     let result = match args {
         ["share", name, perm, path] => {
             let mut b = fs::DirBuilder::new();

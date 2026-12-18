@@ -211,9 +211,7 @@ impl Console {
                             }
                             #[cfg(target_os = "macos")]
                             if !cfg!(test)
-                                && self.dir
-                                    == PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
-                                        .join(".yubiswitch")
+                                && self.dir == crate::profile::default_dir().unwrap_or_default()
                             {
                                 crate::mac_install::refresh_menu();
                             }
@@ -1221,11 +1219,7 @@ impl Console {
 pub fn run(path: Option<&Path>) -> io::Result<()> {
     let dir = match path {
         Some(p) => p.to_path_buf(),
-        None => PathBuf::from(
-            std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
-                .ok_or_else(crate::invalid)?,
-        )
-        .join(".yubiswitch"),
+        None => crate::profile::default_dir()?,
     };
     if !dir.is_absolute() {
         return Err(crate::invalid());

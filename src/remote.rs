@@ -51,7 +51,7 @@ pub fn run(host: &str) -> io::Result<ExitStatus> {
             if guard.is_none()
                 && let Some(home) = std::env::var_os("HOME")
             {
-                guard = publish(&Path::new(&home).join(".yubiswitch"), host, id).ok();
+                guard = publish(&crate::profile::resolve(Path::new(&home)), host, id).ok();
             }
         } else {
             let _ = io::stderr().write_all(&line);

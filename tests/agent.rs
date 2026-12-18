@@ -6,7 +6,7 @@ use std::{
     process::{Command, Stdio},
 };
 fn bin(home: &Path) -> Command {
-    let mut c = Command::new(env!("CARGO_BIN_EXE_yubiswitch"));
+    let mut c = Command::new(env!("CARGO_BIN_EXE_portripple"));
     c.env("HOME", home).env("USERPROFILE", home);
     c
 }
@@ -19,7 +19,7 @@ fn local_changes_require_apply() {
         serde_json::from_slice::<Value>(&out.stdout).unwrap()
     };
     run(&["plan", "pool", "lab", "one,two"], true);
-    assert!(!tmp.path().join(".yubiswitch").exists());
+    assert!(!tmp.path().join(".portripple").exists());
     for bad in ["one,ONE", "@loop", "-oProxyCommand", "one,,two"] {
         run(&["pool", "lab", bad, "--apply"], false);
     }
@@ -103,7 +103,7 @@ fn stdio_tools_and_permissions() {
                 "{result}"
             );
             assert_eq!(
-                tmp.path().join(".yubiswitch/pool-lab.txt").exists(),
+                tmp.path().join(".portripple/pool-lab.txt").exists(),
                 write && i == 2
             );
         }
@@ -134,7 +134,7 @@ fn user_install_and_restore() {
     };
     let dst = tmp
         .path()
-        .join(".yubiswitch/agent")
+        .join(".portripple/agent")
         .join(format!("portripple{}", std::env::consts::EXE_SUFFIX));
     std::fs::create_dir_all(dst.parent().unwrap()).unwrap();
     std::fs::write(&dst, b"old").unwrap();

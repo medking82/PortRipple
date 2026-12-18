@@ -20,11 +20,7 @@ fn bad() -> io::Error {
     io::Error::other("Invalid arguments. See --help or tools/list")
 }
 fn dir() -> io::Result<PathBuf> {
-    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .ok_or_else(bad)?;
-    Ok(home.join(".yubiswitch"))
+    crate::profile::default_dir()
 }
 fn create(path: &Path) -> io::Result<()> {
     let mut builder = fs::DirBuilder::new();
@@ -165,10 +161,8 @@ fn report(base: &Path, cmd: &str) -> io::Result<Value> {
                 .map(|(host, id, online)| json!({"alias":host,"id":id,"connected":online}))
                 .collect::<Vec<_>>()
         );
-        result["hid_socket"] = json!(
-            Path::new("/run/yubiswitch-hid.sock").exists()
-                || Path::new("/run/yubiswitch-fido.sock").exists()
-        );
+        result["hid_socket"] =
+            json!(crate::endpoint(true).exists() || crate::endpoint(false).exists());
     }
     if cmd != "status" {
         let rows = model::devices(&grants)?;

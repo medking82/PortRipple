@@ -85,26 +85,26 @@ PortRipple 从 GitHub Releases 获取更新清单，验证 Ed25519 签名，再�
 
 ## 桌面应用
 
-macOS、Ubuntu 和 Windows 使用同一套 Rust 界面。支持简体中文、繁体中文、英文、日文和韩文。保留原有的 `yubiswitch` 命令和配置目录，已有 SSH 配置可继续使用。
+macOS、Ubuntu 和 Windows 使用同一套 Rust 界面。支持简体中文、繁体中文、英文、日文和韩文。默认命令为 `portripple`，新版会识别旧配置。已有 SSH 配对可继续使用。
 
 在「外观」中切换内置光影和桌面背景，选择磨砂玻璃或液态玻璃，并调整不透明度。macOS 使用系统窗口模糊和可用的原生液态玻璃，Windows 使用 Acrylic。Ubuntu 的「桌面背景」只显示壁纸。「实时背景」可以透出窗口后方的内容。实时磨砂和液态折射需启用 Blur my Shell（已测试第 78 版）。仅当应用规则空闲且为默认设置时，PortRipple 才会设置只包含自身的白名单并选择动态效果。切回内置光影或桌面背景会还原默认规则。扩展不可用或已有其他规则时仅启用透明。应用无需录屏。无法载入时回退到内置背景。内嵌字体子集使用 [SIL OFL](src/desktop/fonts/OFL.txt) 授权。
 
-打开 PortRipple.app，或运行 `yubiswitch gui "$HOME/.yubiswitch"`。在「本机设备」打开安全密钥开关，在「已共享」查看名称或关闭共享。「＋ 打印服务」需要专用 IPP 端口。「＋ USB/IP」需要本机已有的 USB/IP 服务端口和总线 ID。开启开关只保存本地授权，仍需[配置 SSH 配对](README.md#pairing)。
+打开 PortRipple.app，或运行 `portripple gui`。在「本机设备」打开安全密钥开关，在「已共享」查看名称或关闭共享。「＋ 打印服务」需要专用 IPP 端口。「＋ USB/IP」需要本机已有的 USB/IP 服务端口和总线 ID。开启开关只保存本地授权，仍需[配置 SSH 配对](README.md#pairing)。
 
 ## 命令行
 
-macOS、Ubuntu 和 Windows 共用一个程序。Windows 使用 yubiswitch.exe 和受限的绝对目录。以下示例按需执行，端口和设备 ID 应替换为本机值。
+macOS、Ubuntu 和 Windows 共用一个程序。Windows 使用 portripple.exe 和受限的绝对目录。以下示例按需执行，端口和设备 ID 应替换为本机值。
 
 ```sh
-D="$HOME/.yubiswitch"
+D="$HOME/.portripple"
 mkdir -p -m 700 "$D"
-yubiswitch devices
-yubiswitch share "$D" key fido 1050 0406
-yubiswitch share "$D" printer ipp 8631
-yubiswitch exports 3240
-yubiswitch share "$D" scanner usbip 3240 1-2
-yubiswitch shares "$D"
-yubiswitch unshare "$D" scanner
+portripple devices
+portripple share "$D" key fido 1050 0406
+portripple share "$D" printer ipp 8631
+portripple exports 3240
+portripple share "$D" scanner usbip 3240 1-2
+portripple shares "$D"
+portripple unshare "$D" scanner
 ```
 
 每个客户端公钥限定到一个固定的 serve 命令。取消共享会拒绝新连接。要立即撤销客户端权限，还需断开已有会话、删除对应公钥。重用旧名称前检查授权。
@@ -118,8 +118,8 @@ yubiswitch unshare "$D" scanner
 
 Mac 和 Ubuntu 可同时共享本机设备和连接远端服务。各端升级到 0.1.5 或以上后，在「远程连接 → 新建连接」中按优先级填写最多八个已配对的 SSH 别名，用英文逗号分隔。只填写允许接收同一份数据、用途相同的设备。程序不会扫描局域网。
 
-- 打印服务可用 `yubiswitch client printer-a,printer-b 18631`，两端队列路径应一致。USB/IP 需使用相同总线 ID 和兼容设备，掉线后需重新挂接。
-- Linux 标准 UHID 服务可用 `yubiswitch key key-a,key-b`。已有 /run/yubiswitch-hid.sock 的部署可用 key-auto。每个虚拟设备只运行一个转发服务。每把备用钥匙需要分别注册到目标账号。此版本的 Mac 可共享实体钥匙，不能向浏览器提供远端虚拟钥匙。
+- 打印服务可用 `portripple client printer-a,printer-b 18631`，两端队列路径应一致。USB/IP 需使用相同总线 ID 和兼容设备，掉线后需重新挂接。
+- Linux 标准 UHID 服务可用 `portripple key key-a,key-b`。已有 /run/portripple-hid.sock 的部署可用 key-auto。每个虚拟设备只运行一个转发服务。每把备用钥匙需要分别注册到目标账号。此版本的 Mac 可共享实体钥匙，不能向浏览器提供远端虚拟钥匙。
 - 连接前先检查服务是否就绪，优先沿用可用节点，失败节点降低优先级 10 秒。不会在传输中途重放请求。断线后请先核对打印队列，换钥匙后确认当前设备并重新验证。不会复制凭据。
 
 ## 一台 UPS 给 Mac 和 PC 供电
@@ -130,23 +130,23 @@ Windows 只查看电量可用 [WinNUT](https://github.com/nutdotnet/WinNUT-Clien
 
 ## Rust CLI 和 MCP
 
-使用随包提供的 `yubiswitch`，也可直接运行 AppImage。macOS 程序在 `PortRipple.app/Contents/MacOS`，Windows 使用 `yubiswitch.exe`。
+使用随包提供的 `portripple`，也可直接运行 AppImage。macOS 程序在 `PortRipple.app/Contents/MacOS`，Windows 使用 `portripple.exe`。
 
 ```sh
-yubiswitch doctor --json
-yubiswitch status --json
-yubiswitch devices --json
-yubiswitch install --apply --json
-yubiswitch mcp
+portripple doctor --json
+portripple status --json
+portripple devices --json
+portripple install --apply --json
+portripple mcp
 ```
 
 `install --apply` 为当前用户安装 CLI 和 MCP 副本。将返回的 `command` 和 `args` 填入 Agent 配置。`rollback --apply` 恢复上一个副本。Windows 请从另一份发行包执行。`update` 验证桌面版更新清单签名，`update --apply` 打开安装器或替换正在运行的 AppImage。
 
 ```sh
-yubiswitch plan configure printer ipp 631
-yubiswitch pool lab primary,backup --apply
-yubiswitch pools --json
-yubiswitch client @lab 18631
+portripple plan configure printer ipp 631
+portripple pool lab primary,backup --apply
+portripple pools --json
+portripple client @lab 18631
 ```
 
 新增配置命令默认预览，核对后加 `--apply`。旧命令 `share` 和 `unshare` 仍立即生效。调度池只填已配对且可互换的设备别名，下次启动生效。`key-auto` 需要 Linux HID 套接字。禁止导出已挂载的磁盘。
@@ -155,16 +155,16 @@ yubiswitch client @lab 18631
 
 ## 存储共享
 
-U 盘保持挂载在服务端。在「添加共享 → 存储共享」选择目录和读写权限，点击「已共享」中的 RO 或 RW 可调整权限。为各共享分别配对受限 SSH 密钥和别名，使用现有强制命令。客户端打开「远程连接 → 新建连接 → 存储共享」。可把常用别名写入 `~/.yubiswitch/storage-hosts`，每行一个。
+U 盘保持挂载在服务端。在「添加共享 → 存储共享」选择目录和读写权限，点击「已共享」中的 RO 或 RW 可调整权限。为各共享分别配对受限 SSH 密钥和别名，使用现有强制命令。客户端打开「远程连接 → 新建连接 → 存储共享」。可把常用别名写入 `~/.portripple/storage-hosts`，每行一个。
 
 ```sh
-yubiswitch storage share archive ro "/media/usb"
-yubiswitch storage share drop rw "/media/usb/PortRipple"
-yubiswitch storage access drop ro
-yubiswitch storage access drop rw
-yubiswitch storage list archive
-yubiswitch storage put drop report.pdf ./report.pdf
-yubiswitch storage get drop report.pdf ./copy.pdf
+portripple storage share archive ro "/media/usb"
+portripple storage share drop rw "/media/usb/PortRipple"
+portripple storage access drop ro
+portripple storage access drop rw
+portripple storage list archive
+portripple storage put drop report.pdf ./report.pdf
+portripple storage get drop report.pdf ./copy.pdf
 ```
 
 整盘只读和子目录读写使用不同别名。只允许新建，拒绝重名、链接和路径越界，不能覆盖或删除。Windows 服务端提交上传需要文件系统支持硬链接。Linux 绑定当前挂载，重启或重新挂载后需核实卷并重新创建共享。文件通过应用内浏览器访问。

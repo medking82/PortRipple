@@ -5,7 +5,7 @@ use std::{
     process::Command,
 };
 const APP: &str = "/Applications/PortRipple.app";
-const BIN: &str = "Contents/MacOS/yubiswitch";
+const BIN: &str = "Contents/MacOS/portripple";
 const MENU: &str = "Contents/Helpers/PortRippleMenu";
 
 fn recognized(path: &Path, id: &str) -> bool {
@@ -50,6 +50,16 @@ fn migrate(home: &Path, app: &Path) -> io::Result<()> {
         ),
     ] {
         let old = home.join(relative);
+        // Earlier PKGs used a different executable name inside the same bundle.
+        if relative == ".local/bin/portripple"
+            && fs::read_link(&old).is_ok_and(|v| v == app.join("Contents/MacOS/yubiswitch"))
+        {
+            let tmp = tempfile::tempdir_in(old.parent().unwrap())?;
+            let link = tmp.path().join("cli");
+            symlink(&target, &link)?;
+            fs::rename(link, &old)?;
+            continue;
+        }
         if !old.try_exists()?
             || old.is_symlink()
             || old.metadata()?.uid() != uid

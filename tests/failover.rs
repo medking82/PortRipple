@@ -48,7 +48,7 @@ fn accept(l: &TcpListener) -> TcpStream {
 fn no_replay_and_standby_recovery() {
     let root = tempfile::tempdir().unwrap();
     let d = root.path();
-    let bin = env!("CARGO_BIN_EXE_yubiswitch");
+    let bin = env!("CARGO_BIN_EXE_portripple");
     let a = listen();
     let b = listen();
     let addr = a.local_addr().unwrap();

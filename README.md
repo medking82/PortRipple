@@ -91,7 +91,7 @@ Windows support is experimental. Building the executable does not verify device 
 
 ## Desktop
 
-Open PortRipple or run `yubiswitch gui [DIR]`. The existing executable name and ~/.yubiswitch profile keep SSH commands and service files compatible. Use `yubiswitch native DIR` on macOS for the older Chinese AppKit console. Build with `--no-default-features` for a CLI-only installation.
+Open PortRipple or run `portripple gui [DIR]`. New installations use ~/.portripple. Existing profiles are detected automatically. Keep using the existing profile path in forced SSH commands. Use `portripple native DIR` on macOS for the older Chinese AppKit console. Build with `--no-default-features` for a CLI-only installation.
 
 The Rust UI supports Simplified and Traditional Chinese, English, Japanese and Korean. Appearance lets you switch between the built-in background and Desktop, select frosted or liquid glass and adjust opacity. The profile stores these preferences in language and appearance.
 
@@ -112,13 +112,13 @@ cargo test --locked
 cargo build --release --locked
 ```
 
-Install target/release/yubiswitch (yubiswitch.exe on Windows) into a trusted executable directory. On all three platforms, run without arguments to manage ~/.yubiswitch or use `yubiswitch gui /absolute/private/directory`. To bundle the console locally on a Mac:
+Install target/release/portripple (portripple.exe on Windows) into a trusted executable directory. On all three platforms, run without arguments to manage ~/.portripple or use `portripple gui /absolute/private/directory`. To bundle the console locally on a Mac:
 
 ```sh
 mkdir -p PortRipple.app/Contents/MacOS PortRipple.app/Contents/Resources
 cp LICENSE src/desktop/fonts/OFL.txt PortRipple.app/Contents/Resources/
 cp deploy/Info.plist PortRipple.app/Contents/
-cp target/release/yubiswitch PortRipple.app/Contents/MacOS/
+cp target/release/portripple PortRipple.app/Contents/MacOS/
 codesign --force --sign - PortRipple.app
 ```
 
@@ -127,14 +127,14 @@ codesign --force --sign - PortRipple.app
 Create one private directory owned by the dedicated service account. Use the same directory for all clients of a device. On Windows use an absolute path with an owner-only ACL. Replace the example IDs and ports with the values from your machine.
 
 ```sh
-D="$HOME/.yubiswitch"
+D="$HOME/.portripple"
 mkdir -p -m 700 "$D"
-yubiswitch devices
-yubiswitch share "$D" key fido 1050 0406
-yubiswitch share "$D" printer ipp 8631
-yubiswitch exports 3240
-yubiswitch share "$D" scanner usbip 3240 1-2
-yubiswitch shares "$D"
+portripple devices
+portripple share "$D" key fido 1050 0406
+portripple share "$D" printer ipp 8631
+portripple exports 3240
+portripple share "$D" scanner usbip 3240 1-2
+portripple shares "$D"
 ```
 
 Choose only the lines you need. The Mac console shows local hardware, switches for FIDO devices and controls to add IPP or USB/IP endpoints. A share name is 1–48 lowercase ASCII letters, digits or hyphens. A second grant cannot overwrite an existing name. The profile alone grants no network access.
@@ -144,7 +144,7 @@ Choose only the lines you need. The Mac console shows local hardware, switches f
 Use one dedicated, unprivileged server account, a unique client key per client and share, and a verified host fingerprint. Restrict each public key in the server account's authorized_keys to a fixed command. Replace paths and the key. Never grant a shell, forwarding, or access to the profile directory. Check that your OpenSSH server enforces the restriction before connecting hardware.
 
 ```text
-restrict,command="/usr/local/bin/yubiswitch serve /home/share/.yubiswitch printer" ssh-ed25519 REPLACE_WITH_CLIENT_PUBLIC_KEY
+restrict,command="/usr/local/bin/portripple serve /home/share/.portripple printer" ssh-ed25519 REPLACE_WITH_CLIENT_PUBLIC_KEY
 ```
 
 For another computer, add a separate line with its own key. Change printer to the selected profile name for a different device. Configure an alias in the client's SSH config and provision known_hosts independently.
@@ -157,25 +157,25 @@ Host lab-printer
     IdentitiesOnly yes
 ```
 
-Do not configure a RemoteCommand or print messages to stdout. The client requires noninteractive authentication and strict host key checking. Stop a client with Ctrl+C. To revoke future sessions run `yubiswitch unshare "$D" printer`. Remove the matching SSH key and terminate existing sessions to revoke access immediately. Old SSH key entries will regain access if you reuse a share name.
+Do not configure a RemoteCommand or print messages to stdout. The client requires noninteractive authentication and strict host key checking. Stop a client with Ctrl+C. To revoke future sessions run `portripple unshare "$D" printer`. Remove the matching SSH key and terminate existing sessions to revoke access immediately. Old SSH key entries will regain access if you reuse a share name.
 
 ### Printers
 
 Use a dedicated local IPP service for a single printer, such as a USB printer already exposed through a local print queue. The grant includes the **entire port**, including other queues and management endpoints. Do not expose an unrestricted print server.
 
-Run `yubiswitch client lab-printer 18631`. Add the printer using its actual queue path, for example `ipp://127.0.0.1:18631/ipp/print`. Multiple clients can use the same queue. Each local listener allows up to 16 connections.
+Run `portripple client lab-printer 18631`. Add the printer using its actual queue path, for example `ipp://127.0.0.1:18631/ipp/print`. Multiple clients can use the same queue. Each local listener allows up to 16 connections.
 
 ### Security keys
 
-On a little-endian Linux client with systemd supporting OpenFile and Linux UHID at 10:239, install the binary at /usr/local/bin/yubiswitch. Load uhid. Copy the two systemd units from deploy to /etc/systemd/system. Set SocketUser to the trusted desktop user in the socket unit. The default is root only. Run `systemctl daemon-reload` and `systemctl enable --now yubiswitch-fido.socket` as administrator. Keep /dev/uhid restricted. Run `yubiswitch key lab-key` as the desktop user with an alias paired to the key profile. Stop and disable the socket before uninstalling.
+On a little-endian Linux client with systemd supporting OpenFile and Linux UHID at 10:239, install the binary at /usr/local/bin/portripple. Load uhid. Copy the two systemd units from deploy to /etc/systemd/system. Set SocketUser to the trusted desktop user in the socket unit. The default is root only. Run `systemctl daemon-reload` and `systemctl enable --now portripple-fido.socket` as administrator. Keep /dev/uhid restricted. Run `portripple key lab-key` as the desktop user with an alias paired to the key profile. Stop and disable the socket before uninstalling.
 
 Idle clients can stay connected. The server serializes operations using a shared lock and returns CHANNEL_BUSY for contention. An assertion sequence retains the lock for up to 30 seconds between responses. A PIN exchange spans multiple operations. Avoid simultaneous sign-ins. A key may invalidate another client's ongoing operation. There is no automatic retry of PIN checks. The physical touch belongs to the pending operation, so only authorize requests you recognize.
 
-For integrations, `yubiswitch key-stdio lab-key` exchanges binary 64-byte CTAPHID reports over stdin/stdout. It does not create a browser-visible device.
+For integrations, `portripple key-stdio lab-key` exchanges binary 64-byte CTAPHID reports over stdin/stdout. It does not create a browser-visible device.
 
 ### Other USB devices
 
-First export the device using an isolated, compatible [USB/IP 1.1.1 backend](https://docs.kernel.org/usb/usbip_protocol.html). Bind it to loopback or block direct network access. On the client run `yubiswitch client lab-scanner 13240` and use an OS importer supporting that port. Example on Linux with vhci_hcd loaded:
+First export the device using an isolated, compatible [USB/IP 1.1.1 backend](https://docs.kernel.org/usb/usbip_protocol.html). Bind it to loopback or block direct network access. On the client run `portripple client lab-scanner 13240` and use an OS importer supporting that port. Example on Linux with vhci_hcd loaded:
 
 ```sh
 usbip --tcp-port 13240 list -r 127.0.0.1
@@ -190,7 +190,7 @@ Detach the assigned virtual port with the importer before stopping the tunnel. A
 Run `cargo clippy --locked --all-targets -- -D warnings` and `cargo test --locked`. The optional test below uses an idle physical key and sends only INIT and GetInfo. It opens a second session while the first remains connected.
 
 ```sh
-YUBISWITCH_TEST_VID=1050 YUBISWITCH_TEST_PID=0406 cargo test --locked --test discovery -- --ignored
+PORTRIPPLE_TEST_VID=1050 PORTRIPPLE_TEST_PID=0406 cargo test --locked --test discovery -- --ignored
 ```
 
 Local checks covered macOS and Ubuntu builds, a Mac physical key, two concurrent IPP attribute queries over SSH and USB/IP protocol fixtures. Printing paper, physical USB/IP import and end-to-end browser login through this standalone release require hardware validation. This independent project includes no private deployment scripts, account settings or third-party USB server binaries.
@@ -199,8 +199,8 @@ Local checks covered macOS and Ubuntu builds, a Mac physical key, two concurrent
 
 A Mac or Ubuntu host can serve its own grants and connect to remote services at the same time. Upgrade every endpoint to 0.1.5 or later for pools. In Connections → New connection, enter up to eight separately paired SSH aliases in priority order, separated by commas. Use only interchangeable devices you authorize for the same data. No LAN discovery is performed.
 
-- For a print queue, run `yubiswitch client printer-a,printer-b 18631`. Both servers must expose the same queue path. For USB/IP use equivalent devices with the same bus ID and matching drivers. Reattach an importer after a disconnect.
-- For Linux UHID, run `yubiswitch key key-a,key-b` with the standard socket described above. The separate `key-auto` command targets an existing /run/yubiswitch-hid.sock deployment. Run only one relay per virtual device. Each physical key must already be enrolled separately with the intended accounts. macOS can serve physical keys but has no browser virtual HID client in this build.
+- For a print queue, run `portripple client printer-a,printer-b 18631`. Both servers must expose the same queue path. For USB/IP use equivalent devices with the same bus ID and matching drivers. Reattach an importer after a disconnect.
+- For Linux UHID, run `portripple key key-a,key-b` with the standard socket described above. The separate `key-auto` command targets an existing /run/portripple-hid.sock deployment. Run only one relay per virtual device. Each physical key must already be enrolled separately with the intended accounts. macOS can serve physical keys but has no browser virtual HID client in this build.
 - The scheduler waits for a matching readiness message before forwarding data. It prefers the working endpoint and deprioritizes failed hosts for 10 seconds. Active streams stay on one host. A broken connection does not replay the last request. Check the print queue before resubmitting. For a switched key, restart authentication and verify which key is active. Credentials are never copied between keys.
 
 ## One UPS powering a Mac and PC
@@ -211,23 +211,23 @@ For display only, Windows users can use [WinNUT](https://github.com/nutdotnet/Wi
 
 ## Rust CLI and MCP
 
-Run the bundled `yubiswitch` executable, or use the AppImage directly. On macOS the executable is in `PortRipple.app/Contents/MacOS`. On Windows use `yubiswitch.exe`.
+Run the bundled `portripple` executable, or use the AppImage directly. On macOS the executable is in `PortRipple.app/Contents/MacOS`. On Windows use `portripple.exe`.
 
 ```sh
-yubiswitch doctor --json
-yubiswitch status --json
-yubiswitch devices --json
-yubiswitch install --apply --json
-yubiswitch mcp
+portripple doctor --json
+portripple status --json
+portripple devices --json
+portripple install --apply --json
+portripple mcp
 ```
 
 `install --apply` installs a per-user CLI and MCP copy. Register the returned `command` and `args` in your agent. `rollback --apply` restores its previous copy. On Windows run these commands from a separate distribution. `update` checks the desktop release signature. `update --apply` opens the installer or replaces the running AppImage.
 
 ```sh
-yubiswitch plan configure printer ipp 631
-yubiswitch pool lab primary,backup --apply
-yubiswitch pools --json
-yubiswitch client @lab 18631
+portripple plan configure printer ipp 631
+portripple pool lab primary,backup --apply
+portripple pools --json
+portripple client @lab 18631
 ```
 
 The new configuration commands preview by default. Add `--apply` after reviewing. Legacy `share` and `unshare` still apply immediately. Use only paired aliases for interchangeable devices. Pools take effect on the next start. `key-auto` requires a Linux HID socket. Never export a mounted drive.
@@ -236,16 +236,16 @@ The new configuration commands preview by default. Add `--apply` after reviewing
 
 ## Storage sharing
 
-Keep the volume mounted on the server. In Add share → Storage choose a folder and read-only or read/write access. Click RO or RW under Shared to change access. Pair one restricted SSH alias per grant using the existing forced command. On the client choose Connections → New connection → Storage. Optional shortcuts go in `~/.yubiswitch/storage-hosts`, one alias per line.
+Keep the volume mounted on the server. In Add share → Storage choose a folder and read-only or read/write access. Click RO or RW under Shared to change access. Pair one restricted SSH alias per grant using the existing forced command. On the client choose Connections → New connection → Storage. Optional shortcuts go in `~/.portripple/storage-hosts`, one alias per line.
 
 ```sh
-yubiswitch storage share archive ro "/media/usb"
-yubiswitch storage share drop rw "/media/usb/PortRipple"
-yubiswitch storage access drop ro
-yubiswitch storage access drop rw
-yubiswitch storage list archive
-yubiswitch storage put drop report.pdf ./report.pdf
-yubiswitch storage get drop report.pdf ./copy.pdf
+portripple storage share archive ro "/media/usb"
+portripple storage share drop rw "/media/usb/PortRipple"
+portripple storage access drop ro
+portripple storage access drop rw
+portripple storage list archive
+portripple storage put drop report.pdf ./report.pdf
+portripple storage get drop report.pdf ./copy.pdf
 ```
 
 Use separate aliases for the read-only volume and the writable subfolder. Uploads create new files only. Duplicate names, links and traversal are rejected. No deletion or overwrite is available. The Windows server requires hard links for publishing uploads. Linux pins the current mount. After a reboot or remount verify the volume and re-create its grants. This is an in-app file browser.

@@ -29,6 +29,20 @@ use std::{
     thread,
     time::Duration,
 };
+mod profile;
+#[cfg(target_os = "linux")]
+fn endpoint(hid: bool) -> &'static Path {
+    let (new, old) = if hid {
+        ("/run/portripple-hid.sock", "/run/yubiswitch-hid.sock")
+    } else {
+        ("/run/portripple-fido.sock", "/run/yubiswitch-fido.sock")
+    };
+    Path::new(if !Path::new(new).exists() && Path::new(old).exists() {
+        old
+    } else {
+        new
+    })
+}
 fn invalid() -> io::Error {
     io::Error::other(
         "PortRipple — LAN device sharing
@@ -278,15 +292,15 @@ fn run(args: &[&str]) -> io::Result<()> {
         }
         ["client", host, p] => listen(host, port(p)?),
         #[cfg(target_os = "linux")]
-        ["key-auto", hosts] => scheduler::key(hosts, Path::new("/run/yubiswitch-hid.sock")),
+        ["key-auto", hosts] => scheduler::key(hosts, endpoint(true)),
         #[cfg(target_os = "linux")]
         ["key", host] if host.contains(',') || host.starts_with('@') => {
-            scheduler::key(host, Path::new("/run/yubiswitch-fido.sock"))
+            scheduler::key(host, endpoint(false))
         }
         #[cfg(target_os = "linux")]
         ["key", host] => {
             alias(host)?;
-            let socket = std::os::unix::net::UnixStream::connect("/run/yubiswitch-fido.sock")?;
+            let socket = std::os::unix::net::UnixStream::connect(endpoint(false))?;
             bridge(socket, direct(host)?)
         }
         #[cfg(target_os = "linux")]
@@ -313,7 +327,7 @@ mod tests {
     }
     #[test]
     fn exclusive() {
-        let path = std::env::temp_dir().join(format!("yubiswitch-{}", std::process::id()));
+        let path = std::env::temp_dir().join(format!("portripple-{}", std::process::id()));
         std::fs::create_dir(&path).unwrap();
         let hold = lease(&path, "test").unwrap();
         assert!(lease(&path, "test").is_err());
@@ -324,4 +338,19 @@ mod tests {
         std::fs::remove_file(path.join("test.lock")).unwrap();
         std::fs::remove_dir(path).unwrap();
     }
+}
+
+#[cfg(test)]
+#[test]
+fn prefer_current_and_preserve_legacy() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path();
+    let fresh = root.join(".portripple");
+    assert_eq!(profile::resolve(root), fresh);
+    let old = root.join(".yubiswitch");
+    std::fs::create_dir(&old).unwrap();
+    assert_eq!(profile::resolve(root), old);
+    std::fs::create_dir(&fresh).unwrap();
+    assert_eq!(profile::resolve(root), fresh);
+    assert!(old.is_dir());
 }
