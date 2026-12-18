@@ -1,5 +1,11 @@
 //! Per-mount DAV adapter. Only the paired SSH endpoint sees the exported path.
 use crate::storage::{self, Listing};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+    time::Instant,
+};
+type Pending = Arc<Mutex<HashMap<String, Instant>>>;
 use bytes::{Buf, Bytes};
 use dav_server::{davpath::DavPath, fs::*};
 use std::{
@@ -13,12 +19,16 @@ use std::{
 pub(super) struct Bridge {
     host: String,
     writable: bool,
+    pending: Pending,
 }
 
 fn relative(path: &DavPath) -> FsResult<&str> {
     let name = std::str::from_utf8(path.as_bytes())
         .map_err(|_| FsError::Forbidden)?
         .trim_matches('/');
+    if name.rsplit('/').next() == Some("._.") {
+        return Err(FsError::NotFound);
+    }
     if !name.is_empty() && !name.split('/').all(storage::safe_name) {
         return Err(FsError::Forbidden);
     }
@@ -52,7 +62,11 @@ async fn blocking<T: Send + 'static>(
 }
 impl Bridge {
     pub(super) fn new(host: String, writable: bool) -> Self {
-        Self { host, writable }
+        Self {
+            host,
+            writable,
+            pending: Default::default(),
+        }
     }
     async fn list(&self, path: &str) -> FsResult<Listing> {
         let host = self.host.clone();
@@ -63,6 +77,25 @@ impl Bridge {
                 .ok_or(FsError::GeneralFailure)
         })
         .await
+    }
+    // Finder creates a placeholder and looks it up before sending file data.
+    // Keep these probes local: uploading an empty file now would reserve the
+    // name permanently on a create-only share.
+    async fn visible(&self, path: &str) -> FsResult<Listing> {
+        let mut list = self.list(path).await?;
+        let mut pending = self.pending.lock().map_err(|_| FsError::GeneralFailure)?;
+        pending.retain(|_, time| time.elapsed().as_secs() < 120);
+        for entry in pending.keys() {
+            let (parent, name) = entry.rsplit_once('/').unwrap_or(("", entry));
+            if parent == path && !list.entries.iter().any(|e| e.name == name) {
+                list.entries.push(storage::Entry {
+                    name: name.to_owned(),
+                    folder: false,
+                    bytes: 0,
+                });
+            }
+        }
+        Ok(list)
     }
     async fn allow_create(&self, path: &str) -> FsResult<()> {
         if !self.writable || !writable_name(path) {
@@ -141,7 +174,7 @@ impl DavFileSystem for Bridge {
                 }
             } else {
                 let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
-                self.list(parent)
+                self.visible(parent)
                     .await?
                     .entries
                     .into_iter()
@@ -159,7 +192,7 @@ impl DavFileSystem for Bridge {
     ) -> FsFuture<'a, FsStream<Box<dyn DavDirEntry>>> {
         Box::pin(async move {
             let entries = self
-                .list(relative(path)?)
+                .visible(relative(path)?)
                 .await?
                 .entries
                 .into_iter()
@@ -194,6 +227,7 @@ impl DavFileSystem for Bridge {
                 }
                 self.allow_create(&name).await?;
             }
+            let pending = self.pending.clone();
             blocking(move || {
                 let mut builder = tempfile::Builder::new();
                 builder.prefix("portripple-");
@@ -207,7 +241,17 @@ impl DavFileSystem for Bridge {
                 let file = if options.write {
                     File::create_new(&path).map_err(local_error)?
                 } else {
-                    storage::remote(&host, "get", &name, &path).map_err(|_| FsError::NotFound)?;
+                    if pending
+                        .lock()
+                        .map_err(|_| FsError::GeneralFailure)?
+                        .get(&name)
+                        .is_some_and(|t| t.elapsed().as_secs() < 120)
+                    {
+                        File::create_new(&path).map_err(local_error)?;
+                    } else {
+                        storage::remote(&host, "get", &name, &path)
+                            .map_err(|_| FsError::NotFound)?;
+                    }
                     File::open(path).map_err(local_error)?
                 };
                 Ok(Box::new(Staged {
@@ -216,6 +260,7 @@ impl DavFileSystem for Bridge {
                     host,
                     name,
                     options,
+                    pending,
                 }) as Box<dyn DavFile>)
             })
             .await
@@ -230,6 +275,7 @@ struct Staged {
     host: String,
     name: String,
     options: OpenOptions,
+    pending: Pending,
 }
 impl DavFile for Staged {
     fn metadata(&mut self) -> FsFuture<'_, Box<dyn DavMetaData>> {
@@ -281,8 +327,18 @@ impl DavFile for Staged {
             }
             // Finder probes a new file with an empty PUT before its actual content.
             if cfg!(target_os = "macos") && len == 0 {
+                let mut entries = self.pending.lock().map_err(|_| FsError::GeneralFailure)?;
+                entries.retain(|_, time| time.elapsed().as_secs() < 120);
+                if entries.len() >= 256 && !entries.contains_key(&self.name) {
+                    return Err(FsError::InsufficientStorage);
+                }
+                entries.insert(self.name.clone(), Instant::now());
                 return Ok(());
             }
+            self.pending
+                .lock()
+                .map_err(|_| FsError::GeneralFailure)?
+                .remove(&self.name);
             let host = self.host.clone();
             let name = self.name.clone();
             let path = self.temp.path().join("data");
@@ -313,6 +369,10 @@ mod tests {
         p.set_prefix("/token/disk").unwrap();
         assert_eq!(relative(&p).unwrap(), "one two/目");
         assert!(writable_name("one two/目"));
+        assert!(matches!(
+            relative(&DavPath::new("/._.").unwrap()),
+            Err(FsError::NotFound)
+        ));
         assert!(relative(&DavPath::new("/a/CON.txt").unwrap()).is_err());
         for name in [
             "",
