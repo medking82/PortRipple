@@ -1,0 +1,22 @@
+[package]
+name = "yubiswitch"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+license = "MIT"
+description = "Share local printer, USB/IP and FIDO endpoints over authenticated SSH sessions"
+publish = false
+[dependencies]
+serde_cbor = "0.11"
+hidapi = {version="2.6.7", default-features=false, features=["linux-native-basic-udev","macos-shared-device","windows-native"]}
+nusb = "0.2.1"
+[target.'cfg(target_os="linux")'.dependencies]
+libc="0.2"
+[profile.release]
+strip = true
+
+[target.'cfg(target_os="macos")'.dependencies]
+objc2 = "0.6.5"
+objc2-foundation = { version="0.3.2", default-features=false, features=["std","NSString","NSGeometry","NSObject","NSArray"] }
+objc2-app-kit = { version="0.3.2", default-features=false, features=["std","NSApplication","NSResponder","NSWindow","NSButton","NSCell","NSMenu","NSMenuItem","NSControl","NSView","NSImage","NSImageView","NSFont","NSFontDescriptor","NSParagraphStyle","NSColor","NSTextField","NSSwitch","NSGlassEffectView","NSGraphics","NSRunningApplication","NSAlert","NSAppearance","NSVisualEffectView","objc2-core-foundation","objc2-core-graphics","objc2-quartz-core"] }
+objc2-quartz-core = { version="0.3.2", default-features=false, features=["CALayer","objc2-core-foundation","objc2-core-graphics"] }

@@ -1,0 +1,33 @@
+name: Rust
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
+      - run: cargo +stable fmt --check
+      - run: cargo +stable clippy --locked --all-targets -- -D warnings
+      - run: cargo +stable test --locked
+      - run: cargo +stable build --release --locked
+      - name: Bundle macOS application
+        if: runner.os == 'macOS'
+        run: |
+          mkdir -p YubiSwitch.app/Contents/MacOS
+          cp deploy/Info.plist YubiSwitch.app/Contents/
+          cp target/release/yubiswitch YubiSwitch.app/Contents/MacOS/
+          codesign --force --sign - YubiSwitch.app
+          ditto -ck --keepParent YubiSwitch.app YubiSwitch-macOS.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: YubiSwitch-${{ runner.os }}-${{ runner.arch }}
+          path: |
+            target/release/yubiswitch
+            target/release/yubiswitch.exe
+            YubiSwitch-macOS.zip
+          if-no-files-found: error

@@ -1,0 +1,108 @@
+# YubiSwitch
+
+[中文说明](README.zh-CN.md) · [MIT](LICENSE) · [Security](SECURITY.md)
+
+Share a security key, a print service or a selected USB/IP device with several trusted computers on a LAN. The server chooses what to expose. Each client connects with its own OpenSSH key. New installations have no shares.
+
+This is an early release. The Rust application uses operating system drivers and OpenSSH. A single executable handles both roles. The server runs one process per authenticated SSH session. There is no public discovery service or cloud relay.
+
+| Capability | macOS | Ubuntu | Windows |
+| --- | --- | --- | --- |
+| Inventory, share management, IPP client and server | CLI and native server UI | CLI | CLI |
+| Physical FIDO server | Tested with a YubiKey | Requires HID access | Requires HID access, unverified |
+| Virtual FIDO for browsers | No | Linux UHID | No |
+| Raw CTAPHID client for integrations | Yes | Yes | Yes |
+| USB/IP filtering and tunnel | Requires separate drivers | Requires separate drivers | Requires separate drivers |
+
+Windows support is experimental. Building the executable does not verify device drivers or Windows SSH policy. The native macOS window uses AppKit and system Liquid Glass where available. The Ubuntu and Windows clients currently use the command line.
+
+## Build
+
+Use stable Rust 1.89 or newer. Build for the OS that will run the program.
+
+```sh
+cargo test --locked
+cargo build --release --locked
+```
+
+Install target/release/yubiswitch (yubiswitch.exe on Windows) into a trusted executable directory. On macOS, run without arguments to manage ~/.yubiswitch or use `yubiswitch gui /absolute/private/directory`. To bundle the console locally on a Mac:
+
+```sh
+mkdir -p YubiSwitch.app/Contents/MacOS
+cp deploy/Info.plist YubiSwitch.app/Contents/
+cp target/release/yubiswitch YubiSwitch.app/Contents/MacOS/
+codesign --force --sign - YubiSwitch.app
+```
+
+## Choose devices on the server
+
+Create one private directory owned by the dedicated service account. Use the same directory for all clients of a device. On Windows use an absolute path with an owner-only ACL. Replace the example IDs and ports with the values from your machine.
+
+```sh
+D="$HOME/.yubiswitch"
+mkdir -p -m 700 "$D"
+yubiswitch devices
+yubiswitch share "$D" key fido 1050 0406
+yubiswitch share "$D" printer ipp 8631
+yubiswitch exports 3240
+yubiswitch share "$D" scanner usbip 3240 1-2
+yubiswitch shares "$D"
+```
+
+Choose only the lines you need. The Mac console shows local hardware, switches for FIDO devices and controls to add IPP or USB/IP endpoints. A share name is 1–48 lowercase ASCII letters, digits or hyphens. A second grant cannot overwrite an existing name. The profile alone grants no network access.
+
+## Pairing
+
+Use one dedicated, unprivileged server account, a unique client key per client and share, and a verified host fingerprint. Restrict each public key in the server account's authorized_keys to a fixed command. Replace paths and the key. Never grant a shell, forwarding, or access to the profile directory. Check that your OpenSSH server enforces the restriction before connecting hardware.
+
+```text
+restrict,command="/usr/local/bin/yubiswitch serve /home/share/.yubiswitch printer" ssh-ed25519 REPLACE_WITH_CLIENT_PUBLIC_KEY
+```
+
+For another computer, add a separate line with its own key. Change printer to the selected profile name for a different device. Configure an alias in the client's SSH config and provision known_hosts independently.
+
+```text
+Host lab-printer
+    HostName printer-host.local
+    User share
+    IdentityFile ~/.ssh/lab-printer
+    IdentitiesOnly yes
+```
+
+Do not configure a RemoteCommand or print messages to stdout. The client requires noninteractive authentication and strict host key checking. Stop a client with Ctrl+C. To revoke future sessions run `yubiswitch unshare "$D" printer`. Remove the matching SSH key and terminate existing sessions to revoke access immediately. Old SSH key entries will regain access if you reuse a share name.
+
+### Printers
+
+Use a dedicated local IPP service for a single printer, such as a USB printer already exposed through a local print queue. The grant includes the **entire port**, including other queues and management endpoints. Do not expose an unrestricted print server.
+
+Run `yubiswitch client lab-printer 18631`. Add the printer using its actual queue path, for example `ipp://127.0.0.1:18631/ipp/print`. Multiple clients can use the same queue. Each local listener allows up to 16 connections.
+
+### Security keys
+
+On a little-endian Linux client with systemd supporting OpenFile and Linux UHID at 10:239, install the binary at /usr/local/bin/yubiswitch. Load uhid. Copy the two systemd units from deploy to /etc/systemd/system. Set SocketUser to the trusted desktop user in the socket unit. The default is root only. Run `systemctl daemon-reload` and `systemctl enable --now yubiswitch-fido.socket` as administrator. Keep /dev/uhid restricted. Run `yubiswitch key lab-key` as the desktop user with an alias paired to the key profile. Stop and disable the socket before uninstalling.
+
+Idle clients can stay connected. The server serializes operations using a shared lock and returns CHANNEL_BUSY for contention. An assertion sequence retains the lock for up to 30 seconds between responses. A PIN exchange spans multiple operations. Avoid simultaneous sign-ins. A key may invalidate another client's ongoing operation. There is no automatic retry of PIN checks. The physical touch belongs to the pending operation, so only authorize requests you recognize.
+
+For integrations, `yubiswitch key-stdio lab-key` exchanges binary 64-byte CTAPHID reports over stdin/stdout. It does not create a browser-visible device.
+
+### Other USB devices
+
+First export the device using an isolated, compatible [USB/IP 1.1.1 backend](https://docs.kernel.org/usb/usbip_protocol.html). Bind it to loopback or block direct network access. On the client run `yubiswitch client lab-scanner 13240` and use an OS importer supporting that port. Example on Linux with vhci_hcd loaded:
+
+```sh
+usbip --tcp-port 13240 list -r 127.0.0.1
+sudo usbip --tcp-port 13240 attach -r 127.0.0.1 -b 1-2
+usbip port
+```
+
+Detach the assigned virtual port with the importer before stopping the tunnel. A device has one importer at a time. The server restricts listing and import to the approved bus ID and checks the USB/IP descriptor, including the device number. Reauthorize after changes. Descriptor checks cannot distinguish identical replacements in every case. No driver, kernel module or automatic host detachment is included.
+
+## Validation
+
+Run `cargo clippy --locked --all-targets -- -D warnings` and `cargo test --locked`. The optional test below uses an idle physical key and sends only INIT and GetInfo. It opens a second session while the first remains connected.
+
+```sh
+YUBISWITCH_TEST_VID=1050 YUBISWITCH_TEST_PID=0406 cargo test --locked --test discovery -- --ignored
+```
+
+Local checks covered macOS and Ubuntu builds, a Mac physical key, two concurrent IPP attribute queries over SSH and USB/IP protocol fixtures. Printing paper, physical USB/IP import and end-to-end browser login through this standalone release require hardware validation. This independent project includes no private deployment scripts, account settings or third-party USB server binaries.

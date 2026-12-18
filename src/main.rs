@@ -1,0 +1,249 @@
+mod fido;
+#[cfg(target_os = "macos")]
+mod mac;
+mod shares;
+#[cfg(target_os = "linux")]
+mod uhid;
+mod usbip;
+use std::{
+    fs::{File, OpenOptions},
+    io::{self, Read, Write},
+    net::{Ipv4Addr, Shutdown, TcpListener, TcpStream},
+    path::Path,
+    process::{Command, Stdio},
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    thread,
+    time::Duration,
+};
+fn invalid() -> io::Error {
+    io::Error::other(
+        "YubiSwitch — LAN device sharing
+Server:
+  gui DIR (macOS) | devices | exports USBIP_PORT
+  share DIR NAME fido VID PID
+  share DIR NAME ipp PORT
+  share DIR NAME usbip PORT BUS_ID
+  shares DIR | unshare DIR NAME | serve DIR NAME
+Client:
+  client SSH_ALIAS LOCAL_PORT
+  key SSH_ALIAS (Linux) | key-stdio SSH_ALIAS (raw CTAPHID)
+DIR must be an absolute, private directory. See README for SSH pairing.",
+    )
+}
+fn state_dir(dir: &Path) -> io::Result<()> {
+    if !dir.is_absolute() || !dir.is_dir() {
+        return Err(invalid());
+    }
+    Ok(())
+}
+fn lease(dir: &Path, profile: &str) -> io::Result<File> {
+    state_dir(dir)?;
+    let file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(dir.join(format!("{profile}.lock")))?;
+    file.try_lock().map_err(|e| match e {
+        std::fs::TryLockError::WouldBlock => {
+            io::Error::new(io::ErrorKind::WouldBlock, "device already in use")
+        }
+        std::fs::TryLockError::Error(e) => e,
+    })?;
+    Ok(file)
+}
+fn port(p: &str) -> io::Result<u16> {
+    p.parse().ok().filter(|v| *v != 0).ok_or_else(invalid)
+}
+fn alias(name: &str) -> io::Result<&str> {
+    if name.is_empty()
+        || name.starts_with('-')
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+    {
+        return Err(invalid());
+    }
+    Ok(name)
+}
+fn pump(mut input: impl Read, mut out: impl Write) -> io::Result<()> {
+    let mut buf = [0; 16384];
+    loop {
+        let n = input.read(&mut buf)?;
+        if n == 0 {
+            return Ok(());
+        }
+        out.write_all(&buf[..n])?;
+        out.flush()?
+    }
+}
+fn backend(port: u16) -> io::Result<TcpStream> {
+    let backend =
+        TcpStream::connect_timeout(&(Ipv4Addr::LOCALHOST, port).into(), Duration::from_secs(5))?;
+    backend.set_nodelay(true)?;
+    Ok(backend)
+}
+fn relay(backend: TcpStream) -> io::Result<()> {
+    let sink = backend.try_clone()?;
+    thread::spawn(move || {
+        let _ = pump(io::stdin(), &sink);
+        let _ = sink.shutdown(Shutdown::Write);
+    });
+    pump(backend, io::stdout())
+}
+trait Local: Read + Write + Send + 'static {
+    fn duplicate(&self) -> io::Result<Self>
+    where
+        Self: Sized;
+    fn close(&self);
+}
+macro_rules! local {
+    ($kind:ty) => {
+        impl Local for $kind {
+            fn duplicate(&self) -> io::Result<Self> {
+                self.try_clone()
+            }
+            fn close(&self) {
+                let _ = self.shutdown(Shutdown::Both);
+            }
+        }
+    };
+}
+local!(TcpStream);
+#[cfg(target_os = "linux")]
+local!(std::os::unix::net::UnixStream);
+fn ssh(host: &str) -> io::Result<Command> {
+    let mut command = Command::new("ssh");
+    command.args([
+        "-T",
+        "-oBatchMode=yes",
+        "-oStrictHostKeyChecking=yes",
+        "-oClearAllForwardings=yes",
+        "-oForwardAgent=no",
+        "-oForwardX11=no",
+        "-oControlPath=none",
+        "-oServerAliveInterval=5",
+        "-oServerAliveCountMax=2",
+        "-oConnectTimeout=8",
+        alias(host)?,
+    ]);
+    Ok(command)
+}
+fn client(connection: impl Local, host: &str) -> io::Result<()> {
+    let src = connection.duplicate()?;
+    let mut child = ssh(host)?
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let stdin = child.stdin.take().unwrap();
+    let stdout = child.stdout.take().unwrap();
+    let upload = thread::spawn(move || pump(src, stdin));
+    let mut dest = connection;
+    let result = pump(stdout, &mut dest);
+    dest.close();
+    if result.is_err() {
+        let _ = child.kill();
+    }
+    let status = child.wait()?;
+    let _ = upload.join();
+    result?;
+    if !status.success() {
+        return Err(io::Error::other("SSH session failed"));
+    }
+    Ok(())
+}
+fn listen(host: &str, p: u16) -> io::Result<()> {
+    let host = alias(host)?.to_string();
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, p))?;
+    let count = Arc::new(AtomicUsize::new(0));
+    for socket in listener.incoming() {
+        let socket = socket?;
+        if count.load(Ordering::Acquire) >= 16 {
+            continue;
+        }
+        let host = host.clone();
+        let count = count.clone();
+        count.fetch_add(1, Ordering::AcqRel);
+        thread::spawn(move || {
+            if let Err(e) = client(socket, &host) {
+                eprintln!("{e}");
+            }
+            count.fetch_sub(1, Ordering::AcqRel);
+        });
+    }
+    Ok(())
+}
+fn run(args: &[&str]) -> io::Result<()> {
+    match args {
+        #[cfg(target_os = "macos")]
+        [] => mac::run(None),
+        #[cfg(target_os = "macos")]
+        ["gui", d] => mac::run(Some(Path::new(d))),
+        ["devices"] => shares::inventory(),
+        ["exports", p] => usbip::list(port(p)?),
+        ["share", d, name, spec @ ..] => shares::add(Path::new(d), name, spec),
+        ["shares", d] => shares::list(Path::new(d)),
+        ["unshare", d, name] => shares::remove(Path::new(d), name),
+        ["serve", d, name] => shares::serve(Path::new(d), name),
+        ["key-stdio", host] => {
+            let status = ssh(host)?.status()?;
+            if status.success() {
+                Ok(())
+            } else {
+                Err(io::Error::other("SSH session failed"))
+            }
+        }
+        ["--version"] => {
+            println!("YubiSwitch {}", env!("CARGO_PKG_VERSION"));
+            Ok(())
+        }
+        ["--help"] | ["-h"] => {
+            println!("{}", invalid());
+            Ok(())
+        }
+        ["client", host, p] => listen(host, port(p)?),
+        #[cfg(target_os = "linux")]
+        ["key", host] => {
+            alias(host)?;
+            client(
+                std::os::unix::net::UnixStream::connect("/run/yubiswitch-fido.sock")?,
+                host,
+            )
+        }
+        #[cfg(target_os = "linux")]
+        ["uhid"] => uhid::run(),
+        _ => Err(invalid()),
+    }
+}
+fn main() -> io::Result<()> {
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    run(&args.iter().map(String::as_str).collect::<Vec<_>>())
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn endpoints() {
+        for bad in ["", "-oProxyCommand=cmd", "name;cmd", "a b", "user@host"] {
+            assert!(alias(bad).is_err())
+        }
+        assert!(alias("lab-1").is_ok());
+        assert!(port("0").is_err());
+        assert!(port("65536").is_err());
+        assert!(run(&["serve", "ipp", "631", "extra"]).is_err())
+    }
+    #[test]
+    fn exclusive() {
+        let path = std::env::temp_dir().join(format!("yubiswitch-{}", std::process::id()));
+        std::fs::create_dir(&path).unwrap();
+        let hold = lease(&path, "test").unwrap();
+        assert!(lease(&path, "test").is_err());
+        drop(hold);
+        drop(lease(&path, "test").unwrap());
+        std::fs::remove_file(path.join("test.lock")).unwrap();
+        std::fs::remove_dir(path).unwrap();
+    }
+}

@@ -1,0 +1,30 @@
+# YubiSwitch
+
+一个服务器，多个客户端。默认不开放任何设备。服务器管理员选择设备，并为每台客户端单独配置 SSH 公钥。使用 Rust 编写，采用 MIT 许可。
+
+## 在 Mac 上使用
+
+打开 YubiSwitch.app，或运行 `yubiswitch gui "$HOME/.yubiswitch"`。在「本机设备」打开安全密钥开关，在「已共享」查看名称或关闭共享。「＋ 打印服务」需要专用 IPP 端口。「＋ USB/IP」需要本机已有的 USB/IP 服务端口和总线 ID。开启开关只保存本地授权，仍需[配置 SSH 配对](README.md#pairing)。
+
+## 命令行
+
+macOS、Ubuntu 和 Windows 共用一个程序。Windows 使用 yubiswitch.exe 和受限的绝对目录。以下示例按需执行，端口和设备 ID 应替换为本机值。
+
+```sh
+D="$HOME/.yubiswitch"
+mkdir -p -m 700 "$D"
+yubiswitch devices
+yubiswitch share "$D" key fido 1050 0406
+yubiswitch share "$D" printer ipp 8631
+yubiswitch exports 3240
+yubiswitch share "$D" scanner usbip 3240 1-2
+yubiswitch shares "$D"
+yubiswitch unshare "$D" scanner
+```
+
+每个客户端公钥限定到一个固定的 serve 命令。取消共享会拒绝新连接。要立即撤销客户端权限，还需断开已有会话、删除对应公钥。重用旧名称前检查授权。
+
+- [安全密钥](README.md#security-keys)支持多台客户端待机，实际操作串行。网页注册和登录使用 Linux UHID。Mac 和 Windows 目前没有浏览器虚拟 FIDO 驱动。不要同时发起多次验证。
+- [打印服务](README.md#printers)支持并发访问。授权范围包括端口下全部队列及管理接口，请使用专用服务。
+- [其他 USB 设备](README.md#other-usb-devices)需要配套 USB/IP 后端和客户端驱动。每台设备同时只允许一台客户端独占。设备描述变化时需重新授权。
+- Windows 仍在试验阶段。图形界面目前仅限 macOS。请先阅读[安全说明](SECURITY.md)。

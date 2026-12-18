@@ -1,0 +1,116 @@
+//! Server-side policy. Only the local operator writes profiles. SSH client
+//! input is binary device traffic and can never select a profile or backend.
+use crate::{backend, fido, invalid, port, relay, state_dir, usbip};
+use nusb::MaybeFuture;
+use std::{
+    fs,
+    io::{self, Write},
+    path::{Path, PathBuf},
+};
+
+pub fn inventory() -> io::Result<()> {
+    for d in nusb::list_devices().wait().map_err(io::Error::other)? {
+        println!(
+            "USB {:04x}:{:04x} bus {:?} ports {:?} {:?}",
+            d.vendor_id(),
+            d.product_id(),
+            d.bus_id(),
+            d.port_chain(),
+            d.product_string().unwrap_or("")
+        );
+    }
+    fido::devices()
+}
+fn path(dir: &Path, name: &str) -> io::Result<PathBuf> {
+    state_dir(dir)?;
+    if name.is_empty()
+        || name.len() > 48
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    {
+        return Err(invalid());
+    }
+    Ok(dir.join(format!("share-{name}.conf")))
+}
+fn hex(s: &str) -> io::Result<u16> {
+    if s.len() != 4 || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(invalid());
+    }
+    u16::from_str_radix(s, 16).map_err(|_| invalid())
+}
+pub fn add(dir: &Path, name: &str, args: &[&str]) -> io::Result<()> {
+    let file = path(dir, name)?;
+    let spec = match args {
+        ["ipp", p] => format!("ipp {}", port(p)?),
+        ["fido", v, p] => {
+            let (vid, pid) = (hex(v)?, hex(p)?);
+            fido::check(vid, pid)?;
+            format!("fido {vid:04x} {pid:04x}")
+        }
+        ["usbip", p, bus] => {
+            let p = port(p)?;
+            format!("usbip {p} {bus} {}", usbip::pin(p, bus)?)
+        }
+        _ => return Err(invalid()),
+    };
+    // Never silently replace an existing grant. An incomplete file fails closed.
+    let mut f = fs::File::create_new(file)?;
+    writeln!(f, "{spec}")?;
+    f.sync_all()
+}
+fn load(file: PathBuf) -> io::Result<String> {
+    let text = fs::read_to_string(file)?;
+    text.strip_suffix('\n')
+        .map(str::to_owned)
+        .ok_or_else(invalid)
+}
+pub fn remove(dir: &Path, name: &str) -> io::Result<()> {
+    fs::remove_file(path(dir, name)?)
+}
+pub fn list(dir: &Path) -> io::Result<()> {
+    state_dir(dir)?;
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let filename = entry.file_name();
+        if let Some(name) = filename
+            .to_str()
+            .and_then(|s| s.strip_prefix("share-"))
+            .and_then(|s| s.strip_suffix(".conf"))
+        {
+            let spec = load(path(dir, name)?)?;
+            println!(
+                "{name} {}",
+                spec.split_whitespace()
+                    .take(3)
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            );
+        }
+    }
+    Ok(())
+}
+pub fn serve(dir: &Path, name: &str) -> io::Result<()> {
+    let spec = load(path(dir, name)?)?;
+    match spec.split_whitespace().collect::<Vec<_>>().as_slice() {
+        ["ipp", p] => relay(backend(port(p)?)?),
+        ["usbip", p, bus, pin] => usbip::serve(port(p)?, bus, pin, dir),
+        ["fido", v, p] => fido::serve(hex(v)?, hex(p)?, dir),
+        _ => Err(invalid()),
+    }
+}
+#[test]
+fn explicit_grants() {
+    let dir = std::env::temp_dir().join(format!("ys-policy-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    for bad in ["", "../other", "x/y", "UPPER", "x.conf", "a b", "*"] {
+        assert!(path(&dir, bad).is_err());
+    }
+    assert!(serve(&dir, "office").is_err());
+    add(&dir, "office", &["ipp", "8631"]).unwrap();
+    assert!(add(&dir, "office", &["ipp", "631"]).is_err());
+    assert_eq!(load(path(&dir, "office").unwrap()).unwrap(), "ipp 8631");
+    remove(&dir, "office").unwrap();
+    assert!(serve(&dir, "office").is_err());
+    fs::remove_dir(dir).unwrap();
+}

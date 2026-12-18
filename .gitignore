@@ -1,0 +1,6 @@
+/target/
+*.app/
+.DS_Store
+share-*.conf
+pin-paused
+*.pem

@@ -1,0 +1,18 @@
+[Unit]
+Description=YubiSwitch FIDO device
+BindsTo=yubiswitch-fido.socket
+After=yubiswitch-fido.socket
+[Service]
+ExecStart=/usr/local/bin/yubiswitch uhid
+OpenFile=/dev/uhid:uhid
+DynamicUser=yes
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectSystem=strict
+PrivateNetwork=yes
+PrivateDevices=yes
+DeviceAllow=/dev/uhid rw
+CapabilityBoundingSet=
+LimitCORE=0
+RestrictAddressFamilies=AF_UNIX
+MemoryDenyWriteExecute=yes

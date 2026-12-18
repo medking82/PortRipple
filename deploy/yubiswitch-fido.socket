@@ -1,0 +1,11 @@
+[Unit]
+Description=YubiSwitch private FIDO endpoint
+[Socket]
+ListenStream=/run/yubiswitch-fido.sock
+SocketUser=root
+SocketMode=0600
+Accept=yes
+MaxConnections=1
+RemoveOnStop=yes
+[Install]
+WantedBy=sockets.target
