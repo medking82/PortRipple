@@ -13,6 +13,7 @@ const SAVE: [&str; 5] = [
     "권한 저장",
 ];
 const CREATE: [&str; 5] = ["共享目录", "共享目錄", "Share folder", "共有する", "공유"];
+const MOUNT: [&str; 5] = ["挂载", "掛載", "Mount", "マウント", "마운트"];
 const OPEN: [&str; 5] = ["浏览", "瀏覽", "Browse", "開く", "열기"];
 const UP: [&str; 5] = ["上一级", "上一層", "Up", "上へ", "상위 폴더"];
 const GET: [&str; 5] = ["下载", "下載", "Download", "保存", "다운로드"];
@@ -95,9 +96,13 @@ impl Files {
         let ctx = ctx.clone();
         std::thread::spawn(move || {
             let result = (|| {
-                let changed = action.is_some();
+                let changed = action.as_ref().is_some_and(|a| a.0 != "mount");
                 if let Some((op, target, local)) = action {
-                    storage::remote(&host, op, &target, &local)?;
+                    if op == "mount" {
+                        crate::mount::start(&host)?;
+                    } else {
+                        storage::remote(&host, op, &target, &local)?;
+                    }
                 }
                 let list = storage::remote(&host, "list", &path, Path::new(""))?
                     .ok_or_else(crate::invalid)?;
@@ -192,7 +197,7 @@ impl Console {
             f.pending = None;
         }
         let old = f.host.clone();
-        field(ui, r(x, y, w - 135., 38.), &mut f.host, lang::ALIAS[l]);
+        field(ui, r(x, y, w - 232., 38.), &mut f.host, lang::ALIAS[l]);
         if old != f.host {
             f.list = None;
             f.path.clear();
@@ -213,6 +218,15 @@ impl Console {
             f.start(ui.ctx(), f.path.clone(), None);
             return;
         }
+        if button(ui, r(a.right() - 222., y, 89., 37.), MOUNT[l], false) {
+            self.error.clear();
+            f.start(
+                ui.ctx(),
+                f.path.clone(),
+                Some(("mount", String::new(), PathBuf::new())),
+            );
+            return;
+        }
         let Some(list) = &f.list else {
             label(&p, x, y + 76., HINT[l], 14., MUTED);
             let profiles = f.profiles.get_or_insert_with(|| {
@@ -225,17 +239,27 @@ impl Console {
                     .collect()
             });
             let mut selected = None;
+            let mut mount = false;
             for (i, host) in profiles.iter().enumerate() {
                 let top = y + 104. + i as f32 * 55.;
                 glyph(&p, pos2(x + 24., top + 22.), Kind::Drive);
                 label(
-                    &p.with_clip_rect(r(x + 58., top, w - 198., 44.)),
+                    &p.with_clip_rect(r(x + 58., top, w - 286., 44.)),
                     x + 58.,
                     top + 22.,
                     host,
                     16.,
                     INK,
                 );
+                if ui
+                    .push_id(("mount", host), |ui| {
+                        button(ui, r(a.right() - 222., top + 4., 89., 36.), MOUNT[l], false)
+                    })
+                    .inner
+                {
+                    selected = Some(host.clone());
+                    mount = true;
+                }
                 if ui
                     .push_id(host, |ui| {
                         button(ui, r(a.right() - 125., top + 4., 125., 36.), OPEN[l], false)
@@ -248,7 +272,11 @@ impl Console {
             if let Some(host) = selected {
                 f.host = host;
                 self.error.clear();
-                f.start(ui.ctx(), String::new(), None)
+                f.start(
+                    ui.ctx(),
+                    String::new(),
+                    mount.then(|| ("mount", String::new(), PathBuf::new())),
+                )
             }
 
             return;
@@ -406,4 +434,11 @@ fn file_fonts(ctx: &Context) {
             }
         }
     }
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn volume_label(profile: &Path, host: &str, rw: bool) -> String {
+    let l = Lang::load(profile).0;
+    let access = if rw { RW[l] } else { RO[l] };
+    format!("{host} ({access})")
 }

@@ -6,4 +6,12 @@ A compromised FIDO client can request registrations and assertions for arbitrary
 
 Raw USB/IP grants control of the selected device and all of its interfaces. Do not share critical hardware, mounted storage, input devices or power management controllers. IPP grants the entire configured port. Unsharing stops future sessions. End active sessions separately.
 
+## Storage grants and network volumes
+
+Keep the physical filesystem mounted on one server. Bind one restricted SSH key to each grant. Never export that drive over raw USB/IP at the same time. Read/write grants allow creation only. Clients cannot overwrite, rename or delete existing files. An application that saves by replacing files can fail. Revoke the SSH key as well as removing the grant before reusing a share name.
+
+Each client mount exposes a local WebDAV endpoint on IPv4 loopback. Only the SSH connection crosses the LAN. Treat the random mount URL as a capability. It can appear in local process arguments, volume lists and logs. Use a trusted client machine, avoid publishing mount URLs and eject the network volume when finished. Temporary local copies may contain file contents. Allow enough free space and protect the client disk.
+
+On Linux, check the physical device before running `portripple storage remember NAME` for an existing active grant. Automatic recovery relies on USB and filesystem identifiers, the mount path and directory metadata. These checks detect accidental changes but cannot authenticate malicious hardware or a clone. If identification fails, inspect the device and path before granting access again.
+
 Report security issues privately to the maintainer. Omit credentials, PINs, USB reports, private keys and personal account data from reports and public issues.

@@ -19,7 +19,7 @@ macOS、Linux 和 Windows 都能當伺服器或用戶端，也可同時擔任兩
 
 為單一印表機指定專用的 IPP 連接埠。USB/IP 需另裝驅動程式，同一裝置一次只能由一部電腦接管。
 
-![選擇要共享的服務](docs/guide/zh-Hant/add.png)
+![選擇要共享的服務](docs/guide/en/add.png)
 
 </details>
 
@@ -28,7 +28,7 @@ macOS、Linux 和 Windows 都能當伺服器或用戶端，也可同時擔任兩
 
 每部電腦為各個共享項目建立獨立的 SSH 金鑰，核對伺服器指紋後設定別名。
 
-![配對用戶端](docs/guide/zh-Hant/guide.png)
+![配對用戶端](docs/guide/en/guide.png)
 
 </details>
 
@@ -49,18 +49,28 @@ macOS、Linux 和 Windows 都能當伺服器或用戶端，也可同時擔任兩
 
 選取儲存共享、資料夾及存取權限，儲存後再建立第二個共享項目。
 
-![在伺服器設定資料夾權限](docs/guide/zh-Hant/storage.png)
+![在伺服器設定資料夾權限](docs/guide/en/storage.png)
 
 </details>
 
 <details>
 <summary>從用戶端瀏覽檔案</summary>
 
-在遠端連線新增儲存連線，輸入配對好的 SSH 別名後瀏覽。
+在「遠端連線」新增儲存共享連線，輸入已配對的 SSH 別名。按「瀏覽」在應用程式內查看檔案，或按「掛載」在系統檔案管理員開啟。
 
-![從用戶端瀏覽檔案](docs/guide/zh-Hant/browse.png)
+![從用戶端瀏覽檔案](docs/guide/en/browse.png)
 
 </details>
+
+### 在檔案管理員掛載網路磁碟 · 0.3.3
+
+macOS Finder 使用 `mount_webdav`。Ubuntu 的 GNOME 檔案管理員需要 `gio` 和 GVfs DAV 後端。Windows 檔案總管需要啟用 WebClient 服務並保留可用的磁碟機代號，這項功能仍在測試中。
+
+![在檔案管理員掛載網路磁碟](docs/guide/mount.svg)
+
+讀寫卷只允許複製新的非空檔案。空檔案請透過應用程式上傳。無法就地編輯、覆寫或刪除既有檔案。請先確認傳輸結果再處理來源檔案。
+
+WebDAV 僅在用戶端本機執行，檔案經由 SSH 在區域網路傳輸。使用完畢後，請退出網路磁碟或中斷網路磁碟機連線。
 
 ## 檢查更新
 
@@ -73,7 +83,7 @@ PortRipple 從 GitHub Releases 取得更新清單，驗證 Ed25519 簽章後，�
 
 按下檢查更新，確認下載，安裝完成後重新啟動應用程式。
 
-![從外觀頁面檢查更新](docs/guide/zh-Hant/appearance.png)
+![從外觀頁面檢查更新](docs/guide/en/appearance.png)
 
 </details>
 
@@ -135,8 +145,21 @@ portripple storage share drop rw "/media/usb/PortRipple"
 portripple storage access drop ro
 portripple storage access drop rw
 portripple storage list archive
+portripple storage mount archive
+portripple storage mount drop
 portripple storage put drop report.pdf ./report.pdf
 portripple storage get drop report.pdf ./copy.pdf
 ```
 
-整個磁碟唯讀與子目錄讀寫使用不同別名。只可新增，拒絕重名、連結及路徑越界，不能覆寫或刪除。Windows 伺服器需要硬連結支援。Linux 綁定目前掛載，重新啟動或掛載後須確認磁碟並重新建立共享。在應用程式內瀏覽檔案。
+整個磁碟唯讀與可寫入資料夾分別使用獨立的別名。可寫入資料夾僅允許新增檔案和資料夾。需要重新命名或取代原檔的應用程式可能無法儲存。Windows 伺服器的檔案系統須支援硬連結才能接收上傳。
+
+### 在 Linux 伺服器重新插入隨身碟
+
+新增共享時，PortRipple 會為可辨識的 USB 儲存裝置記錄指紋。若已有共享，請先核對實體裝置，趁兩個共享都能存取時在 Linux 伺服器執行下列指令。
+
+```sh
+portripple storage remember archive
+portripple storage remember drop
+```
+
+將同一顆磁碟重新掛載到原路徑後，PortRipple 會核對 USB 序號、檔案系統 UUID 和資料夾身分，相符後沿用原權限。若缺少識別資訊或核對失敗，請先確認裝置，再重新建立受影響的共享。已暫停的共享維持暫停。必要時在用戶端重新掛載網路磁碟。

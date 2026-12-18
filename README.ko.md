@@ -19,7 +19,7 @@ macOS, Linux, Windows 모두 서버와 클라이언트 역할을 동시에 수�
 
 프린터 한 대에 전용 IPP 포트를 사용합니다. USB/IP는 별도 드라이버가 필요하며 한 번에 한 대만 장치를 가져올 수 있습니다.
 
-![공유할 서비스 선택](docs/guide/ko/add.png)
+![공유할 서비스 선택](docs/guide/en/add.png)
 
 </details>
 
@@ -28,7 +28,7 @@ macOS, Linux, Windows 모두 서버와 클라이언트 역할을 동시에 수�
 
 클라이언트와 공유 항목별로 SSH 키를 만들고 서버 지문을 확인한 뒤 별칭을 설정합니다.
 
-![클라이언트 페어링](docs/guide/ko/guide.png)
+![클라이언트 페어링](docs/guide/en/guide.png)
 
 </details>
 
@@ -49,18 +49,28 @@ YubiKey는 Mac에 꽂아 둡니다. Ubuntu 브라우저는 가상 HID 장치로 
 
 저장소에서 폴더와 권한을 선택합니다. 두 번째 공유 항목은 별도로 만드세요.
 
-![서버에서 폴더 권한 설정](docs/guide/ko/storage.png)
+![서버에서 폴더 권한 설정](docs/guide/en/storage.png)
 
 </details>
 
 <details>
 <summary>클라이언트에서 파일 탐색</summary>
 
-원격 연결에서 저장소 연결을 추가하고 페어링한 SSH 별칭을 입력한 뒤 엽니다.
+원격 연결에서 저장소 연결을 추가하고 페어링한 SSH 별칭을 입력합니다. 앱에서 파일을 탐색하거나 **마운트**를 선택해 시스템 파일 관리자에서 엽니다.
 
-![클라이언트에서 파일 탐색](docs/guide/ko/browse.png)
+![클라이언트에서 파일 탐색](docs/guide/en/browse.png)
 
 </details>
+
+### 파일 관리자에서 네트워크 드라이브 열기 · 0.3.3
+
+macOS Finder는 `mount_webdav`를 사용합니다. Ubuntu GNOME 파일에는 `gio`와 GVfs DAV 백엔드가 필요합니다. Windows 파일 탐색기에서는 WebClient 서비스를 활성화하고 사용 가능한 드라이브 문자를 확보하세요. Windows 지원은 실험 단계입니다.
+
+![파일 관리자에서 네트워크 드라이브 열기](docs/guide/mount.svg)
+
+쓰기 가능한 볼륨에는 비어 있지 않은 새 파일만 복사하세요. 빈 파일은 앱에서 업로드하세요. 기존 파일은 편집하거나 덮어쓰거나 삭제할 수 없습니다. 전송을 확인할 때까지 원본을 보관하세요.
+
+WebDAV는 클라이언트의 루프백에서만 작동하며 LAN에서는 SSH를 통해 파일을 전송합니다. 작업을 마치면 파일 관리자에서 네트워크 드라이브를 꺼내거나 연결을 끊으세요.
 
 ## 업데이트 확인
 
@@ -73,7 +83,7 @@ GitHub Releases에서 업데이트 목록을 받아 Ed25519 서명을 검증합�
 
 업데이트를 확인하고 다운로드를 승인합니다. 설치가 끝나면 앱을 다시 시작하세요.
 
-![모양 설정에서 업데이트 확인](docs/guide/ko/appearance.png)
+![모양 설정에서 업데이트 확인](docs/guide/en/appearance.png)
 
 </details>
 
@@ -135,8 +145,21 @@ portripple storage share drop rw "/media/usb/PortRipple"
 portripple storage access drop ro
 portripple storage access drop rw
 portripple storage list archive
+portripple storage mount archive
+portripple storage mount drop
 portripple storage put drop report.pdf ./report.pdf
 portripple storage get drop report.pdf ./copy.pdf
 ```
 
-읽기 전용 디스크와 쓰기 가능한 폴더에 별도 별칭을 사용합니다. 앱에서 파일과 폴더를 새로 만들 수 있고 덮어쓰기, 삭제, 링크, 경로 이탈은 차단됩니다. Windows 서버는 하드 링크를 지원해야 합니다. Linux에서 재부팅하거나 다시 마운트하면 볼륨을 확인하고 공유를 다시 만드세요.
+읽기 전용 디스크와 쓰기 가능한 폴더에는 서로 다른 별칭을 사용합니다. 쓰기 가능한 폴더에서는 파일과 폴더를 새로 만들 수 있습니다. 저장할 때 파일 이름을 바꾸거나 기존 파일을 교체하는 앱은 저장에 실패할 수 있습니다. Windows 서버에서 업로드를 받으려면 하드 링크 지원이 필요합니다.
+
+### Linux 서버에 USB 드라이브 다시 연결하기
+
+새 공유를 만들 때 PortRipple은 식별 가능한 USB 드라이브의 지문을 기록합니다. 기존 공유는 실제 장치를 확인한 다음 두 공유 모두 접근할 수 있는 상태에서 Linux 서버에서 아래 명령을 실행하세요.
+
+```sh
+portripple storage remember archive
+portripple storage remember drop
+```
+
+같은 드라이브를 원래 경로에 다시 마운트하면 USB 일련번호, 파일 시스템 UUID, 폴더 식별 정보를 확인하고 일치할 때 기존 권한을 적용합니다. 식별 정보가 없거나 확인에 실패하면 장치를 확인한 후 해당 공유를 다시 만드세요. 일시 중지된 공유는 그대로 유지됩니다. 필요한 경우 클라이언트에서 네트워크 드라이브를 다시 마운트하세요.

@@ -7,6 +7,8 @@ mod fido;
 mod mac;
 #[cfg(target_os = "macos")]
 mod mac_install;
+#[cfg(feature = "desktop")]
+mod mount;
 #[cfg(target_os = "linux")]
 mod remote;
 mod scheduler;
@@ -48,6 +50,7 @@ fn invalid() -> io::Error {
         "PortRipple — LAN device sharing
 Agent (desktop build): status | doctor | devices --json | pools | pool NAME HOSTS | configure NAME fido VID PID | configure NAME ipp PORT | configure NAME usbip PORT BUS_ID | revoke NAME | install | rollback | update\n  Changes preview by default. Add --apply to commit. Use --json for automation.\n  mcp [--allow-write] | client @POOL PORT | key-auto @POOL [SOCKET] (Linux)
 Storage:
+  storage mount SSH_ALIAS | storage remember NAME (Linux)
   storage share NAME ro|rw ABSOLUTE_DIRECTORY | storage access NAME ro|rw
   storage list SSH_ALIAS [FOLDER] | storage mkdir SSH_ALIAS FOLDER
   storage get|put SSH_ALIAS REMOTE_PATH LOCAL_PATH
@@ -243,6 +246,10 @@ fn run(args: &[&str]) -> io::Result<()> {
         return mac_install::reconcile();
     }
     match args {
+        #[cfg(feature = "desktop")]
+        ["storage", "mount", host] => mount::start(host),
+        #[cfg(feature = "desktop")]
+        ["storage", "mount-worker", host] => mount::worker(host),
         ["storage", rest @ ..] => storage::cli(rest),
         #[cfg(feature = "desktop")]
         ["mcp"] => agent::serve(false),

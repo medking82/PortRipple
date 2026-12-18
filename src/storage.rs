@@ -21,12 +21,16 @@ fn err(msg: &str) -> io::Error {
 fn invalid() -> io::Error {
     err("Invalid storage path or permission")
 }
+#[cfg(target_os = "linux")]
+mod identity;
 #[derive(Serialize, Deserialize, PartialEq)]
 struct Root {
     path: PathBuf,
     device: u64,
     inode: u64,
     mount: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    usb: Option<String>,
 }
 fn mount(dir: &Dir) -> io::Result<String> {
     #[cfg(target_os = "linux")]
@@ -65,12 +69,20 @@ impl Root {
                 device: m.dev(),
                 inode: m.ino(),
                 mount: mount(&dir)?,
+                usb: None,
             },
             dir,
         ))
     }
     fn verify(&self) -> io::Result<Dir> {
         let (now, dir) = Self::open(self.path.clone())?;
+        #[cfg(target_os = "linux")]
+        if let Some(expected) = &self.usb {
+            if identity::capture(&dir, &now).as_ref().ok() == Some(expected) {
+                return Ok(dir);
+            }
+            return Err(err("USB volume or shared directory changed"));
+        }
         if now != *self {
             return Err(err("Volume changed. Verify the device and share it again"));
         }
@@ -79,10 +91,12 @@ impl Root {
     fn folder(&self, path: &str) -> io::Result<Dir> {
         let mut d = self.verify()?;
         if !path.is_empty() {
+            let device = d.dir_metadata()?.dev();
+            let current_mount = mount(&d)?;
             for name in path.split('/') {
                 component(name)?;
                 d = d.open_dir_nofollow(name)?;
-                if d.dir_metadata()?.dev() != self.device || mount(&d)? != self.mount {
+                if d.dir_metadata()?.dev() != device || mount(&d)? != current_mount {
                     return Err(invalid());
                 }
             }
@@ -185,7 +199,12 @@ pub fn grant(base: &Path, name: &str, access: &str, path: &Path) -> io::Result<(
     if state.starts_with(&path) || path.starts_with(&state) {
         return Err(invalid());
     }
-    let (root, _) = Root::open(path)?;
+    let (root, _dir) = Root::open(path)?;
+    #[cfg(target_os = "linux")]
+    let root = Root {
+        usb: identity::capture(&_dir, &root).ok(),
+        ..root
+    };
     let file = crate::shares::path(base, name)?;
     let mut temp = tempfile::NamedTempFile::new_in(base)?;
     writeln!(temp, "storage {access} {}", serde_json::to_string(&root)?)?;
@@ -223,6 +242,8 @@ pub struct Entry {
 }
 #[derive(Serialize, Deserialize, Debug)]
 pub struct Listing {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capacity: Option<(u64, u64)>,
     pub writable: bool,
     pub entries: Vec<Entry>,
 }
@@ -346,6 +367,16 @@ impl Session<'_> {
                 send(
                     out,
                     &Reply::List(Listing {
+                        #[cfg(unix)]
+                        capacity: rustix::fs::fstatvfs(&dir).ok().map(|v| {
+                            let unit = v.f_frsize;
+                            (
+                                unit.saturating_mul(v.f_blocks),
+                                unit.saturating_mul(v.f_bavail),
+                            )
+                        }),
+                        #[cfg(not(unix))]
+                        capacity: None,
                         writable: rw,
                         entries,
                     }),
@@ -362,7 +393,7 @@ impl Session<'_> {
                     OpenOptions::new().read(true).follow(FollowSymlinks::No),
                 )?;
                 let meta = f.metadata()?;
-                if !meta.is_file() || meta.dev() != root.device || meta.nlink() != 1 {
+                if !meta.is_file() || meta.dev() != dir.dir_metadata()?.dev() || meta.nlink() != 1 {
                     return Err(invalid());
                 }
                 send(out, &Reply::Data(meta.len()))?;
@@ -406,7 +437,10 @@ impl Session<'_> {
                     let _lock = lock(self.base, self.name)?;
                     self.check()?;
                     let again = root.folder(parent)?;
-                    if again.dir_metadata()?.ino() != dir.dir_metadata()?.ino() {
+                    if again.dir_metadata()?.ino() != dir.dir_metadata()?.ino()
+                        || again.dir_metadata()?.dev() != dir.dir_metadata()?.dev()
+                        || mount(&again)? != mount(&dir)?
+                    {
                         return Err(invalid());
                     }
                     let temp = dir.open_with(
@@ -552,6 +586,8 @@ pub fn cli(args: &[&str]) -> io::Result<()> {
             b.recursive(true).create(&base)?;
             return grant(&base, name, perm, Path::new(path));
         }
+        #[cfg(target_os = "linux")]
+        ["remember", name] => return identity::remember(&base, name),
         ["access", name, perm] => return access(&base, name, perm),
         ["list", host] => remote(host, "list", "", Path::new(""))?,
         [op @ ("mkdir" | "list"), host, path] => remote(host, op, path, Path::new(""))?,

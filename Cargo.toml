@@ -1,6 +1,6 @@
 [package]
 name = "portripple"
-version = "0.3.2"
+version = "0.3.3"
 edition = "2024"
 rust-version = "1.95"
 license = "MIT"
@@ -12,12 +12,17 @@ path="src/main.rs"
 [features]
 default = ["desktop"]
 visual-tests = ["desktop","dep:image"]
-desktop = ["dep:rfd","dep:rmcp","dep:tokio","dep:futures-lite","dep:notify","dep:ksni","dep:ed25519-compact","dep:eframe", "dep:sys-locale","dep:window-vibrancy","dep:image","dep:url"]
+desktop = ["dep:dav-server","dep:bytes","dep:hyper","dep:hyper-util","dep:getrandom","dep:rfd","dep:rmcp","dep:tokio","dep:futures-lite","dep:notify","dep:ksni","dep:ed25519-compact","dep:eframe", "dep:sys-locale","dep:window-vibrancy","dep:image","dep:url"]
 [dependencies]
+dav-server={version="=0.11.0",default-features=false,optional=true}
+bytes={version="1",optional=true}
+hyper={version="1",features=["http1","server"],optional=true}
+hyper-util={version="0.1",features=["tokio"],optional=true}
+getrandom={version="0.4",optional=true}
 rfd = {version="0.15",optional=true}
 serde = {version="1",features=["derive"]}
 rmcp = {version="=3.13.0", default-features=false, features=["server","transport-io"],optional=true}
-tokio = {version="1", features=["rt","time"],optional=true}
+tokio = {version="1", features=["rt-multi-thread","time","net","sync"],optional=true}
 serde_json = {version="1"}
 futures-lite={version="2.6",optional=true}
 notify={version="8.2",optional=true}

@@ -56,11 +56,21 @@ Choose Storage, select the folder and set access. Create the second share separa
 <details>
 <summary>Browse from a client</summary>
 
-Open Connections → New connection → Storage. Enter the paired SSH alias and click Browse.
+Open Connections → New connection → Storage. Enter the paired SSH alias and choose **Browse** to stay in PortRipple or **Mount** to use the file manager.
 
 ![Browse from a client](docs/guide/en/browse.png)
 
 </details>
+
+### Mount a network volume · 0.3.3
+
+Finder uses `mount_webdav` on macOS. Ubuntu GNOME Files needs `gio` and the GVfs DAV backend. Windows File Explorer needs the WebClient service enabled and a free drive letter (experimental).
+
+![Mount a network volume](docs/guide/mount.svg)
+
+Only copy new, non-empty files to a writable volume. Use PortRipple to upload empty files. Existing files cannot be edited, overwritten or deleted. Keep your source copy until you have checked the transfer.
+
+Each volume uses WebDAV on the client’s loopback interface. SSH carries the files across the LAN. Eject or disconnect the network volume when finished.
 
 ## Check for updates
 
@@ -86,6 +96,7 @@ This is an early release. The Rust application uses operating system drivers and
 | Virtual FIDO for browsers | No | Linux UHID | No |
 | Raw CTAPHID client for integrations | Yes | Yes | Yes |
 | USB/IP filtering and tunnel | Requires separate drivers | Requires separate drivers | Requires separate drivers |
+| Network volumes | Finder | GNOME Files | File Explorer (experimental) |
 
 Windows support is experimental. Building the executable does not verify device drivers or Windows SSH policy. The Windows executable has been tested under Wine. Native Acrylic rendering still needs a Windows hardware check.
 
@@ -244,8 +255,21 @@ portripple storage share drop rw "/media/usb/PortRipple"
 portripple storage access drop ro
 portripple storage access drop rw
 portripple storage list archive
+portripple storage mount archive
+portripple storage mount drop
 portripple storage put drop report.pdf ./report.pdf
 portripple storage get drop report.pdf ./copy.pdf
 ```
 
-Use separate aliases for the read-only volume and the writable subfolder. Uploads create new files only. Duplicate names, links and traversal are rejected. No deletion or overwrite is available. The Windows server requires hard links for publishing uploads. Linux pins the current mount. After a reboot or remount verify the volume and re-create its grants. This is an in-app file browser.
+Use separate aliases for the read-only volume and the writable folder. The latter accepts new files and folders only. Applications that rename or replace files on save may fail. Windows servers require hard links for uploads.
+
+### Reconnect a USB drive on Linux
+
+New grants on eligible USB drives record a device fingerprint. For existing grants, verify the physical drive while both shares still work, then run the following on the Linux server.
+
+```sh
+portripple storage remember archive
+portripple storage remember drop
+```
+
+Reconnect the same drive at the same mount path. PortRipple checks the USB serial number, filesystem UUID and directory identity before allowing access with the original permissions. If the check fails or identifiers are missing, verify the drive and recreate the affected grant. A paused share stays paused. Remount the client volume if needed.

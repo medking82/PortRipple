@@ -1,6 +1,6 @@
 //! The same immediate-mode Rust UI and device policy run on all three platforms.
 mod appearance;
-mod files;
+pub(crate) mod files;
 pub(crate) mod update;
 use appearance::Finish;
 mod glass;
@@ -602,8 +602,8 @@ impl Console {
                                     p.rect_filled(b, 17, rgb(0xdcecff));
                                 }
                                 p.text(
-                                    pos2(end - 5., cy),
-                                    Align2::RIGHT_CENTER,
+                                    b.center(),
+                                    Align2::CENTER_CENTER,
                                     t,
                                     FontId::proportional(14.),
                                     BLUE,
@@ -1214,6 +1214,9 @@ impl Console {
         if let Ok(path) = std::env::var("YS_PREVIEW") {
             self.page = match std::env::var("YS_VIEW").as_deref() {
                 Ok("storage") => {
+                    self.files.name = "drop".into();
+                    self.files.root = "/Volumes/USB/PortRipple".into();
+                    self.files.rw = true;
                     self.files.active = true;
                     Page::Add
                 }

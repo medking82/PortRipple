@@ -19,7 +19,7 @@ macOS、Linux 和 Windows 都能当服务器或客户端，也能同时承担两
 
 打印机使用单独的 IPP 服务端口。USB/IP 需要另装驱动，同一设备一次只允许一台客户端接管。
 
-![选择要共享的服务](docs/guide/zh-Hans/add.png)
+![选择要共享的服务](docs/guide/en/add.png)
 
 </details>
 
@@ -28,7 +28,7 @@ macOS、Linux 和 Windows 都能当服务器或客户端，也能同时承担两
 
 每台客户端为每个共享单独生成 SSH 密钥，确认服务器指纹后配置连接别名。
 
-![配对客户端](docs/guide/zh-Hans/guide.png)
+![配对客户端](docs/guide/en/guide.png)
 
 </details>
 
@@ -49,18 +49,28 @@ YubiKey 留在 Mac 上。Ubuntu 通过虚拟 HID 设备向浏览器提供验证�
 
 选择「存储共享」，选好目录和访问权限后点击「共享目录」。第二个入口单独创建。
 
-![在服务器上设置目录权限](docs/guide/zh-Hans/storage.png)
+![在服务器上设置目录权限](docs/guide/en/storage.png)
 
 </details>
 
 <details>
 <summary>在客户端浏览文件</summary>
 
-打开「远程连接 → 新建连接 → 存储共享」，输入已配对的 SSH 别名，点击「浏览」。
+打开「远程连接 → 新建连接 → 存储共享」，输入已配对的 SSH 别名。点击「浏览」在应用内查看文件，或点击「挂载」在系统文件管理器中打开。
 
-![在客户端浏览文件](docs/guide/zh-Hans/browse.png)
+![在客户端浏览文件](docs/guide/en/browse.png)
 
 </details>
+
+### 在文件管理器中挂载网络卷 · 0.3.3
+
+macOS 访达使用 `mount_webdav`。Ubuntu 的 GNOME 文件管理器需要 `gio` 和 GVfs DAV 后端。Windows 文件资源管理器需要启用 WebClient 服务并留出可用盘符，此功能仍在试验中。
+
+![在文件管理器中挂载网络卷](docs/guide/mount.svg)
+
+读写卷只允许复制新的非空文件。空文件请通过应用内上传。不能原位编辑、覆盖或删除已有文件。请在核对传输结果后再处理源文件。
+
+WebDAV 只在客户端本机运行，文件经 SSH 在局域网内传输。用完后在文件管理器中推出网络卷或断开网络驱动器。
 
 ## 检查在线更新
 
@@ -73,7 +83,7 @@ PortRipple 从 GitHub Releases 获取更新清单，验证 Ed25519 签名，再�
 
 点击「检查更新」，确认下载，安装完成后重新启动应用。
 
-![在外观页检查更新](docs/guide/zh-Hans/appearance.png)
+![在外观页检查更新](docs/guide/en/appearance.png)
 
 </details>
 
@@ -163,8 +173,21 @@ portripple storage share drop rw "/media/usb/PortRipple"
 portripple storage access drop ro
 portripple storage access drop rw
 portripple storage list archive
+portripple storage mount archive
+portripple storage mount drop
 portripple storage put drop report.pdf ./report.pdf
 portripple storage get drop report.pdf ./copy.pdf
 ```
 
-整盘只读和子目录读写使用不同别名。只允许新建，拒绝重名、链接和路径越界，不能覆盖或删除。Windows 服务端提交上传需要文件系统支持硬链接。Linux 绑定当前挂载，重启或重新挂载后需核实卷并重新创建共享。文件通过应用内浏览器访问。
+整盘只读和可写目录分别使用独立的别名。可写目录只允许新建文件和文件夹。需要重命名或替换原文件的应用可能无法保存。Windows 服务器的文件系统需支持硬链接才能接收上传。
+
+### 在 Linux 服务器上重新插入 U 盘
+
+新建共享时，PortRipple 会为可识别的 USB 存储设备记录指纹。已有共享需先确认实物，趁两个共享都可访问时，在 Linux 服务器上执行以下命令。
+
+```sh
+portripple storage remember archive
+portripple storage remember drop
+```
+
+将同一块盘重新挂载到原路径后，PortRipple 会核对 USB 序列号、文件系统 UUID 和目录身份，匹配后沿用原权限。若缺少标识或核对失败，请先确认设备，再重建受影响的共享。已暂停的共享保持暂停。必要时在客户端重新挂载网络卷。

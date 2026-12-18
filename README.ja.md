@@ -19,7 +19,7 @@ macOS、Linux、Windows はいずれもサーバーとクライアントを兼�
 
 プリンターには専用の IPP ポートを使います。USB/IP には別途ドライバーが必要で、同時に接続できるのは 1 台だけです。
 
-![共有するサービスを選ぶ](docs/guide/ja/add.png)
+![共有するサービスを選ぶ](docs/guide/en/add.png)
 
 </details>
 
@@ -28,7 +28,7 @@ macOS、Linux、Windows はいずれもサーバーとクライアントを兼�
 
 クライアントと共有先の組み合わせごとに SSH 鍵を作成し、サーバーの指紋を確認して別名を設定します。
 
-![クライアントをペアリングする](docs/guide/ja/guide.png)
+![クライアントをペアリングする](docs/guide/en/guide.png)
 
 </details>
 
@@ -49,18 +49,28 @@ YubiKey は Mac に挿したままにします。Ubuntu のブラウザーから
 
 ストレージを選び、フォルダーと権限を指定します。もうひとつの共有先も個別に追加します。
 
-![サーバーでアクセス権を設定する](docs/guide/ja/storage.png)
+![サーバーでアクセス権を設定する](docs/guide/en/storage.png)
 
 </details>
 
 <details>
 <summary>クライアントからファイルを開く</summary>
 
-リモート接続でストレージ接続を追加し、設定済みの SSH エイリアスを入力して開きます。
+リモート接続でストレージ接続を追加し、ペアリング済みの SSH エイリアスを入力します。アプリ内でファイルを確認するか、「マウント」を選んでファイルマネージャーで開きます。
 
-![クライアントからファイルを開く](docs/guide/ja/browse.png)
+![クライアントからファイルを開く](docs/guide/en/browse.png)
 
 </details>
+
+### ファイルマネージャーでネットワークドライブを開く · 0.3.3
+
+macOS の Finder は `mount_webdav` を使用します。Ubuntu の GNOME ファイルには `gio` と GVfs DAV バックエンドが必要です。Windows のエクスプローラーでは WebClient サービスを有効にし、空きドライブ文字を用意してください。Windows 版は試験段階です。
+
+![ファイルマネージャーでネットワークドライブを開く](docs/guide/mount.svg)
+
+書き込み可能なボリュームには空でない新規ファイルをコピーできます。空ファイルはアプリからアップロードしてください。既存のファイルは編集、上書き、削除できません。転送を確認するまでは元のファイルを保管してください。
+
+WebDAV はクライアントのループバックでのみ動作し、LAN 上では SSH でファイルを転送します。作業後はネットワークドライブを取り出すか、接続を切断してください。
 
 ## 更新を確認する
 
@@ -73,7 +83,7 @@ GitHub Releases の更新情報を Ed25519 署名で検証し、ダウンロー�
 
 更新を確認し、ダウンロードを承認します。インストール後はアプリを再起動してください。
 
-![外観の設定から更新を確認する](docs/guide/ja/appearance.png)
+![外観の設定から更新を確認する](docs/guide/en/appearance.png)
 
 </details>
 
@@ -135,8 +145,21 @@ portripple storage share drop rw "/media/usb/PortRipple"
 portripple storage access drop ro
 portripple storage access drop rw
 portripple storage list archive
+portripple storage mount archive
+portripple storage mount drop
 portripple storage put drop report.pdf ./report.pdf
 portripple storage get drop report.pdf ./copy.pdf
 ```
 
-読み取り専用のディスクと書き込み可能なフォルダーには別の別名を使います。アプリ内での新規作成のみ許可し、上書き、削除、リンク、範囲外へのアクセスを拒否します。Windows サーバーにはハードリンクが必要です。Linux はマウントを識別するため、再起動または再マウント後にディスクを確認して共有を作り直してください。
+読み取り専用のディスクと書き込み可能なフォルダーには個別のエイリアスを使用します。書き込みはファイルとフォルダーの新規作成に限ります。保存時にファイル名を変更したり、既存のファイルを置き換えたりするアプリでは保存に失敗する場合があります。Windows サーバーへのアップロードにはハードリンクが必要です。
+
+### Linux サーバーに USB ドライブを再接続する
+
+共有を新しく作成すると、PortRipple は識別可能な USB ドライブのフィンガープリントを記録します。既存の共有では実機を確認し、両方の共有が利用できる状態で Linux サーバー上で次のコマンドを実行します。
+
+```sh
+portripple storage remember archive
+portripple storage remember drop
+```
+
+同じドライブを元のパスにマウントすると、USB シリアル番号、ファイルシステムの UUID、フォルダーの識別情報を照合し、一致すれば元の権限で利用できます。識別情報が不足している場合や照合に失敗した場合は、実機を確認して対象の共有を作り直してください。一時停止中の共有は自動で再開しません。必要に応じてクライアント側でも再マウントしてください。
