@@ -32,7 +32,7 @@ fn check_name(name: &str) -> io::Result<()> {
     }
     Ok(())
 }
-fn path(dir: &Path, name: &str) -> io::Result<PathBuf> {
+pub(crate) fn path(dir: &Path, name: &str) -> io::Result<PathBuf> {
     state_dir(dir)?;
     check_name(name)?;
     Ok(dir.join(format!("share-{name}.conf")))
@@ -92,13 +92,18 @@ pub fn add(dir: &Path, name: &str, args: &[&str]) -> io::Result<()> {
     writeln!(f, "{spec}")?;
     f.sync_all()
 }
-fn load(file: PathBuf) -> io::Result<String> {
+pub(crate) fn load(file: PathBuf) -> io::Result<String> {
     let text = fs::read_to_string(file)?;
     text.strip_suffix('\n')
         .map(str::to_owned)
         .ok_or_else(invalid)
 }
 pub fn remove(dir: &Path, name: &str) -> io::Result<()> {
+    let _lock = if load(path(dir, name)?)?.starts_with("storage ") {
+        Some(crate::storage::lock(dir, name)?)
+    } else {
+        None
+    };
     fs::remove_file(path(dir, name)?)
 }
 pub fn list(dir: &Path) -> io::Result<()> {
@@ -126,6 +131,9 @@ pub fn list(dir: &Path) -> io::Result<()> {
 pub fn serve(dir: &Path, name: &str) -> io::Result<()> {
     let spec = load(path(dir, name)?)?;
     let _session = crate::sessions::Session::start(dir, name)?;
+    if spec.starts_with("storage ") {
+        return crate::storage::serve(dir, name, &spec);
+    }
     match spec.split_whitespace().collect::<Vec<_>>().as_slice() {
         ["ipp", p] => {
             let s = backend(port(p)?)?;

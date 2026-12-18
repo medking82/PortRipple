@@ -53,3 +53,19 @@ yubiswitch client @lab 18631
 新しい設定コマンドは確認後に `--apply` を付けて適用します。従来の `share` と `unshare` は即時適用です。プールにはペアリング済みで代替可能な機器の別名だけを指定します。次回起動時に反映されます。`key-auto` には Linux HID ソケットが必要です。マウント中のドライブは公開しないでください。
 
 `mcp` は標準入出力を使います。10 個の `portripple_` ツールは既定で読み取りとプレビューのみです。信頼できるローカル環境でのみ `mcp --allow-write` を有効にし、ユーザーの承認後に `confirm: true` を渡します。SSH ペアリング、ドライバーの導入、PIN 入力とタッチは端末で行います。
+
+## ストレージ共有
+
+サーバー側でディスクをマウントしたまま、共有の追加でフォルダーと権限を選びます。共有一覧の RO または RW で変更できます。共有ごとに強制コマンド付きの SSH 鍵と別名を設定します。クライアント側では新規接続からストレージを選択します。`~/.yubiswitch/storage-hosts` に別名を 1 行ずつ登録できます。
+
+```sh
+yubiswitch storage share archive ro "/media/usb"
+yubiswitch storage share drop rw "/media/usb/PortRipple"
+yubiswitch storage access drop ro
+yubiswitch storage access drop rw
+yubiswitch storage list archive
+yubiswitch storage put drop report.pdf ./report.pdf
+yubiswitch storage get drop report.pdf ./copy.pdf
+```
+
+読み取り専用のディスクと書き込み可能なフォルダーには別の別名を使います。アプリ内での新規作成のみ許可し、上書き、削除、リンク、範囲外へのアクセスを拒否します。Windows サーバーにはハードリンクが必要です。Linux はマウントを識別するため、再起動または再マウント後にディスクを確認して共有を作り直してください。

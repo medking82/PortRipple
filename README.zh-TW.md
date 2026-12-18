@@ -53,3 +53,19 @@ yubiswitch client @lab 18631
 新增設定指令預設只預覽，核對後加上 `--apply`。舊指令 `share` 與 `unshare` 仍立即生效。排程集區只填已配對且可互換的裝置別名，下次啟動生效。`key-auto` 需要 Linux HID 通訊端。請勿匯出已掛載的磁碟。
 
 `mcp` 使用標準輸入輸出，十個 `portripple_` 工具預設唯讀或僅預覽。僅在可信任的本機代理程式啟用 `mcp --allow-write`，取得使用者同意後才傳入 `confirm: true`。SSH 配對、驅動程式安裝、PIN 輸入與觸碰由本機使用者完成。
+
+## 儲存共享
+
+磁碟保持掛載於伺服器。在「新增共享 → 儲存共享」選擇目錄和權限，按「已共享」中的 RO 或 RW 調整權限。每個共享分別配對受限的 SSH 金鑰與別名，沿用強制命令。用戶端在遠端連線中新增儲存共享。常用別名可寫入 `~/.yubiswitch/storage-hosts`，每行一個。
+
+```sh
+yubiswitch storage share archive ro "/media/usb"
+yubiswitch storage share drop rw "/media/usb/PortRipple"
+yubiswitch storage access drop ro
+yubiswitch storage access drop rw
+yubiswitch storage list archive
+yubiswitch storage put drop report.pdf ./report.pdf
+yubiswitch storage get drop report.pdf ./copy.pdf
+```
+
+整個磁碟唯讀與子目錄讀寫使用不同別名。只可新增，拒絕重名、連結及路徑越界，不能覆寫或刪除。Windows 伺服器需要硬連結支援。Linux 綁定目前掛載，重新啟動或掛載後須確認磁碟並重新建立共享。在應用程式內瀏覽檔案。

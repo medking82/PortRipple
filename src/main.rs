@@ -10,6 +10,7 @@ mod remote;
 mod scheduler;
 mod sessions;
 mod shares;
+mod storage;
 #[cfg(target_os = "linux")]
 mod uhid;
 mod usbip;
@@ -30,6 +31,10 @@ fn invalid() -> io::Error {
     io::Error::other(
         "PortRipple — LAN device sharing
 Agent (desktop build): status | doctor | devices --json | pools | pool NAME HOSTS | configure NAME fido VID PID | configure NAME ipp PORT | configure NAME usbip PORT BUS_ID | revoke NAME | install | rollback | update\n  Changes preview by default. Add --apply to commit. Use --json for automation.\n  mcp [--allow-write] | client @POOL PORT | key-auto @POOL [SOCKET] (Linux)
+Storage:
+  storage share NAME ro|rw ABSOLUTE_DIRECTORY | storage access NAME ro|rw
+  storage list SSH_ALIAS [FOLDER] | storage mkdir SSH_ALIAS FOLDER
+  storage get|put SSH_ALIAS REMOTE_PATH LOCAL_PATH
 Server:
   gui [DIR] | native DIR (macOS) | devices | exports USBIP_PORT
   share DIR NAME fido VID PID
@@ -218,6 +223,7 @@ fn listen(host: &str, p: u16) -> io::Result<()> {
 }
 fn run(args: &[&str]) -> io::Result<()> {
     match args {
+        ["storage", rest @ ..] => storage::cli(rest),
         #[cfg(feature = "desktop")]
         ["mcp"] => agent::serve(false),
         #[cfg(feature = "desktop")]
@@ -305,6 +311,8 @@ mod tests {
         std::fs::create_dir(&path).unwrap();
         let hold = lease(&path, "test").unwrap();
         assert!(lease(&path, "test").is_err());
+        // A concurrent process spawn can briefly inherit the descriptor until exec.
+        hold.unlock().unwrap();
         drop(hold);
         drop(lease(&path, "test").unwrap());
         std::fs::remove_file(path.join("test.lock")).unwrap();

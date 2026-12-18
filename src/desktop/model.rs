@@ -60,6 +60,18 @@ pub fn grants(dir: &Path) -> io::Result<Vec<Row>> {
             continue;
         };
         let content = fs::read_to_string(file.path())?;
+        if content.starts_with("storage ") {
+            let (rw, path) = crate::storage::detail(content.trim_end())?;
+            let mode = if rw { "RW" } else { "RO" };
+            rows.push(Row {
+                title: name.into(),
+                detail: format!("{mode}    {}", path.display()),
+                kind: Kind::Drive,
+                grant: Some(name.into()),
+                spec: vec!["storage".into(), content],
+            });
+            continue;
+        }
         let parts = content.split_whitespace().collect::<Vec<_>>();
         let (kind, detail) = match parts.as_slice() {
             ["ipp", p] => (Kind::Printer, format!("IPP    127.0.0.1:{p}")),

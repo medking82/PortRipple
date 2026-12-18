@@ -53,3 +53,19 @@ yubiswitch client @lab 18631
 새 설정 명령은 미리 본 후 `--apply`로 적용합니다. 기존 `share`와 `unshare`는 즉시 적용됩니다. 풀에는 페어링된 대체 가능한 장치의 별칭만 지정합니다. 다음 실행부터 적용됩니다. `key-auto`는 Linux HID 소켓이 필요합니다. 마운트된 드라이브를 내보내지 마세요.
 
 `mcp`는 표준 입출력을 사용합니다. `portripple_` 도구 10개는 기본적으로 조회와 미리보기만 지원합니다. 신뢰하는 로컬 에이전트에서만 `mcp --allow-write`를 활성화하고 사용자 승인 후 `confirm: true`를 전달합니다. SSH 페어링, 드라이버 설치, PIN 입력과 터치는 로컬에서 처리합니다.
+
+## 저장소 공유
+
+서버에 디스크를 마운트한 상태에서 공유 추가 메뉴로 폴더와 권한을 선택합니다. 공유 목록의 RO 또는 RW로 변경할 수 있습니다. 각 공유마다 강제 명령이 설정된 SSH 키와 별칭을 따로 연결합니다. 클라이언트에서 새 연결의 저장소를 선택합니다. `~/.yubiswitch/storage-hosts`에 별칭을 한 줄에 하나씩 등록할 수 있습니다.
+
+```sh
+yubiswitch storage share archive ro "/media/usb"
+yubiswitch storage share drop rw "/media/usb/PortRipple"
+yubiswitch storage access drop ro
+yubiswitch storage access drop rw
+yubiswitch storage list archive
+yubiswitch storage put drop report.pdf ./report.pdf
+yubiswitch storage get drop report.pdf ./copy.pdf
+```
+
+읽기 전용 디스크와 쓰기 가능한 폴더에 별도 별칭을 사용합니다. 앱에서 파일과 폴더를 새로 만들 수 있고 덮어쓰기, 삭제, 링크, 경로 이탈은 차단됩니다. Windows 서버는 하드 링크를 지원해야 합니다. Linux에서 재부팅하거나 다시 마운트하면 볼륨을 확인하고 공유를 다시 만드세요.

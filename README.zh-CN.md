@@ -81,3 +81,19 @@ yubiswitch client @lab 18631
 新增配置命令默认预览，核对后加 `--apply`。旧命令 `share` 和 `unshare` 仍立即生效。调度池只填已配对且可互换的设备别名，下次启动生效。`key-auto` 需要 Linux HID 套接字。禁止导出已挂载的磁盘。
 
 `mcp` 使用标准输入输出，十个 `portripple_` 工具默认只读或仅预览。仅在可信本地 Agent 上启用 `mcp --allow-write`，用户同意后才传 `confirm: true`。SSH 配对、驱动安装、PIN 输入和触摸由本机用户完成。
+
+## 存储共享
+
+U 盘保持挂载在服务端。在「添加共享 → 存储共享」选择目录和读写权限，点击「已共享」中的 RO 或 RW 可调整权限。为各共享分别配对受限 SSH 密钥和别名，使用现有强制命令。客户端打开「远程连接 → 新建连接 → 存储共享」。可把常用别名写入 `~/.yubiswitch/storage-hosts`，每行一个。
+
+```sh
+yubiswitch storage share archive ro "/media/usb"
+yubiswitch storage share drop rw "/media/usb/PortRipple"
+yubiswitch storage access drop ro
+yubiswitch storage access drop rw
+yubiswitch storage list archive
+yubiswitch storage put drop report.pdf ./report.pdf
+yubiswitch storage get drop report.pdf ./copy.pdf
+```
+
+整盘只读和子目录读写使用不同别名。只允许新建，拒绝重名、链接和路径越界，不能覆盖或删除。Windows 服务端提交上传需要文件系统支持硬链接。Linux 绑定当前挂载，重启或重新挂载后需核实卷并重新创建共享。文件通过应用内浏览器访问。

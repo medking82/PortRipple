@@ -1,5 +1,6 @@
 //! The same immediate-mode Rust UI and device policy run on all three platforms.
 mod appearance;
+mod files;
 pub(crate) mod update;
 use appearance::Finish;
 mod glass;
@@ -57,6 +58,7 @@ struct Console {
     reopen: bool,
     brand: TextureHandle,
     quitting: bool,
+    files: files::Files,
     update: update::Update,
     #[cfg(target_os = "macos")]
     backdrop: Option<objc2::rc::Retained<objc2_app_kit::NSVisualEffectView>>,
@@ -101,6 +103,7 @@ impl Console {
         let mut app = Self {
             brand: brand_texture(ctx),
             quitting: false,
+            files: files::Files::default(),
             update: update::Update::default(),
             #[cfg(target_os = "macos")]
             backdrop: None,
@@ -166,6 +169,7 @@ impl Console {
         });
     }
     fn navigate(&mut self, page: Page) {
+        self.files.active = false;
         self.page = page;
         self.adding_link = false;
         self.error.clear();
@@ -392,6 +396,7 @@ impl Console {
             self.refresh();
             return;
         }
+        let mut storage = None;
         let mut toggle = None;
         let mut add = None;
         if local && self.scan.is_some() && rows.is_empty() {
@@ -490,7 +495,9 @@ impl Console {
                             .on_hover_text(format!("{}\n{detail}", row.title));
                             if row.spec.is_empty() {
                                 let print = row.kind == Kind::Printer;
-                                let t = if print {
+                                let t = if row.kind == Kind::Drive {
+                                    files::FILES[self.lang.0]
+                                } else if print {
                                     lang::IPP[self.lang.0]
                                 } else {
                                     lang::USB[self.lang.0]
@@ -508,7 +515,11 @@ impl Console {
                                     BLUE,
                                 );
                                 if resp.clicked() {
-                                    add = Some(!print)
+                                    if row.kind == Kind::Drive {
+                                        storage = Some(i)
+                                    } else {
+                                        add = Some(!print)
+                                    }
                                 }
                             } else {
                                 let on = row.grant.is_some();
@@ -536,20 +547,36 @@ impl Console {
                                         StrokeKind::Outside,
                                     );
                                 }
-                                let color = if on { rgb(0x13854e) } else { MUTED };
-                                p.text(
-                                    pos2(end - 60., cy),
-                                    Align2::RIGHT_CENTER,
-                                    if peers.is_some() {
-                                        lang::CONNECTED[self.lang.0]
-                                    } else if on {
-                                        lang::IDLE[self.lang.0]
-                                    } else {
-                                        lang::OFF[self.lang.0]
-                                    },
-                                    FontId::proportional(14.),
-                                    color,
-                                );
+                                if row.kind == Kind::Drive {
+                                    let edit = r(end - 130., cy - 16., 70., 32.);
+                                    if button(
+                                        ui,
+                                        edit,
+                                        if row.detail.starts_with("RW") {
+                                            "RW"
+                                        } else {
+                                            "RO"
+                                        },
+                                        false,
+                                    ) {
+                                        storage = Some(i)
+                                    }
+                                } else {
+                                    let color = if on { rgb(0x13854e) } else { MUTED };
+                                    p.text(
+                                        pos2(end - 60., cy),
+                                        Align2::RIGHT_CENTER,
+                                        if peers.is_some() {
+                                            lang::CONNECTED[self.lang.0]
+                                        } else if on {
+                                            lang::IDLE[self.lang.0]
+                                        } else {
+                                            lang::OFF[self.lang.0]
+                                        },
+                                        FontId::proportional(14.),
+                                        color,
+                                    );
+                                }
                                 p.rect_filled(
                                     b,
                                     13,
@@ -577,6 +604,21 @@ impl Console {
                     });
             },
         );
+        if let Some(i) = storage {
+            let row = rows[i].clone();
+            self.navigate(Page::Add);
+            self.files = files::Files::default();
+            self.files.active = true;
+            if let Some(name) = row.grant
+                && let Ok((rw, path)) = crate::storage::detail(row.spec[1].trim_end())
+            {
+                self.files.edit = true;
+                self.files.name = name;
+                self.files.rw = rw;
+                self.files.root = path.display().to_string();
+            }
+            return;
+        }
         if let Some(i) = toggle {
             let (row, dir, lang) = (rows[i].clone(), self.dir.clone(), self.lang);
             let (tx, rx) = mpsc::channel();
@@ -684,8 +726,9 @@ impl Console {
             } else {
                 lang::PRINTER[self.lang.0]
             },
-            !option,
+            !option && !self.files.active,
         ) {
+            self.files.active = false;
             if client {
                 self.key = false
             } else {
@@ -697,14 +740,36 @@ impl Console {
                 ui,
                 r(x + 168., y - 5., 142., 37.),
                 if client { "FIDO2" } else { "USB/IP" },
-                option,
+                option && !self.files.active,
             )
         {
+            self.files.active = false;
             if client {
                 self.key = true
             } else {
                 self.mode(true)
             }
+        }
+        let offset = if client && !cfg!(target_os = "linux") {
+            168.
+        } else {
+            317.
+        };
+        if button(
+            ui,
+            r(x + offset, y - 5., (area.width() - offset).min(142.), 37.),
+            files::FILES[self.lang.0],
+            self.files.active,
+        ) {
+            if !self.files.active && !client {
+                self.files = files::Files::default();
+            }
+            self.files.active = true;
+            self.error.clear();
+        }
+        if self.files.active {
+            self.files_form(ui, area);
+            return;
         }
         let fields = if client {
             let mut f = vec![(
@@ -1034,6 +1099,15 @@ impl Console {
         #[cfg(feature = "visual-tests")]
         if let Ok(path) = std::env::var("YS_PREVIEW") {
             self.page = match std::env::var("YS_VIEW").as_deref() {
+                Ok("storage") => {
+                    self.files.active = true;
+                    Page::Add
+                }
+                Ok("browse") => {
+                    self.files.active = true;
+                    self.adding_link = true;
+                    Page::Client
+                }
                 Ok("shared") => Page::Shared,
                 Ok("add") => Page::Add,
                 Ok("client") => Page::Client,

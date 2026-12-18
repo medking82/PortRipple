@@ -162,3 +162,19 @@ yubiswitch client @lab 18631
 The new configuration commands preview by default. Add `--apply` after reviewing. Legacy `share` and `unshare` still apply immediately. Use only paired aliases for interchangeable devices. Pools take effect on the next start. `key-auto` requires a Linux HID socket. Never export a mounted drive.
 
 `mcp` uses stdio. The ten `portripple_` tools are read-only or preview-only by default. Only on a trusted local agent, start `mcp --allow-write` and require user approval before passing `confirm: true`. Keep SSH pairing, driver installation, PIN entry and touch under local control.
+
+## Storage sharing
+
+Keep the volume mounted on the server. In Add share → Storage choose a folder and read-only or read/write access. Click RO or RW under Shared to change access. Pair one restricted SSH alias per grant using the existing forced command. On the client choose Connections → New connection → Storage. Optional shortcuts go in `~/.yubiswitch/storage-hosts`, one alias per line.
+
+```sh
+yubiswitch storage share archive ro "/media/usb"
+yubiswitch storage share drop rw "/media/usb/PortRipple"
+yubiswitch storage access drop ro
+yubiswitch storage access drop rw
+yubiswitch storage list archive
+yubiswitch storage put drop report.pdf ./report.pdf
+yubiswitch storage get drop report.pdf ./copy.pdf
+```
+
+Use separate aliases for the read-only volume and the writable subfolder. Uploads create new files only. Duplicate names, links and traversal are rejected. No deletion or overwrite is available. The Windows server requires hard links for publishing uploads. Linux pins the current mount. After a reboot or remount verify the volume and re-create its grants. This is an in-app file browser.
