@@ -153,7 +153,7 @@ impl Controller {
             }
             9 => {
                 std::process::Command::new("/usr/bin/open")
-                    .arg("https://github.com/medking82/YubiSwitch#pairing")
+                    .arg("https://github.com/medking82/PortRipple#pairing")
                     .status()?;
             }
             10.. => {

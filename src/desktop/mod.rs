@@ -766,7 +766,7 @@ impl Console {
             false,
         ) {
             ui.ctx()
-                .copy_text("https://github.com/medking82/YubiSwitch#pairing".into())
+                .copy_text("https://github.com/medking82/PortRipple#pairing".into())
         }
     }
 }
