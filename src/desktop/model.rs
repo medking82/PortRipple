@@ -1,0 +1,208 @@
+use super::lang::{self, Lang};
+use crate::{alias, invalid, port, shares};
+use nusb::MaybeFuture;
+use std::{
+    fs, io,
+    path::Path,
+    process::{Child, Command, Stdio},
+};
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Kind {
+    Key,
+    Printer,
+    Usb,
+    Mouse,
+    Keyboard,
+    Drive,
+    Power,
+    Audio,
+}
+#[derive(Clone)]
+pub struct Row {
+    pub title: String,
+    pub detail: String,
+    pub kind: Kind,
+    pub grant: Option<String>,
+    pub spec: Vec<String>,
+}
+impl Row {
+    pub fn toggle(&self, dir: &Path, language: Lang) -> io::Result<()> {
+        if let Some(name) = &self.grant {
+            // Do not delete a profile changed by another console since the last scan.
+            let current = grants(dir)?;
+            if !current
+                .iter()
+                .any(|g| g.grant.as_ref() == Some(name) && g.spec == self.spec)
+            {
+                return Err(io::Error::other(lang::CHANGED[language.0]));
+            }
+            shares::remove(dir, name)
+        } else if let [op, v, p] = self.spec.as_slice()
+            && op == "fido"
+        {
+            shares::add(dir, &format!("key-{v}-{p}"), &[op, v, p])
+        } else {
+            Err(invalid())
+        }
+    }
+}
+pub fn grants(dir: &Path) -> io::Result<Vec<Row>> {
+    let mut rows = vec![];
+    for entry in fs::read_dir(dir)? {
+        let file = entry?;
+        let fname = file.file_name();
+        let Some(name) = fname
+            .to_str()
+            .and_then(|s| s.strip_prefix("share-"))
+            .and_then(|s| s.strip_suffix(".conf"))
+        else {
+            continue;
+        };
+        let content = fs::read_to_string(file.path())?;
+        let parts = content.split_whitespace().collect::<Vec<_>>();
+        let (kind, detail) = match parts.as_slice() {
+            ["ipp", p] => (Kind::Printer, format!("IPP    127.0.0.1:{p}")),
+            ["usbip", p, bus, _] => (Kind::Usb, format!("USB/IP    {bus}    127.0.0.1:{p}")),
+            ["fido", v, p] => (Kind::Key, format!("FIDO2    {v}:{p}")),
+            _ => continue,
+        };
+        rows.push(Row {
+            title: name.into(),
+            detail,
+            kind,
+            grant: Some(name.into()),
+            spec: parts.into_iter().map(String::from).collect(),
+        });
+    }
+    rows.sort_by(|a, b| a.title.cmp(&b.title));
+    Ok(rows)
+}
+pub fn devices(grants: &[Row]) -> io::Result<Vec<Row>> {
+    let mut rows = vec![];
+    let api = hidapi::HidApi::new().ok();
+    for d in nusb::list_devices().wait().map_err(io::Error::other)? {
+        if d.class() == 9 {
+            continue;
+        }
+        let v = d.vendor_id();
+        let p = d.product_id();
+        let title = d
+            .product_string()
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("USB {v:04X}:{p:04X}"));
+        let lower = title.to_lowercase();
+        let primary_hid = d
+            .interfaces()
+            .filter(|i| i.class() == 3)
+            .map(|i| i.protocol())
+            .find(|p| matches!(p, 1 | 2));
+        let kind = if api.iter().flat_map(|api| api.device_list()).any(|i| {
+            i.vendor_id() == v && i.product_id() == p && i.usage_page() == 0xf1d0 && i.usage() == 1
+        }) {
+            Kind::Key
+        } else if lower.contains("ups") {
+            Kind::Power
+        } else if d.interfaces().any(|i| i.class() == 7) {
+            Kind::Printer
+        } else if d.interfaces().any(|i| i.class() == 8) {
+            Kind::Drive
+        } else if d.interfaces().any(|i| i.class() == 1) {
+            Kind::Audio
+        } else if lower.contains("keyboard") || primary_hid == Some(1) {
+            Kind::Keyboard
+        } else if primary_hid == Some(2) {
+            Kind::Mouse
+        } else {
+            Kind::Usb
+        };
+        let spec = if kind == Kind::Key {
+            vec!["fido".into(), format!("{v:04x}"), format!("{p:04x}")]
+        } else {
+            vec![]
+        };
+        let grant = grants
+            .iter()
+            .find(|g| g.spec == spec)
+            .and_then(|g| g.grant.clone());
+        let detail = format!(
+            "{}    {v:04X}:{p:04X}",
+            if kind == Kind::Key { "FIDO2" } else { "USB" }
+        );
+        rows.push(Row {
+            title,
+            detail,
+            kind,
+            spec,
+            grant,
+        });
+    }
+    rows.sort_by_key(|r| {
+        (
+            r.kind != Kind::Key,
+            r.kind != Kind::Printer,
+            r.title.clone(),
+        )
+    });
+    Ok(rows)
+}
+pub struct Tunnel {
+    pub label: String,
+    pub endpoint: String,
+    proc: Child,
+}
+impl Tunnel {
+    pub fn start(host: &str, p: &str, key: bool, language: Lang) -> io::Result<Self> {
+        let host = alias(host).map_err(|_| io::Error::other(lang::BADALIAS[language.0]))?;
+        let mut cmd = Command::new(std::env::current_exe()?);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x08000000);
+        }
+        let endpoint = if key {
+            if !cfg!(target_os = "linux") {
+                return Err(io::Error::other(lang::LINUX[language.0]));
+            }
+            cmd.args(["key", host]);
+            "FIDO2 / UHID".to_string()
+        } else {
+            let n = port(p).map_err(|_| io::Error::other(lang::BADPORT[language.0]))?;
+            cmd.args(["client", host, p]);
+            format!("127.0.0.1:{n}")
+        };
+        let proc = cmd
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
+        Ok(Self {
+            label: host.to_string(),
+            endpoint,
+            proc,
+        })
+    }
+    pub fn alive(&mut self) -> bool {
+        matches!(self.proc.try_wait(), Ok(None))
+    }
+}
+impl Drop for Tunnel {
+    fn drop(&mut self) {
+        let _ = self.proc.kill();
+        let _ = self.proc.wait();
+    }
+}
+#[test]
+fn list_and_revoke() {
+    let dir = std::env::temp_dir().join(format!("ys-ui-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    shares::add(&dir, "queue", &["ipp", "631"]).unwrap();
+    let r = grants(&dir).unwrap().pop().unwrap();
+    assert!(r.kind == Kind::Printer);
+    r.toggle(&dir, Lang(2)).unwrap();
+    assert!(grants(&dir).unwrap().is_empty());
+    shares::add(&dir, "queue", &["ipp", "632"]).unwrap();
+    assert!(r.toggle(&dir, Lang(2)).is_err());
+    shares::remove(&dir, "queue").unwrap();
+    fs::remove_dir(dir).unwrap();
+}

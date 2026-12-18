@@ -18,16 +18,19 @@ jobs:
       - name: Bundle macOS application
         if: runner.os == 'macOS'
         run: |
-          mkdir -p YubiSwitch.app/Contents/MacOS
-          cp deploy/Info.plist YubiSwitch.app/Contents/
-          cp target/release/yubiswitch YubiSwitch.app/Contents/MacOS/
-          codesign --force --sign - YubiSwitch.app
-          ditto -ck --keepParent YubiSwitch.app YubiSwitch-macOS.zip
+          mkdir -p PortRipple.app/Contents/MacOS PortRipple.app/Contents/Resources
+          cp LICENSE src/desktop/fonts/OFL.txt PortRipple.app/Contents/Resources/
+          cp deploy/Info.plist PortRipple.app/Contents/
+          cp target/release/yubiswitch PortRipple.app/Contents/MacOS/
+          codesign --force --sign - PortRipple.app
+          ditto -ck --keepParent PortRipple.app PortRipple-macOS.zip
       - uses: actions/upload-artifact@v4
         with:
-          name: YubiSwitch-${{ runner.os }}-${{ runner.arch }}
+          name: PortRipple-${{ runner.os }}-${{ runner.arch }}
           path: |
             target/release/yubiswitch
             target/release/yubiswitch.exe
-            YubiSwitch-macOS.zip
+            PortRipple-macOS.zip
+            LICENSE
+            src/desktop/fonts/OFL.txt
           if-no-files-found: error

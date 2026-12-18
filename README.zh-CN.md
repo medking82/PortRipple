@@ -1,10 +1,14 @@
-# YubiSwitch
+# PortRipple · USB 局域网共享
 
 一个服务器，多个客户端。默认不开放任何设备。服务器管理员选择设备，并为每台客户端单独配置 SSH 公钥。使用 Rust 编写，采用 MIT 许可。
 
-## 在 Mac 上使用
+## 桌面应用
 
-打开 YubiSwitch.app，或运行 `yubiswitch gui "$HOME/.yubiswitch"`。在「本机设备」打开安全密钥开关，在「已共享」查看名称或关闭共享。「＋ 打印服务」需要专用 IPP 端口。「＋ USB/IP」需要本机已有的 USB/IP 服务端口和总线 ID。开启开关只保存本地授权，仍需[配置 SSH 配对](README.md#pairing)。
+macOS、Ubuntu 和 Windows 使用同一套 Rust 界面。支持简体中文、繁体中文、英文、日文和韩文。保留原有的 `yubiswitch` 命令和配置目录，已有 SSH 配置可继续使用。
+
+在「外观」中切换内置光影和桌面背景，选择磨砂玻璃或液态玻璃，并调整不透明度。macOS 使用系统窗口模糊和可用的原生液态玻璃，Windows 使用 Acrylic。Ubuntu 读取 GNOME 静态壁纸，不显示后方其他窗口。应用无需录屏。无法载入时回退到内置背景。内嵌字体子集使用 [SIL OFL](src/desktop/fonts/OFL.txt) 授权。
+
+打开 PortRipple.app，或运行 `yubiswitch gui "$HOME/.yubiswitch"`。在「本机设备」打开安全密钥开关，在「已共享」查看名称或关闭共享。「＋ 打印服务」需要专用 IPP 端口。「＋ USB/IP」需要本机已有的 USB/IP 服务端口和总线 ID。开启开关只保存本地授权，仍需[配置 SSH 配对](README.md#pairing)。
 
 ## 命令行
 
@@ -27,4 +31,4 @@ yubiswitch unshare "$D" scanner
 - [安全密钥](README.md#security-keys)支持多台客户端待机，实际操作串行。网页注册和登录使用 Linux UHID。Mac 和 Windows 目前没有浏览器虚拟 FIDO 驱动。不要同时发起多次验证。
 - [打印服务](README.md#printers)支持并发访问。授权范围包括端口下全部队列及管理接口，请使用专用服务。
 - [其他 USB 设备](README.md#other-usb-devices)需要配套 USB/IP 后端和客户端驱动。每台设备同时只允许一台客户端独占。设备描述变化时需重新授权。
-- Windows 仍在试验阶段。图形界面目前仅限 macOS。请先阅读[安全说明](SECURITY.md)。
+- Windows 仍在试验阶段。已通过 Wine 测试，原生桌面效果仍需真机验证。请先阅读[安全说明](SECURITY.md)。

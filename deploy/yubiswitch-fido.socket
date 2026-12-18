@@ -1,5 +1,5 @@
 [Unit]
-Description=YubiSwitch private FIDO endpoint
+Description=PortRipple private FIDO endpoint
 [Socket]
 ListenStream=/run/yubiswitch-fido.sock
 SocketUser=root

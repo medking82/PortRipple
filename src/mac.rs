@@ -310,7 +310,7 @@ impl Controller {
         text(
             &side,
             rect(66., 430., 132., 26.),
-            "YubiSwitch",
+            "PortRipple",
             18.,
             0.42,
             &fg,
@@ -559,8 +559,8 @@ pub fn run(dir: Option<&Path>) -> io::Result<()> {
     let bar = NSMenu::new(mt());
     for (title, items) in [
         (
-            "YubiSwitch",
-            vec![("退出 YubiSwitch", sel!(terminate:), "q")],
+            "PortRipple",
+            vec![("退出 PortRipple", sel!(terminate:), "q")],
         ),
         (
             "编辑",
@@ -596,7 +596,7 @@ pub fn run(dir: Option<&Path>) -> io::Result<()> {
             false,
         )
     };
-    win.setTitle(&s("YubiSwitch"));
+    win.setTitle(&s("PortRipple · USB 局域网共享"));
     win.setTitleVisibility(NSWindowTitleVisibility::Hidden);
     win.setTitlebarAppearsTransparent(true);
     win.setMovableByWindowBackground(false);

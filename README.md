@@ -1,4 +1,4 @@
-# YubiSwitch
+# PortRipple · USB sharing over LAN
 
 [中文说明](README.zh-CN.md) · [MIT](LICENSE) · [Security](SECURITY.md)
 
@@ -8,30 +8,39 @@ This is an early release. The Rust application uses operating system drivers and
 
 | Capability | macOS | Ubuntu | Windows |
 | --- | --- | --- | --- |
-| Inventory, share management, IPP client and server | CLI and native server UI | CLI | CLI |
+| Inventory, share management, IPP client and server | Rust GUI and CLI | Rust GUI and CLI | Rust GUI and CLI |
 | Physical FIDO server | Tested with a YubiKey | Requires HID access | Requires HID access, unverified |
 | Virtual FIDO for browsers | No | Linux UHID | No |
 | Raw CTAPHID client for integrations | Yes | Yes | Yes |
 | USB/IP filtering and tunnel | Requires separate drivers | Requires separate drivers | Requires separate drivers |
 
-Windows support is experimental. Building the executable does not verify device drivers or Windows SSH policy. The native macOS window uses AppKit and system Liquid Glass where available. The Ubuntu and Windows clients currently use the command line.
+Windows support is experimental. Building the executable does not verify device drivers or Windows SSH policy. The Windows executable has been tested under Wine. Native Acrylic rendering still needs a Windows hardware check.
+
+## Desktop
+
+Open PortRipple or run `yubiswitch gui [DIR]`. The existing executable name and ~/.yubiswitch profile keep SSH commands and service files compatible. Use `yubiswitch native DIR` on macOS for the older Chinese AppKit console. Build with `--no-default-features` for a CLI-only installation.
+
+The Rust UI supports Simplified and Traditional Chinese, English, Japanese and Korean. Appearance lets you switch between the built-in background and Desktop, select frosted or liquid glass and adjust opacity. The profile stores these preferences in language and appearance.
+
+Desktop uses macOS window blur with Liquid Glass where available, Windows Acrylic, or a locally decoded GNOME wallpaper on Ubuntu (PNG, JPEG or WebP). Ubuntu shows the wallpaper only. No screen recording is required. Unsupported backgrounds fall back to built-in light patterns. The bundled CJK font subsets are distributed under the [SIL Open Font License](src/desktop/fonts/OFL.txt).
 
 ## Build
 
-Use stable Rust 1.89 or newer. Build for the OS that will run the program.
+Use stable Rust 1.95 or newer. Build for the OS that will run the program.
 
 ```sh
 cargo test --locked
 cargo build --release --locked
 ```
 
-Install target/release/yubiswitch (yubiswitch.exe on Windows) into a trusted executable directory. On macOS, run without arguments to manage ~/.yubiswitch or use `yubiswitch gui /absolute/private/directory`. To bundle the console locally on a Mac:
+Install target/release/yubiswitch (yubiswitch.exe on Windows) into a trusted executable directory. On all three platforms, run without arguments to manage ~/.yubiswitch or use `yubiswitch gui /absolute/private/directory`. To bundle the console locally on a Mac:
 
 ```sh
-mkdir -p YubiSwitch.app/Contents/MacOS
-cp deploy/Info.plist YubiSwitch.app/Contents/
-cp target/release/yubiswitch YubiSwitch.app/Contents/MacOS/
-codesign --force --sign - YubiSwitch.app
+mkdir -p PortRipple.app/Contents/MacOS PortRipple.app/Contents/Resources
+cp LICENSE src/desktop/fonts/OFL.txt PortRipple.app/Contents/Resources/
+cp deploy/Info.plist PortRipple.app/Contents/
+cp target/release/yubiswitch PortRipple.app/Contents/MacOS/
+codesign --force --sign - PortRipple.app
 ```
 
 ## Choose devices on the server

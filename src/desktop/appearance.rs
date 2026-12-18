@@ -1,0 +1,289 @@
+#[cfg(target_os = "linux")]
+use super::glass::Glass;
+use super::{Console, lang, paint::*};
+use eframe::egui::*;
+use std::{fs, path::Path};
+#[derive(Clone, Copy, PartialEq)]
+pub struct Finish {
+    pub desktop: bool,
+    pub liquid: bool,
+    pub opacity: u8,
+}
+impl Default for Finish {
+    fn default() -> Self {
+        Self {
+            desktop: false,
+            liquid: true,
+            opacity: 70,
+        }
+    }
+}
+impl Finish {
+    pub fn load(dir: &Path) -> Self {
+        let data = fs::read_to_string(dir.join("appearance")).unwrap_or_default();
+        let mut fields = data.split_whitespace();
+        Self {
+            desktop: fields.next() == Some("desktop"),
+            liquid: fields.next() != Some("frost"),
+            opacity: fields
+                .next()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(70u8)
+                .clamp(45, 95),
+        }
+    }
+    fn save(self, dir: &Path) -> std::io::Result<()> {
+        fs::write(
+            dir.join("appearance"),
+            format!(
+                "{} {} {}\n",
+                if self.desktop { "desktop" } else { "aurora" },
+                if self.liquid { "liquid" } else { "frost" },
+                self.opacity
+            ),
+        )
+    }
+}
+#[cfg(target_os = "linux")]
+fn wallpaper(ctx: &Context) -> Option<Glass> {
+    fn read(group: &str, key: &str) -> Option<String> {
+        let out = std::process::Command::new("gsettings")
+            .args(["get", group, key])
+            .output()
+            .ok()?;
+        out.status.success().then(|| {
+            String::from_utf8_lossy(&out.stdout)
+                .trim()
+                .trim_matches('\'')
+                .to_owned()
+        })
+    }
+    let dark =
+        read("org.gnome.desktop.interface", "color-scheme").as_deref() == Some("prefer-dark");
+    let uri = read(
+        "org.gnome.desktop.background",
+        if dark {
+            "picture-uri-dark"
+        } else {
+            "picture-uri"
+        },
+    )?;
+    let path = url::Url::parse(&uri).ok()?.to_file_path().ok()?;
+    if !path.is_file() || fs::metadata(&path).ok()?.len() > 48_000_000 {
+        return None;
+    }
+    let mut decoder = image::ImageReader::open(path)
+        .ok()?
+        .with_guessed_format()
+        .ok()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(12000);
+    limits.max_image_height = Some(12000);
+    limits.max_alloc = Some(256_000_000);
+    decoder.limits(limits);
+    let im = decoder
+        .decode()
+        .ok()?
+        .resize_to_fill(960, 660, image::imageops::FilterType::Triangle)
+        .to_rgb8();
+    Some(Glass::from_pixels(
+        ctx,
+        im.pixels().map(|p| p.0.map(|v| v as f32)).collect(),
+    ))
+}
+impl Console {
+    pub fn update_effect(&mut self, frame: &eframe::Frame) {
+        let _ = frame;
+        let target = (self.finish.desktop, self.finish.liquid);
+        if self.applied != target {
+            #[cfg(target_os = "linux")]
+            if target.0 != self.applied.0 {
+                if target.0 {
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    self.wall_job = Some(rx);
+                    let ctx = self.ctx.clone();
+                    std::thread::spawn(move || {
+                        let _ = tx.send(wallpaper(&ctx));
+                        ctx.request_repaint();
+                    });
+                } else {
+                    self.wall_job = None;
+                    self.wall = Glass::new(&self.ctx);
+                }
+            }
+            #[cfg(target_os = "macos")]
+            {
+                if let Some(old) = self.backdrop.take() {
+                    old.removeFromSuperview();
+                }
+                if target.0 {
+                    self.backdrop = mac_backdrop(frame, target.1);
+                    if self.backdrop.is_none() {
+                        self.fallback();
+                    }
+                }
+            }
+            #[cfg(windows)]
+            {
+                if self.applied.0 {
+                    let _ = window_vibrancy::clear_acrylic(frame);
+                }
+                if target.0
+                    && window_vibrancy::apply_acrylic(
+                        frame,
+                        Some((205, 230, 255, if target.1 { 65 } else { 155 })),
+                    )
+                    .is_err()
+                {
+                    self.fallback();
+                }
+            }
+            self.applied = (self.finish.desktop, self.finish.liquid);
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(result) = self.wall_job.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            self.wall_job = None;
+            if let Some(wall) = result {
+                self.wall = wall;
+            } else {
+                self.fallback();
+                self.applied.0 = false;
+            }
+        }
+        self.wall.live = self.finish.desktop && cfg!(any(target_os = "macos", windows));
+        self.wall.liquid = self.finish.liquid;
+        self.wall.opacity = self.finish.opacity;
+    }
+    fn fallback(&mut self) {
+        self.finish.desktop = false;
+        self.error = lang::UNAVAILABLE[self.lang.0].into();
+        let _ = self.finish.save(&self.dir);
+    }
+    pub fn appearance(&mut self, ui: &mut Ui, a: Rect) {
+        let i = self.lang.0;
+        let x = a.left();
+        let y = a.top();
+        let before = self.finish;
+        let p = ui.painter().clone();
+        let note = |t: &str, dy: f32| {
+            p.galley(
+                pos2(x, y + dy),
+                p.layout(t.to_owned(), FontId::proportional(14.), MUTED, a.width()),
+                MUTED,
+            );
+        };
+        label(&p, x, y + 13., lang::SOURCE[i], 17., INK);
+        if button(
+            ui,
+            r(x, y + 38., 152., 38.),
+            lang::BUILTIN[i],
+            !self.finish.desktop,
+        ) {
+            self.finish.desktop = false
+        }
+        if button(
+            ui,
+            r(x + 162., y + 38., 152., 38.),
+            lang::DESKTOP[i],
+            self.finish.desktop,
+        ) {
+            self.finish.desktop = true
+        }
+        note(
+            if cfg!(target_os = "linux") {
+                lang::WALLNOTE[i]
+            } else {
+                lang::SYSNOTE[i]
+            },
+            89.,
+        );
+        label(&p, x, y + 155., lang::MATERIAL[i], 17., INK);
+        if button(
+            ui,
+            r(x, y + 178., 152., 38.),
+            lang::FROSTED[i],
+            !self.finish.liquid,
+        ) {
+            self.finish.liquid = false
+        }
+        if button(
+            ui,
+            r(x + 162., y + 178., 152., 38.),
+            lang::LIQUID[i],
+            self.finish.liquid,
+        ) {
+            self.finish.liquid = true
+        }
+        note(
+            if self.finish.liquid {
+                lang::LENSNOTE[i]
+            } else {
+                lang::FROSTNOTE[i]
+            },
+            229.,
+        );
+        label(&p, x, y + 294., lang::STRENGTH[i], 17., INK);
+        ui.scope_builder(
+            UiBuilder::new().max_rect(r(x, y + 320., a.width(), 38.)),
+            |ui| {
+                ui.spacing_mut().slider_width = a.width() - 95.;
+                ui.spacing_mut().interact_size.y = 26.;
+                ui.add(Slider::new(&mut self.finish.opacity, 45..=95).suffix("%"));
+            },
+        );
+        if before != self.finish {
+            self.error.clear();
+            if let Err(e) = self.finish.save(&self.dir) {
+                self.error = e.to_string();
+            }
+            self.ctx.request_repaint();
+        }
+    }
+}
+#[test]
+fn preference_round_trip() {
+    let d = std::env::temp_dir().join(format!("ys-glass-{}", std::process::id()));
+    fs::create_dir(&d).unwrap();
+    let f = Finish {
+        desktop: true,
+        liquid: false,
+        opacity: 62,
+    };
+    f.save(&d).unwrap();
+    assert!(Finish::load(&d) == f);
+    fs::remove_file(d.join("appearance")).unwrap();
+    fs::remove_dir(d).unwrap();
+}
+
+#[cfg(target_os = "macos")]
+fn mac_backdrop(
+    frame: &eframe::Frame,
+    liquid: bool,
+) -> Option<objc2::rc::Retained<objc2_app_kit::NSVisualEffectView>> {
+    use objc2::{MainThreadMarker, MainThreadOnly};
+    use objc2_app_kit::*;
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let mt = MainThreadMarker::new()?;
+    let RawWindowHandle::AppKit(h) = frame.window_handle().ok()?.as_raw() else {
+        return None;
+    };
+    // The frame keeps this NSView alive for the call. A child of the GL view
+    // would blur the controls themselves, so insert a sibling behind it.
+    let view = unsafe { h.ns_view.cast::<NSView>().as_ref() };
+    let parent = unsafe { view.superview() }?;
+    let blur = NSVisualEffectView::initWithFrame(NSVisualEffectView::alloc(mt), view.frame());
+    let mask =
+        NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable;
+    blur.setAutoresizingMask(mask);
+    blur.setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
+    blur.setMaterial(NSVisualEffectMaterial::Sidebar);
+    blur.setState(NSVisualEffectState::Active);
+    if liquid && objc2::runtime::AnyClass::get(c"NSGlassEffectView").is_some() {
+        let glass = NSGlassEffectView::initWithFrame(NSGlassEffectView::alloc(mt), blur.bounds());
+        glass.setAutoresizingMask(mask);
+        glass.setCornerRadius(16.);
+        blur.addSubview(&glass);
+    }
+    parent.addSubview_positioned_relativeTo(&blur, NSWindowOrderingMode::Below, Some(view));
+    Some(blur)
+}

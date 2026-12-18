@@ -1,5 +1,5 @@
 [Unit]
-Description=YubiSwitch FIDO device
+Description=PortRipple FIDO device
 BindsTo=yubiswitch-fido.socket
 After=yubiswitch-fido.socket
 [Service]

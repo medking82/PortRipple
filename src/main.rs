@@ -1,3 +1,5 @@
+#[cfg(feature = "desktop")]
+mod desktop;
 mod fido;
 #[cfg(target_os = "macos")]
 mod mac;
@@ -20,9 +22,9 @@ use std::{
 };
 fn invalid() -> io::Error {
     io::Error::other(
-        "YubiSwitch — LAN device sharing
+        "PortRipple — LAN device sharing
 Server:
-  gui DIR (macOS) | devices | exports USBIP_PORT
+  gui [DIR] | native DIR (macOS) | devices | exports USBIP_PORT
   share DIR NAME fido VID PID
   share DIR NAME ipp PORT
   share DIR NAME usbip PORT BUS_ID
@@ -117,6 +119,11 @@ local!(TcpStream);
 local!(std::os::unix::net::UnixStream);
 fn ssh(host: &str) -> io::Result<Command> {
     let mut command = Command::new("ssh");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x08000000);
+    }
     command.args([
         "-T",
         "-oBatchMode=yes",
@@ -178,10 +185,12 @@ fn listen(host: &str, p: u16) -> io::Result<()> {
 }
 fn run(args: &[&str]) -> io::Result<()> {
     match args {
+        #[cfg(feature = "desktop")]
+        [] | ["gui"] => desktop::run(None),
+        #[cfg(feature = "desktop")]
+        ["gui", d] => desktop::run(Some(Path::new(d))),
         #[cfg(target_os = "macos")]
-        [] => mac::run(None),
-        #[cfg(target_os = "macos")]
-        ["gui", d] => mac::run(Some(Path::new(d))),
+        ["native", d] => mac::run(Some(Path::new(d))),
         ["devices"] => shares::inventory(),
         ["exports", p] => usbip::list(port(p)?),
         ["share", d, name, spec @ ..] => shares::add(Path::new(d), name, spec),
@@ -197,7 +206,7 @@ fn run(args: &[&str]) -> io::Result<()> {
             }
         }
         ["--version"] => {
-            println!("YubiSwitch {}", env!("CARGO_PKG_VERSION"));
+            println!("PortRipple {}", env!("CARGO_PKG_VERSION"));
             Ok(())
         }
         ["--help"] | ["-h"] => {

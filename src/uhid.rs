@@ -39,7 +39,7 @@ pub fn run() -> io::Result<()> {
     ];
     let mut create = vec![0u8; 280];
     create[0] = 11;
-    create[4..19].copy_from_slice(b"YubiSwitch FIDO");
+    create[4..19].copy_from_slice(b"PortRipple FIDO");
     create[260] = desc.len() as u8;
     create[262] = 3;
     create[264..266].copy_from_slice(&0xf00du16.to_le_bytes());
