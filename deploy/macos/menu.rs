@@ -40,7 +40,6 @@ fn main() {
     icon.setTemplate(true);
     button.setImage(Some(&icon));
     button.setImagePosition(NSCellImagePosition::ImageOnly);
-    button.setTitle(&name);
     button.setToolTip(Some(&name));
     let obj = Launcher::alloc(mt).set_ivars(path);
     // The target stays alive throughout the main run loop.
