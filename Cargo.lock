@@ -2636,7 +2636,7 @@ dependencies = [
 
 [[package]]
 name = "portripple"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "ed25519-compact",
  "eframe",
