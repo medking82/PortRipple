@@ -319,7 +319,7 @@ impl Controller {
         for (i, (name, sym, y)) in [
             ("本机设备", "macmini", 345.),
             ("已共享", "square.and.arrow.up", 302.),
-            ("客户端配置", "laptopcomputer", 192.),
+            ("配对指南", "laptopcomputer", 192.),
         ]
         .iter()
         .enumerate()
@@ -353,7 +353,7 @@ impl Controller {
         text(
             &root,
             rect(242., 478., 380., 40.),
-            ["本机设备", "已共享", "客户端配置"][tab as usize],
+            ["本机设备", "已共享", "配对指南"][tab as usize],
             26.,
             0.44,
             &fg,
@@ -395,8 +395,8 @@ impl Controller {
                 text(&root, rect(242., y, 530., 25.), title, 16., 0.35, &fg);
                 text(&root, rect(242., y - 26., 545., 23.), body, 13., 0., &sub);
             }
-            let link = self.button(&root, rect(240., 33., 165., 34.), "查看配对文档 ↗", 9);
-            link.setTag(9);
+            self.button(&root, rect(240., 33., 165., 34.), "查看配对文档 ↗", 9);
+
             return;
         }
         let rows = match self.scan() {
@@ -416,9 +416,15 @@ impl Controller {
         let page = st.page.get().min(rows.len().saturating_sub(1) / 5);
         st.page.set(page);
         let desc = if tab == 0 {
-            format!("{} 台设备   ·   选择要通过局域网共享的设备", rows.len())
+            format!(
+                "检测到 {} 台设备。开启共享后，已配对的客户端即可连接。",
+                rows.len()
+            )
         } else {
-            format!("{} 项共享   ·   关闭后不再接受新连接", rows.len())
+            format!(
+                "共 {} 项共享。关闭后不再接受新连接，已有会话将继续。",
+                rows.len()
+            )
         };
         text(&root, rect(242., 450., 545., 24.), &desc, 14., 0., &sub);
         if rows.is_empty() {
@@ -482,6 +488,20 @@ impl Controller {
                 &sub,
             );
             if !row.spec.is_empty() {
+                let status = if row.shared { "已共享" } else { "未共享" };
+                let color = if row.shared {
+                    NSColor::systemGreenColor()
+                } else {
+                    NSColor::secondaryLabelColor()
+                };
+                text(
+                    &root,
+                    rect(677., y + 18., 58., 22.),
+                    status,
+                    13.,
+                    0.18,
+                    &color,
+                );
                 let sw =
                     NSSwitch::initWithFrame(NSSwitch::alloc(mt()), rect(736., y + 17., 49., 27.));
                 sw.setState(row.shared as isize);
