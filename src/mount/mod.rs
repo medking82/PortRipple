@@ -44,7 +44,12 @@ pub fn start(host: &str) -> io::Result<()> {
 /// the next login; `storage unmount` removes it.
 #[cfg(target_os = "macos")]
 pub fn start(host: &str) -> io::Result<()> {
-    let host = crate::alias(host)?;
+    let host = checked(host)?;
+    // Save a login item only for a share that answered once, so a mistyped
+    // alias does not keep retrying at every login.
+    if !agent::saved(host)? {
+        crate::storage::remote(host, "list", "", std::path::Path::new(""))?;
+    }
     agent::install(host)?;
     for _ in 0..60 {
         if let Some(volume) = native::find(host)? {
@@ -53,13 +58,13 @@ pub fn start(host: &str) -> io::Result<()> {
         }
         std::thread::sleep(Duration::from_millis(500));
     }
-    Err(io::Error::other(
-        "Saved. The share appears when its server is reachable.",
-    ))
+    Err(io::Error::other(agent::last_log(host).unwrap_or_else(
+        || "Saved. The share appears when its server is reachable.".into(),
+    )))
 }
 #[cfg(target_os = "macos")]
 pub fn stop(host: &str) -> io::Result<()> {
-    let host = crate::alias(host)?;
+    let host = checked(host)?;
     if let Some(volume) = native::find(host)? {
         native::unmount(&volume)?;
     }
@@ -78,6 +83,19 @@ mod agent {
     fn file(host: &str) -> io::Result<PathBuf> {
         let home = std::env::home_dir().ok_or_else(crate::invalid)?;
         Ok(home.join(format!("Library/LaunchAgents/{}.plist", label(host))))
+    }
+    fn log(host: &str) -> io::Result<PathBuf> {
+        let home = std::env::home_dir().ok_or_else(crate::invalid)?;
+        Ok(home.join(format!("Library/Logs/PortRipple-mount-{host}.log")))
+    }
+    pub(super) fn saved(host: &str) -> io::Result<bool> {
+        file(host)?.try_exists()
+    }
+    /// The worker's latest message, shown when the volume does not appear.
+    pub(super) fn last_log(host: &str) -> Option<String> {
+        let text = fs::read_to_string(log(host).ok()?).ok()?;
+        let line = text.lines().rev().find(|l| !l.trim().is_empty())?;
+        Some(line.chars().take(300).collect())
     }
     fn launchctl(args: &[&str]) -> io::Result<()> {
         let out = Command::new("/bin/launchctl").args(args).output()?;
@@ -99,8 +117,7 @@ mod agent {
     pub(super) fn install(host: &str) -> io::Result<()> {
         let exe = std::env::current_exe()?.canonicalize()?;
         let exe = xml(exe.to_str().ok_or_else(crate::invalid)?);
-        let home = std::env::home_dir().ok_or_else(crate::invalid)?;
-        let log = home.join(format!("Library/Logs/PortRipple-mount-{host}.log"));
+        let log = log(host)?;
         let log = xml(log.to_str().ok_or_else(crate::invalid)?);
         let label = label(host);
         let body = format!(
@@ -187,13 +204,17 @@ pub fn worker(host: &str) -> io::Result<()> {
         result => result,
     }
 }
-fn serve(host: &str) -> io::Result<()> {
-    if crate::alias(host).is_err() || host.len() > 64 || matches!(host, "." | "..") {
-        return Err(io::Error::new(
+fn checked(host: &str) -> io::Result<&str> {
+    match crate::alias(host) {
+        Ok(host) if host.len() <= 64 && !matches!(host, "." | "..") => Ok(host),
+        _ => Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "Invalid share alias",
-        ));
+        )),
     }
+}
+fn serve(host: &str) -> io::Result<()> {
+    let host = checked(host)?;
     let mut wait = Duration::from_secs(5);
     let writable = loop {
         match crate::storage::remote(host, "list", "", std::path::Path::new("")) {
