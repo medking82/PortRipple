@@ -3,6 +3,8 @@ mod appearance;
 mod update;
 use appearance::Finish;
 mod glass;
+#[cfg(target_os = "linux")]
+mod gnome;
 mod lang;
 mod live;
 #[cfg(target_os = "linux")]
@@ -64,6 +66,8 @@ struct Console {
     finish: Finish,
     applied: (bool, bool),
     #[cfg(target_os = "linux")]
+    compositor: gnome::Controller,
+    #[cfg(target_os = "linux")]
     wall_job: Option<Receiver<Option<glass::Glass>>>,
     page: Page,
     local: Vec<Row>,
@@ -102,6 +106,8 @@ impl Console {
             backdrop: None,
             finish: Finish::load(&dir),
             applied: (false, true),
+            #[cfg(target_os = "linux")]
+            compositor: gnome::Controller::default(),
             #[cfg(target_os = "linux")]
             wall_job: None,
             lang: Lang::load(&dir),
@@ -1157,7 +1163,7 @@ pub fn run(path: Option<&Path>) -> io::Result<()> {
         viewport: ViewportBuilder::default()
             .with_app_id("portripple")
             .with_title(lang::TITLE[Lang::load(&dir).0])
-            .with_transparent(cfg!(any(target_os = "macos", windows)))
+            .with_transparent(cfg!(any(target_os = "macos", target_os = "linux", windows)))
             .with_icon(app_icon())
             .with_inner_size(size)
             .with_min_inner_size([780., 590.]),
@@ -1247,6 +1253,14 @@ mod tests {
         assert!(app.page == Page::Guide);
         click(&mut app, 85., 442.);
         assert!(app.page == Page::Appearance);
+        #[cfg(target_os = "linux")]
+        {
+            frame(&mut app, vec![]);
+            click(&mut app, 670., 157.);
+            assert!(Finish::load(&dir).live);
+            click(&mut app, 350., 157.);
+            assert!(!Finish::load(&dir).live);
+        }
         frame(&mut app, vec![]);
         click(&mut app, 350., 296.);
         assert!(!Finish::load(&dir).liquid);

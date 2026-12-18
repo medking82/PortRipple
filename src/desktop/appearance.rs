@@ -6,6 +6,8 @@ use std::{fs, path::Path};
 #[derive(Clone, Copy, PartialEq)]
 pub struct Finish {
     pub desktop: bool,
+    #[cfg(target_os = "linux")]
+    pub live: bool,
     pub liquid: bool,
     pub opacity: u8,
 }
@@ -13,6 +15,8 @@ impl Default for Finish {
     fn default() -> Self {
         Self {
             desktop: false,
+            #[cfg(target_os = "linux")]
+            live: false,
             liquid: true,
             opacity: 70,
         }
@@ -22,8 +26,11 @@ impl Finish {
     pub fn load(dir: &Path) -> Self {
         let data = fs::read_to_string(dir.join("appearance")).unwrap_or_default();
         let mut fields = data.split_whitespace();
+        let source = fields.next();
         Self {
-            desktop: fields.next() == Some("desktop"),
+            desktop: source == Some("desktop"),
+            #[cfg(target_os = "linux")]
+            live: source == Some("live"),
             liquid: fields.next() != Some("frost"),
             opacity: fields
                 .next()
@@ -33,11 +40,14 @@ impl Finish {
         }
     }
     fn save(self, dir: &Path) -> std::io::Result<()> {
+        let source = if self.desktop { "desktop" } else { "aurora" };
+        #[cfg(target_os = "linux")]
+        let source = if self.live { "live" } else { source };
         fs::write(
             dir.join("appearance"),
             format!(
                 "{} {} {}\n",
-                if self.desktop { "desktop" } else { "aurora" },
+                source,
                 if self.liquid { "liquid" } else { "frost" },
                 self.opacity
             ),
@@ -151,6 +161,12 @@ impl Console {
             }
         }
         self.wall.live = self.finish.desktop && cfg!(any(target_os = "macos", windows));
+        #[cfg(target_os = "linux")]
+        {
+            self.wall.live = self.finish.live;
+            self.compositor
+                .sync(self.finish.live, self.finish.liquid, &self.ctx);
+        }
         self.wall.liquid = self.finish.liquid;
         self.wall.opacity = self.finish.opacity;
     }
@@ -173,30 +189,66 @@ impl Console {
             );
         };
         label(&p, x, y + 13., lang::SOURCE[i], 17., INK);
+        #[cfg(target_os = "linux")]
+        let live = self.finish.live;
+        #[cfg(not(target_os = "linux"))]
+        let live = false;
+        let w = if cfg!(target_os = "linux") {
+            ((a.width() - 20.) / 3.).min(152.)
+        } else {
+            152.
+        };
         if button(
             ui,
-            r(x, y + 38., 152., 38.),
+            r(x, y + 38., w, 38.),
             lang::BUILTIN[i],
-            !self.finish.desktop,
+            !self.finish.desktop && !live,
         ) {
+            #[cfg(target_os = "linux")]
+            {
+                self.finish.live = false;
+            }
             self.finish.desktop = false
         }
         if button(
             ui,
-            r(x + 162., y + 38., 152., 38.),
+            r(x + w + 10., y + 38., w, 38.),
             lang::DESKTOP[i],
             self.finish.desktop,
         ) {
+            #[cfg(target_os = "linux")]
+            {
+                self.finish.live = false;
+            }
             self.finish.desktop = true
         }
-        note(
-            if cfg!(target_os = "linux") {
-                lang::WALLNOTE[i]
-            } else {
-                lang::SYSNOTE[i]
-            },
-            89.,
-        );
+        #[cfg(target_os = "linux")]
+        {
+            if button(
+                ui,
+                r(x + 2. * (w + 10.), y + 38., w, 38.),
+                lang::LIVE[i],
+                live,
+            ) {
+                self.finish.desktop = false;
+                self.finish.live = true;
+                self.compositor.retry();
+            }
+            note(
+                if self.finish.live {
+                    if self.compositor.unavailable {
+                        lang::CLEAR_NOTE[i]
+                    } else {
+                        lang::LIVE_NOTE[i]
+                    }
+                } else {
+                    lang::WALLNOTE[i]
+                },
+                89.,
+            );
+        }
+        #[cfg(not(target_os = "linux"))]
+        note(lang::SYSNOTE[i], 89.);
         label(&p, x, y + 155., lang::MATERIAL[i], 17., INK);
         if button(
             ui,
@@ -282,6 +334,8 @@ fn preference_round_trip() {
     fs::create_dir(&d).unwrap();
     let f = Finish {
         desktop: true,
+        #[cfg(target_os = "linux")]
+        live: false,
         liquid: false,
         opacity: 62,
     };

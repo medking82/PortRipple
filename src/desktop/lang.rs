@@ -390,6 +390,7 @@ pub const LENSNOTE: [&str; 5] = [
     "ポインタに合わせてガラスの縁の輝きが変化します。",
     "포인터를 움직이면 유리 가장자리의 빛이 달라집니다.",
 ];
+#[cfg(not(target_os = "linux"))]
 pub const SYSNOTE: [&str; 5] = [
     "由系统模糊窗口后方的内容，不截取屏幕。",
     "由系統模糊視窗後方的內容，不擷取螢幕。",
@@ -397,6 +398,7 @@ pub const SYSNOTE: [&str; 5] = [
     "背後の内容はシステムがぼかします。画面の取り込みは行いません。",
     "시스템이 창 뒤를 흐리게 처리합니다. 화면을 캡처하지 않습니다.",
 ];
+#[cfg(target_os = "linux")]
 pub const WALLNOTE: [&str; 5] = [
     "使用 GNOME 当前壁纸文件，不读取其他窗口。",
     "使用 GNOME 目前的桌布檔，不讀取其他視窗。",
@@ -507,4 +509,22 @@ pub const REMOTE_KEYS: [&str; 5] = [
     "Connected security keys",
     "接続中のセキュリティキー",
     "연결된 보안 키",
+];
+#[cfg(target_os = "linux")]
+pub const LIVE: [&str; 5] = ["实时背景", "即時背景", "Live", "ライブ", "실시간"];
+#[cfg(target_os = "linux")]
+pub const LIVE_NOTE: [&str; 5] = [
+    "通过 Blur my Shell 实时处理窗口后方的内容，仅应用于 PortRipple。",
+    "透過 Blur my Shell 即時處理視窗後方的內容，僅套用於 PortRipple。",
+    "Blur my Shell processes the background in real time for PortRipple only.",
+    "Blur my Shell で PortRipple の背景だけをリアルタイムに処理します。",
+    "Blur my Shell이 PortRipple 창 뒤의 배경만 실시간으로 처리합니다.",
+];
+#[cfg(target_os = "linux")]
+pub const CLEAR_NOTE: [&str; 5] = [
+    "仅透明。实时玻璃需要启用 Blur my Shell 且应用规则未被占用。",
+    "僅透明。即時玻璃需要啟用 Blur my Shell 且應用程式規則未被占用。",
+    "Transparency only. Live glass requires Blur my Shell with unused app rules.",
+    "透明のみ。ライブ効果には Blur my Shell と未使用のアプリ設定が必要です。",
+    "투명 효과만 적용됩니다. Blur my Shell과 비어 있는 앱 규칙이 필요합니다.",
 ];

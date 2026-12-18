@@ -16,7 +16,7 @@
 
 macOS、Ubuntu 和 Windows 使用同一套 Rust 界面。支持简体中文、繁体中文、英文、日文和韩文。保留原有的 `yubiswitch` 命令和配置目录，已有 SSH 配置可继续使用。
 
-在「外观」中切换内置光影和桌面背景，选择磨砂玻璃或液态玻璃，并调整不透明度。macOS 使用系统窗口模糊和可用的原生液态玻璃，Windows 使用 Acrylic。Ubuntu 读取 GNOME 静态壁纸，不显示后方其他窗口。应用无需录屏。无法载入时回退到内置背景。内嵌字体子集使用 [SIL OFL](src/desktop/fonts/OFL.txt) 授权。
+在「外观」中切换内置光影和桌面背景，选择磨砂玻璃或液态玻璃，并调整不透明度。macOS 使用系统窗口模糊和可用的原生液态玻璃，Windows 使用 Acrylic。Ubuntu 的「桌面背景」只显示壁纸。「实时背景」可以透出窗口后方的内容。实时磨砂和液态折射需启用 Blur my Shell（已测试第 78 版）。仅当应用规则空闲且为默认设置时，PortRipple 才会设置只包含自身的白名单并选择动态效果。切回内置光影或桌面背景会还原默认规则。扩展不可用或已有其他规则时仅启用透明。应用无需录屏。无法载入时回退到内置背景。内嵌字体子集使用 [SIL OFL](src/desktop/fonts/OFL.txt) 授权。
 
 打开 PortRipple.app，或运行 `yubiswitch gui "$HOME/.yubiswitch"`。在「本机设备」打开安全密钥开关，在「已共享」查看名称或关闭共享。「＋ 打印服务」需要专用 IPP 端口。「＋ USB/IP」需要本机已有的 USB/IP 服务端口和总线 ID。开启开关只保存本地授权，仍需[配置 SSH 配对](README.md#pairing)。
 
