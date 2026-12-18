@@ -221,12 +221,16 @@ impl DavFileSystem for Bridge {
         Box::pin(async move {
             let name = relative(path)?.to_owned();
             let host = self.host.clone();
-            if options.write {
-                if options.append {
-                    return Err(FsError::Forbidden);
-                }
-                self.allow_create(&name).await?;
-            }
+            // Refuse a write only once its body has arrived. Answering first
+            // closes the connection mid-upload, and the macOS WebDAV client
+            // then treats the server as gone and drops the volume.
+            let refused = if !options.write {
+                None
+            } else if options.append {
+                Some(FsError::Forbidden)
+            } else {
+                self.allow_create(&name).await.err()
+            };
             let pending = self.pending.clone();
             blocking(move || {
                 let mut builder = tempfile::Builder::new();
@@ -261,6 +265,7 @@ impl DavFileSystem for Bridge {
                     name,
                     options,
                     pending,
+                    refused,
                 }) as Box<dyn DavFile>)
             })
             .await
@@ -276,6 +281,8 @@ struct Staged {
     name: String,
     options: OpenOptions,
     pending: Pending,
+    /// Set when the write is refused; its data is read and dropped.
+    refused: Option<FsError>,
 }
 impl DavFile for Staged {
     fn metadata(&mut self) -> FsFuture<'_, Box<dyn DavMetaData>> {
@@ -289,12 +296,18 @@ impl DavFile for Staged {
     }
     fn write_buf(&mut self, buf: Box<dyn Buf + Send>) -> FsFuture<'_, ()> {
         Box::pin(async move {
+            if self.refused.is_some() {
+                return Ok(());
+            }
             std::io::copy(&mut buf.reader(), &mut self.file).map_err(local_error)?;
             Ok(())
         })
     }
     fn write_bytes(&mut self, buf: Bytes) -> FsFuture<'_, ()> {
         Box::pin(async move {
+            if self.refused.is_some() {
+                return Ok(());
+            }
             self.file.write_all(&buf).map_err(local_error)?;
             Ok(())
         })
@@ -317,6 +330,9 @@ impl DavFile for Staged {
     }
     fn flush(&mut self) -> FsFuture<'_, ()> {
         Box::pin(async move {
+            if let Some(e) = self.refused {
+                return Err(e);
+            }
             if !self.options.write {
                 return Ok(());
             }
@@ -363,6 +379,35 @@ fn local_error(err: std::io::Error) -> FsError {
 mod tests {
     use super::*;
 
+    #[test]
+    fn refused_write_takes_its_body_then_fails() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut file = Staged {
+            file: File::create_new(temp.path().join("data")).unwrap(),
+            temp,
+            host: "unused".into(),
+            name: "exists".into(),
+            options: OpenOptions {
+                write: true,
+                ..Default::default()
+            },
+            pending: Default::default(),
+            refused: Some(FsError::Exists),
+        };
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            file.write_bytes(Bytes::from(vec![0; 1 << 20]))
+                .await
+                .unwrap();
+            file.write_buf(Box::new(Bytes::from_static(b"more")))
+                .await
+                .unwrap();
+            assert!(matches!(file.flush().await, Err(FsError::Exists)));
+        });
+        assert_eq!(file.file.metadata().unwrap().len(), 0);
+    }
     #[test]
     fn validates_dav_components_and_rejects_system_writes() {
         let mut p = DavPath::new("/token/disk/one%20two/%E7%9B%AE/").unwrap();
