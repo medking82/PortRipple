@@ -1,4 +1,4 @@
-<img src="assets/PortRipple.png" alt="PortRipple" width="88">
+![PortRipple](docs/guide/hero.svg)
 
 # PortRipple · LAN 経由の USB 共有
 
@@ -6,7 +6,78 @@
 
 セキュリティキー、IPP プリンター、USB/IP デバイスを SSH 経由で複数の端末と共有できます。初期状態では共有は無効です。
 
-[ダウンロード](https://github.com/medking82/PortRipple/releases/latest) · macOS arm64 · Ubuntu 26.04 x64 · Windows x64
+[PortRipple をダウンロード](https://github.com/medking82/PortRipple/releases/latest)
+
+## LAN 内のパソコンをつなぐ
+
+Mac をサーバーにすると、Ubuntu と Windows から個別に接続できます。SSH ホストの指紋を確認し、各鍵のアクセス先を共有先ひとつに限定します。
+
+![LAN 内のパソコンをつなぐ](docs/guide/pair.svg)
+
+<details>
+<summary>共有するサービスを選ぶ</summary>
+
+プリンターには専用の IPP ポートを使います。USB/IP には別途ドライバーが必要で、同時に接続できるのは 1 台だけです。
+
+![共有するサービスを選ぶ](docs/guide/ja/add.png)
+
+</details>
+
+<details>
+<summary>クライアントをペアリングする</summary>
+
+クライアントと共有先の組み合わせごとに SSH 鍵を作成し、サーバーの指紋を確認して別名を設定します。
+
+![クライアントをペアリングする](docs/guide/ja/guide.png)
+
+</details>
+
+## Mac のセキュリティキーを Ubuntu で使う
+
+YubiKey は Mac に挿したままにします。Ubuntu のブラウザーからは仮想 HID デバイスとして見えます。画面の指示に従って実物のキーに触れてください。
+
+![Mac のセキュリティキーを Ubuntu で使う](docs/guide/auth.svg)
+
+## フォルダーごとに書き込みを許可する
+
+サーバーでドライブをマウントしたまま、`archive` で全体を読み取り専用にし、`drop` では指定フォルダー内の新規作成を許可します。上書きと削除はできません。
+
+![フォルダーごとに書き込みを許可する](docs/guide/perm.svg)
+
+<details>
+<summary>サーバーでアクセス権を設定する</summary>
+
+ストレージを選び、フォルダーと権限を指定します。もうひとつの共有先も個別に追加します。
+
+![サーバーでアクセス権を設定する](docs/guide/ja/storage.png)
+
+</details>
+
+<details>
+<summary>クライアントからファイルを開く</summary>
+
+リモート接続でストレージ接続を追加し、設定済みの SSH エイリアスを入力して開きます。
+
+![クライアントからファイルを開く](docs/guide/ja/browse.png)
+
+</details>
+
+## 更新を確認する
+
+GitHub Releases の更新情報を Ed25519 署名で検証し、ダウンロード後に SHA-256 でファイルを照合します。
+
+![更新を確認する](docs/guide/upd.svg)
+
+<details>
+<summary>外観の設定から更新を確認する</summary>
+
+更新を確認し、ダウンロードを承認します。インストール後はアプリを再起動してください。
+
+![外観の設定から更新を確認する](docs/guide/ja/appearance.png)
+
+</details>
+
+macOS arm64 · Ubuntu 26.04 x64 · Windows x64
 
 ```sh
 chmod +x PortRipple-x86_64.AppImage

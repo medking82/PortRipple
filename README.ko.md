@@ -1,4 +1,4 @@
-<img src="assets/PortRipple.png" alt="PortRipple" width="88">
+![PortRipple](docs/guide/hero.svg)
 
 # PortRipple · 로컬 네트워크 USB 공유
 
@@ -6,7 +6,78 @@
 
 SSH를 통해 보안 키, IPP 프린터, USB/IP 장치를 여러 컴퓨터와 공유합니다. 기본 상태에서는 어떤 장치도 공유되지 않습니다.
 
-[다운로드](https://github.com/medking82/PortRipple/releases/latest) · macOS arm64 · Ubuntu 26.04 x64 · Windows x64
+[PortRipple 다운로드](https://github.com/medking82/PortRipple/releases/latest)
+
+## 로컬 네트워크의 컴퓨터 연결
+
+Mac을 서버로 두면 Ubuntu와 Windows에서 각각 연결할 수 있습니다. SSH 호스트 지문을 확인하고 각 키가 하나의 공유 항목에만 접근하도록 설정하세요.
+
+![로컬 네트워크의 컴퓨터 연결](docs/guide/pair.svg)
+
+<details>
+<summary>공유할 서비스 선택</summary>
+
+프린터 한 대에 전용 IPP 포트를 사용합니다. USB/IP는 별도 드라이버가 필요하며 한 번에 한 대만 장치를 가져올 수 있습니다.
+
+![공유할 서비스 선택](docs/guide/ko/add.png)
+
+</details>
+
+<details>
+<summary>클라이언트 페어링</summary>
+
+클라이언트와 공유 항목별로 SSH 키를 만들고 서버 지문을 확인한 뒤 별칭을 설정합니다.
+
+![클라이언트 페어링](docs/guide/ko/guide.png)
+
+</details>
+
+## Ubuntu에서 Mac의 보안 키 사용
+
+YubiKey는 Mac에 꽂아 둡니다. Ubuntu 브라우저는 가상 HID 장치로 인증을 요청합니다. 안내가 표시되면 실제 키를 터치하세요.
+
+![Ubuntu에서 Mac의 보안 키 사용](docs/guide/auth.svg)
+
+## 지정한 폴더에만 쓰기 허용
+
+서버에 드라이브를 마운트한 상태로 `archive`를 통해 드라이브 전체를 읽고 `drop`을 통해 지정한 폴더에 파일과 폴더를 만듭니다. 기존 항목은 덮어쓰거나 삭제할 수 없습니다.
+
+![지정한 폴더에만 쓰기 허용](docs/guide/perm.svg)
+
+<details>
+<summary>서버에서 폴더 권한 설정</summary>
+
+저장소에서 폴더와 권한을 선택합니다. 두 번째 공유 항목은 별도로 만드세요.
+
+![서버에서 폴더 권한 설정](docs/guide/ko/storage.png)
+
+</details>
+
+<details>
+<summary>클라이언트에서 파일 탐색</summary>
+
+원격 연결에서 저장소 연결을 추가하고 페어링한 SSH 별칭을 입력한 뒤 엽니다.
+
+![클라이언트에서 파일 탐색](docs/guide/ko/browse.png)
+
+</details>
+
+## 업데이트 확인
+
+GitHub Releases에서 업데이트 목록을 받아 Ed25519 서명을 검증합니다. 다운로드한 설치 파일의 SHA-256 해시도 확인합니다.
+
+![업데이트 확인](docs/guide/upd.svg)
+
+<details>
+<summary>모양 설정에서 업데이트 확인</summary>
+
+업데이트를 확인하고 다운로드를 승인합니다. 설치가 끝나면 앱을 다시 시작하세요.
+
+![모양 설정에서 업데이트 확인](docs/guide/ko/appearance.png)
+
+</details>
+
+macOS arm64 · Ubuntu 26.04 x64 · Windows x64
 
 ```sh
 chmod +x PortRipple-x86_64.AppImage

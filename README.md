@@ -1,10 +1,81 @@
-<img src="assets/PortRipple.png" alt="PortRipple" width="88">
+![PortRipple](docs/guide/hero.svg)
 
 # PortRipple · USB sharing over LAN
 
 [English](README.md) · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [MIT](LICENSE) · [Security](SECURITY.md)
 
 Share a security key, a print service or a selected USB/IP device with several trusted computers on a LAN. The server chooses what to expose. Each client connects with its own OpenSSH key. New installations have no shares.
+
+[Download PortRipple](https://github.com/medking82/PortRipple/releases/latest)
+
+## Connect computers on your LAN
+
+A Mac can serve several clients. Verify its SSH host fingerprint and restrict each client key to one share.
+
+![Connect computers on your LAN](docs/guide/pair.svg)
+
+<details>
+<summary>Choose a service to share</summary>
+
+Use a dedicated IPP endpoint for one printer. USB/IP requires separate drivers and allows one importer at a time.
+
+![Choose a service to share](docs/guide/en/add.png)
+
+</details>
+
+<details>
+<summary>Pair a client</summary>
+
+Give each client a separate SSH key for each share. Configure its alias after checking the server fingerprint.
+
+![Pair a client](docs/guide/en/guide.png)
+
+</details>
+
+## Use a security key from Ubuntu
+
+In this example a YubiKey stays plugged into the Mac. Ubuntu presents a virtual HID device to the browser. Touch the physical key when prompted.
+
+![Use a security key from Ubuntu](docs/guide/auth.svg)
+
+## Share a drive with two permission levels
+
+Keep the volume mounted on the server. Use `archive` for read-only access to the drive and `drop` for a folder that accepts new files. Neither grant permits overwrite or deletion.
+
+![Share a drive with two permission levels](docs/guide/perm.svg)
+
+<details>
+<summary>Set folder permissions</summary>
+
+Choose Storage, select the folder and set access. Create the second share separately.
+
+![Set folder permissions](docs/guide/en/storage.png)
+
+</details>
+
+<details>
+<summary>Browse from a client</summary>
+
+Open Connections → New connection → Storage. Enter the paired SSH alias and click Browse.
+
+![Browse from a client](docs/guide/en/browse.png)
+
+</details>
+
+## Check for updates
+
+PortRipple verifies the Ed25519 signature on the GitHub Releases manifest, then checks the downloaded package against its SHA-256 hash.
+
+![Check for updates](docs/guide/upd.svg)
+
+<details>
+<summary>Open Appearance and check for updates</summary>
+
+Select Check for updates. Confirm the download and restart the app after installation.
+
+![Open Appearance and check for updates](docs/guide/en/appearance.png)
+
+</details>
 
 This is an early release. The Rust application uses operating system drivers and OpenSSH. A single executable handles both roles. The server runs one process per authenticated SSH session. There is no public discovery service or cloud relay.
 

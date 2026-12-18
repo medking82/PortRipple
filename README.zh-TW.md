@@ -1,4 +1,4 @@
-<img src="assets/PortRipple.png" alt="PortRipple" width="88">
+![PortRipple](docs/guide/hero.svg)
 
 # PortRipple · 區域網路 USB 共享
 
@@ -6,7 +6,78 @@
 
 透過 SSH 將安全金鑰、IPP 印表機或 USB/IP 裝置分享給多部電腦。預設不分享任何裝置。
 
-[下載安裝檔](https://github.com/medking82/PortRipple/releases/latest) · macOS arm64 · Ubuntu 26.04 x64 · Windows x64
+[下載 PortRipple](https://github.com/medking82/PortRipple/releases/latest)
+
+## 連接區域網路內的電腦
+
+以 Mac 為伺服器，Ubuntu 和 Windows 可各自連線。先確認 SSH 主機指紋，將每把用戶端金鑰限制在單一共享項目。
+
+![連接區域網路內的電腦](docs/guide/pair.svg)
+
+<details>
+<summary>選擇要共享的服務</summary>
+
+為單一印表機指定專用的 IPP 連接埠。USB/IP 需另裝驅動程式，同一裝置一次只能由一部電腦接管。
+
+![選擇要共享的服務](docs/guide/zh-Hant/add.png)
+
+</details>
+
+<details>
+<summary>配對用戶端</summary>
+
+每部電腦為各個共享項目建立獨立的 SSH 金鑰，核對伺服器指紋後設定別名。
+
+![配對用戶端](docs/guide/zh-Hant/guide.png)
+
+</details>
+
+## 在 Ubuntu 使用 Mac 的安全金鑰
+
+將 YubiKey 留在 Mac 上。Ubuntu 透過虛擬 HID 裝置讓瀏覽器進行驗證。出現提示時觸碰實體金鑰。
+
+![在 Ubuntu 使用 Mac 的安全金鑰](docs/guide/auth.svg)
+
+## 整個磁碟唯讀，指定資料夾可寫入
+
+磁碟保持掛載在伺服器上。透過 `archive` 唯讀存取整個磁碟，透過 `drop` 在指定位置新增檔案與資料夾。兩者皆無法覆寫或刪除既有內容。
+
+![整個磁碟唯讀，指定資料夾可寫入](docs/guide/perm.svg)
+
+<details>
+<summary>在伺服器設定資料夾權限</summary>
+
+選取儲存共享、資料夾及存取權限，儲存後再建立第二個共享項目。
+
+![在伺服器設定資料夾權限](docs/guide/zh-Hant/storage.png)
+
+</details>
+
+<details>
+<summary>從用戶端瀏覽檔案</summary>
+
+在遠端連線新增儲存連線，輸入配對好的 SSH 別名後瀏覽。
+
+![從用戶端瀏覽檔案](docs/guide/zh-Hant/browse.png)
+
+</details>
+
+## 檢查更新
+
+PortRipple 從 GitHub Releases 取得更新清單，驗證 Ed25519 簽章後，再用 SHA-256 核對下載的安裝檔。
+
+![檢查更新](docs/guide/upd.svg)
+
+<details>
+<summary>從外觀頁面檢查更新</summary>
+
+按下檢查更新，確認下載，安裝完成後重新啟動應用程式。
+
+![從外觀頁面檢查更新](docs/guide/zh-Hant/appearance.png)
+
+</details>
+
+macOS arm64 · Ubuntu 26.04 x64 · Windows x64
 
 ```sh
 chmod +x PortRipple-x86_64.AppImage

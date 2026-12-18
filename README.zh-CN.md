@@ -1,10 +1,81 @@
-<img src="assets/PortRipple.png" alt="PortRipple" width="88">
+![PortRipple](docs/guide/hero.svg)
 
 # PortRipple · USB 局域网共享
 
 [English](README.md) · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md) · [日本語](README.ja.md) · [한국어](README.ko.md)
 
 支持多台服务器和客户端同时工作。默认不开放任何设备。服务器管理员选择设备，并为每台客户端单独配置 SSH 公钥。使用 Rust 编写，采用 MIT 许可。
+
+[下载 PortRipple](https://github.com/medking82/PortRipple/releases/latest)
+
+## 连接局域网内的电脑
+
+以 Mac 为服务器，Ubuntu 和 Windows 可以分别连接。先核对服务器的 SSH 指纹，再把每把客户端密钥限定到一个共享。
+
+![连接局域网内的电脑](docs/guide/pair.svg)
+
+<details>
+<summary>选择要共享的服务</summary>
+
+打印机使用单独的 IPP 服务端口。USB/IP 需要另装驱动，同一设备一次只允许一台客户端接管。
+
+![选择要共享的服务](docs/guide/zh-Hans/add.png)
+
+</details>
+
+<details>
+<summary>配对客户端</summary>
+
+每台客户端为每个共享单独生成 SSH 密钥，确认服务器指纹后配置连接别名。
+
+![配对客户端](docs/guide/zh-Hans/guide.png)
+
+</details>
+
+## 在 Ubuntu 上使用 Mac 的安全密钥
+
+YubiKey 留在 Mac 上。Ubuntu 通过虚拟 HID 设备向浏览器提供验证，收到提示时触摸实体钥匙。
+
+![在 Ubuntu 上使用 Mac 的安全密钥](docs/guide/auth.svg)
+
+## 整盘只读，指定目录可写
+
+让服务器保持挂载。用 `archive` 只读访问整盘，用 `drop` 在指定目录新建文件和文件夹。两个入口都不能覆盖或删除已有内容。
+
+![整盘只读，指定目录可写](docs/guide/perm.svg)
+
+<details>
+<summary>在服务器上设置目录权限</summary>
+
+选择「存储共享」，选好目录和访问权限后点击「共享目录」。第二个入口单独创建。
+
+![在服务器上设置目录权限](docs/guide/zh-Hans/storage.png)
+
+</details>
+
+<details>
+<summary>在客户端浏览文件</summary>
+
+打开「远程连接 → 新建连接 → 存储共享」，输入已配对的 SSH 别名，点击「浏览」。
+
+![在客户端浏览文件](docs/guide/zh-Hans/browse.png)
+
+</details>
+
+## 检查在线更新
+
+PortRipple 从 GitHub Releases 获取更新清单，验证 Ed25519 签名，再用 SHA-256 校验下载的安装包。
+
+![检查在线更新](docs/guide/upd.svg)
+
+<details>
+<summary>在外观页检查更新</summary>
+
+点击「检查更新」，确认下载，安装完成后重新启动应用。
+
+![在外观页检查更新](docs/guide/zh-Hans/appearance.png)
+
+</details>
 
 ## 安装与更新
 
