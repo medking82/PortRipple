@@ -8,7 +8,7 @@ Raw USB/IP grants control of the selected device and all of its interfaces. Do n
 
 ## Storage grants and network volumes
 
-Keep the physical filesystem mounted on one server. Bind one restricted SSH key to each grant. Never export that drive over raw USB/IP at the same time. Read/write grants allow creation only. Clients cannot overwrite, rename or delete existing files. An application that saves by replacing files can fail. Revoke the SSH key as well as removing the grant before reusing a share name.
+Keep the physical filesystem mounted on one server. Bind one restricted SSH key to each grant. Never export that drive over raw USB/IP at the same time. Read/write grants allow creation only. Clients cannot overwrite, rename or delete existing files. An application that saves by replacing files can fail. Revoke the SSH key as well as removing the grant before reusing a share name. A client keeps its storage SSH session open for about two minutes after the last request. The server checks the grant again for every request, so pausing, changing or removing a grant ends that session at its next request. Revoking only the SSH key does not end a session that is already open.
 
 Each client mount exposes a local WebDAV endpoint on IPv4 loopback. Only the SSH connection crosses the LAN. Treat the random mount URL as a capability. It can appear in local process arguments, volume lists and logs. Use a trusted client machine, avoid publishing mount URLs and eject the network volume when finished. Temporary local copies may contain file contents. Allow enough free space and protect the client disk.
 
