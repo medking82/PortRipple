@@ -1,5 +1,5 @@
 use super::lang::{self, Lang};
-use crate::{alias, invalid, port, shares};
+use crate::{invalid, port, shares};
 use nusb::MaybeFuture;
 use std::{
     fs, io,
@@ -150,10 +150,12 @@ pub struct Tunnel {
     pub label: String,
     pub endpoint: String,
     proc: Child,
+    status: std::sync::mpsc::Receiver<String>,
 }
 impl Tunnel {
     pub fn start(host: &str, p: &str, key: bool, language: Lang) -> io::Result<Self> {
-        let host = alias(host).map_err(|_| io::Error::other(lang::BADALIAS[language.0]))?;
+        crate::scheduler::Pool::new(host)
+            .map_err(|_| io::Error::other(lang::BADALIAS[language.0]))?;
         let mut cmd = Command::new(std::env::current_exe()?);
         #[cfg(windows)]
         {
@@ -171,18 +173,34 @@ impl Tunnel {
             cmd.args(["client", host, p]);
             format!("127.0.0.1:{n}")
         };
-        let proc = cmd
+        let mut proc = cmd
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .spawn()?;
+        let (tx, status) = std::sync::mpsc::sync_channel(4);
+        let stderr = proc.stderr.take().unwrap();
+        std::thread::spawn(move || {
+            use std::io::BufRead;
+            for line in io::BufReader::new(stderr).lines().map_while(Result::ok) {
+                if let Some(h) = line.strip_prefix("PortRipple/ACTIVE ")
+                    && crate::alias(h).is_ok()
+                {
+                    let _ = tx.try_send(h.to_owned());
+                }
+            }
+        });
         Ok(Self {
+            status,
             label: host.to_string(),
             endpoint,
             proc,
         })
     }
     pub fn alive(&mut self) -> bool {
+        if let Some(active) = self.status.try_iter().last() {
+            self.label = active;
+        }
         matches!(self.proc.try_wait(), Ok(None))
     }
 }

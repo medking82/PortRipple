@@ -192,18 +192,18 @@ pub const PORT: [&str; 5] = [
 ];
 pub const BUS: [&str; 5] = ["总线 ID", "匯流排 ID", "Bus ID", "バス ID", "버스 ID"];
 pub const UHID: [&str; 5] = [
-    "需要已配置的 Linux UHID 服务。请先核对服务器指纹。",
-    "需要 Linux UHID 服務。請先核對伺服器指紋。",
-    "Set up Linux UHID and verify the server fingerprint first.",
-    "Linux UHID を設定し、サーバーの指紋を確認してください。",
-    "Linux UHID를 설정한 후 서버 지문을 확인하세요.",
+    "需要 UHID。用逗号分隔已配对的备用密钥别名，切换后重新验证。",
+    "需有 UHID。用逗號分隔已配對的備用金鑰別名，切換後請重新驗證。",
+    "Requires UHID. Separate paired key aliases with commas. Sign in again after switching.",
+    "UHID が必要です。登録済みの別名をカンマで区切り、切替後は再認証してください。",
+    "UHID가 필요합니다. 등록된 별칭을 쉼표로 구분하세요. 전환 후 다시 인증하세요.",
 ];
 pub const LISTEN: [&str; 5] = [
-    "监听本机回环端口。应用访问时才建立 SSH 连接。",
-    "監聽本機迴路連接埠。應用程式存取時才建立 SSH 連線。",
-    "Listens on localhost. SSH connects when an app uses the port.",
-    "ローカルで待ち受け、アプリの利用時に SSH 接続します。",
-    "로컬 포트에서 대기하며 앱이 접근하면 SSH에 연결합니다.",
+    "按优先顺序填写同类设备的 SSH 别名，用逗号分隔。断线后新连接自动切换。",
+    "依優先順序填入同類裝置的 SSH 別名，以逗號分隔。斷線後新連線會自動切換。",
+    "List equivalent SSH aliases in priority order, separated by commas. New connections fail over automatically.",
+    "同じ用途の SSH 別名を優先順にカンマで区切ります。切断後は次の接続で切り替わります。",
+    "같은 용도의 SSH 별칭을 우선순위대로 쉼표로 구분하세요. 연결이 끊기면 새 연결이 자동 전환됩니다.",
 ];
 pub const EXPORT: [&str; 5] = [
     "只共享指定总线 ID。请先在服务器的 USB/IP 后端导出设备。",

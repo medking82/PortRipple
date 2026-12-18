@@ -4,7 +4,7 @@
 
 [English](README.md) · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md) · [日本語](README.ja.md) · [한국어](README.ko.md)
 
-一个服务器，多个客户端。默认不开放任何设备。服务器管理员选择设备，并为每台客户端单独配置 SSH 公钥。使用 Rust 编写，采用 MIT 许可。
+支持多台服务器和客户端同时工作。默认不开放任何设备。服务器管理员选择设备，并为每台客户端单独配置 SSH 公钥。使用 Rust 编写，采用 MIT 许可。
 
 ## 安装与更新
 
@@ -42,3 +42,17 @@ yubiswitch unshare "$D" scanner
 - [打印服务](README.md#printers)支持并发访问。授权范围包括端口下全部队列及管理接口，请使用专用服务。
 - [其他 USB 设备](README.md#other-usb-devices)需要配套 USB/IP 后端和客户端驱动。每台设备同时只允许一台客户端独占。设备描述变化时需重新授权。
 - Windows 仍在试验阶段。已通过 Wine 测试，原生桌面效果仍需真机验证。请先阅读[安全说明](SECURITY.md)。
+
+## 多服务器调度
+
+Mac 和 Ubuntu 可同时共享本机设备和连接远端服务。各端升级到 0.1.5 或以上后，在「远程连接 → 新建连接」中按优先级填写最多八个已配对的 SSH 别名，用英文逗号分隔。只填写允许接收同一份数据、用途相同的设备。程序不会扫描局域网。
+
+- 打印服务可用 `yubiswitch client printer-a,printer-b 18631`，两端队列路径应一致。USB/IP 需使用相同总线 ID 和兼容设备，掉线后需重新挂接。
+- Linux 标准 UHID 服务可用 `yubiswitch key key-a,key-b`。已有 /run/yubiswitch-hid.sock 的部署可用 key-auto。每个虚拟设备只运行一个转发服务。每把备用钥匙需要分别注册到目标账号。此版本的 Mac 可共享实体钥匙，不能向浏览器提供远端虚拟钥匙。
+- 连接前先检查服务是否就绪，优先沿用可用节点，失败节点降低优先级 10 秒。不会在传输中途重放请求。断线后请先核对打印队列，换钥匙后确认当前设备并重新验证。不会复制凭据。
+
+## 一台 UPS 给 Mac 和 PC 供电
+
+两台电脑及通信所需的路由器或交换机都应有备用供电。UPS 数据线只接 Mac。受支持的设备可用 [macosx-ups](https://networkupstools.org/docs/man/macosx-ups.html) 读取，使用 [upsd](https://networkupstools.org/docs/man/upsd.conf.html) 提供状态。TCP 3493 仅向可信监控端开放。确保客户端关机前 Mac 和网络仍可用。
+
+Windows 只查看电量可用 [WinNUT](https://github.com/nutdotnet/WinNUT-Client)。需要无人值守关机时，Windows 使用兼容的 [NUT 系统服务](https://networkupstools.org/docs/man/nut.exe.html)，Ubuntu 使用 nut-monitor。选择 netclient 模式，并设置独立的 secondary 监控账号。上线前核对设备名、读数、失联处理和关机策略。监控必须对应实际供电的 UPS，不能放入自动切换组，也不要用 USB/IP 转走 UPS。

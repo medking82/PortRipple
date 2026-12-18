@@ -707,7 +707,15 @@ impl Console {
             }
         }
         let fields = if client {
-            let mut f = vec![(lang::ALIAS[self.lang.0], &mut self.host, "lab-printer")];
+            let mut f = vec![(
+                lang::ALIAS[self.lang.0],
+                &mut self.host,
+                if self.key {
+                    "key-a, key-b"
+                } else {
+                    "printer-a, printer-b"
+                },
+            )];
             if !self.key {
                 f.push((lang::LOCALPORT[self.lang.0], &mut self.local_port, "18631"))
             }

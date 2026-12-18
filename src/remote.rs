@@ -7,7 +7,7 @@ use std::{
     process::{ExitStatus, Stdio},
 };
 
-fn publish(dir: &Path, host: &str, id: &str) -> io::Result<File> {
+pub fn publish(dir: &Path, host: &str, id: &str) -> io::Result<File> {
     crate::alias(host)?;
     let (v, p) = id.split_once(':').ok_or_else(crate::invalid)?;
     if [v, p]

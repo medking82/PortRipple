@@ -123,3 +123,17 @@ YUBISWITCH_TEST_VID=1050 YUBISWITCH_TEST_PID=0406 cargo test --locked --test dis
 ```
 
 Local checks covered macOS and Ubuntu builds, a Mac physical key, two concurrent IPP attribute queries over SSH and USB/IP protocol fixtures. Printing paper, physical USB/IP import and end-to-end browser login through this standalone release require hardware validation. This independent project includes no private deployment scripts, account settings or third-party USB server binaries.
+
+## Multiple servers
+
+A Mac or Ubuntu host can serve its own grants and connect to remote services at the same time. Upgrade every endpoint to 0.1.5 or later for pools. In Connections → New connection, enter up to eight separately paired SSH aliases in priority order, separated by commas. Use only interchangeable devices you authorize for the same data. No LAN discovery is performed.
+
+- For a print queue, run `yubiswitch client printer-a,printer-b 18631`. Both servers must expose the same queue path. For USB/IP use equivalent devices with the same bus ID and matching drivers. Reattach an importer after a disconnect.
+- For Linux UHID, run `yubiswitch key key-a,key-b` with the standard socket described above. The separate `key-auto` command targets an existing /run/yubiswitch-hid.sock deployment. Run only one relay per virtual device. Each physical key must already be enrolled separately with the intended accounts. macOS can serve physical keys but has no browser virtual HID client in this build.
+- The scheduler waits for a matching readiness message before forwarding data. It prefers the working endpoint and deprioritizes failed hosts for 10 seconds. Active streams stay on one host. A broken connection does not replay the last request. Check the print queue before resubmitting. For a switched key, restart authentication and verify which key is active. Credentials are never copied between keys.
+
+## One UPS powering a Mac and PC
+
+Connect the UPS data cable to the Mac. Supply backup power to both hosts and any required LAN equipment. For a supported UPS, use [macosx-ups](https://networkupstools.org/docs/man/macosx-ups.html) and [upsd](https://networkupstools.org/docs/man/upsd.conf.html). Limit TCP 3493 to trusted monitoring clients. Keep the server available long enough for clients to shut down.
+
+For display only, Windows users can use [WinNUT](https://github.com/nutdotnet/WinNUT-Client). For unattended shutdown, use a compatible [Windows NUT service](https://networkupstools.org/docs/man/nut.exe.html) or Ubuntu nut-monitor in netclient mode with a dedicated secondary account. Verify the UPS name, status, communication loss behavior and local shutdown policy before relying on it. Each monitor must follow the UPS actually powering the computer. Keep this outside PortRipple failover. Do not export the UPS over USB/IP.

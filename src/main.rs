@@ -5,6 +5,7 @@ mod fido;
 mod mac;
 #[cfg(target_os = "linux")]
 mod remote;
+mod scheduler;
 mod sessions;
 mod shares;
 #[cfg(target_os = "linux")]
@@ -33,8 +34,8 @@ Server:
   share DIR NAME usbip PORT BUS_ID
   shares DIR | unshare DIR NAME | serve DIR NAME
 Client:
-  client SSH_ALIAS LOCAL_PORT
-  key SSH_ALIAS (Linux) | key-stdio SSH_ALIAS (raw CTAPHID)
+  client SSH_ALIAS[,BACKUP...] LOCAL_PORT
+  key SSH_ALIAS[,BACKUP...] (Linux) | key-auto SSH_ALIAS[,BACKUP...] (Linux system socket) | key-stdio SSH_ALIAS (raw CTAPHID)
 DIR must be an absolute, private directory. See README for SSH pairing.",
     )
 }
@@ -142,12 +143,14 @@ fn ssh(host: &str) -> io::Result<Command> {
     ]);
     Ok(command)
 }
-fn client(connection: impl Local, host: &str) -> io::Result<()> {
-    let src = connection.duplicate()?;
-    let mut child = ssh(host)?
+fn direct(host: &str) -> io::Result<std::process::Child> {
+    ssh(host)?
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .spawn()?;
+        .spawn()
+}
+fn bridge(connection: impl Local, mut child: std::process::Child) -> io::Result<()> {
+    let src = connection.duplicate()?;
     let stdin = child.stdin.take().unwrap();
     let stdout = child.stdout.take().unwrap();
     let upload = thread::spawn(move || pump(src, stdin));
@@ -165,8 +168,32 @@ fn client(connection: impl Local, host: &str) -> io::Result<()> {
     }
     Ok(())
 }
+fn route_tcp(socket: TcpStream, pool: &scheduler::Pool, multi: bool) -> io::Result<()> {
+    if !multi {
+        return bridge(socket, direct(pool.host(0))?);
+    }
+    socket.set_read_timeout(Some(Duration::from_secs(10)))?;
+    let mut first = [0u8];
+    if socket.peek(&mut first)? == 0 {
+        return Ok(());
+    }
+    socket.set_read_timeout(None)?;
+    let kind = match first[0] {
+        1 => scheduler::Kind::Usb,
+        b'A'..=b'Z' | 0x16 => scheduler::Kind::Ipp,
+        _ => return Err(invalid()),
+    };
+    let (i, (child, _)) = pool.select(|host| scheduler::ready(host, kind))?;
+    eprintln!("PortRipple/ACTIVE {}", pool.host(i));
+    let result = bridge(socket, child);
+    if result.is_err() {
+        pool.failed(i);
+    }
+    result
+}
 fn listen(host: &str, p: u16) -> io::Result<()> {
-    let host = alias(host)?.to_string();
+    let pool = Arc::new(scheduler::Pool::new(host)?);
+    let multi = host.contains(',');
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, p))?;
     let count = Arc::new(AtomicUsize::new(0));
     for socket in listener.incoming() {
@@ -174,11 +201,11 @@ fn listen(host: &str, p: u16) -> io::Result<()> {
         if count.load(Ordering::Acquire) >= 16 {
             continue;
         }
-        let host = host.clone();
+        let pool = pool.clone();
         let count = count.clone();
         count.fetch_add(1, Ordering::AcqRel);
         thread::spawn(move || {
-            if let Err(e) = client(socket, &host) {
+            if let Err(e) = route_tcp(socket, &pool, multi) {
                 eprintln!("{e}");
             }
             count.fetch_sub(1, Ordering::AcqRel);
@@ -221,12 +248,16 @@ fn run(args: &[&str]) -> io::Result<()> {
         }
         ["client", host, p] => listen(host, port(p)?),
         #[cfg(target_os = "linux")]
+        ["key-auto", hosts] => scheduler::key(hosts, Path::new("/run/yubiswitch-hid.sock")),
+        #[cfg(target_os = "linux")]
+        ["key", host] if host.contains(',') => {
+            scheduler::key(host, Path::new("/run/yubiswitch-fido.sock"))
+        }
+        #[cfg(target_os = "linux")]
         ["key", host] => {
             alias(host)?;
-            client(
-                std::os::unix::net::UnixStream::connect("/run/yubiswitch-fido.sock")?,
-                host,
-            )
+            let socket = std::os::unix::net::UnixStream::connect("/run/yubiswitch-fido.sock")?;
+            bridge(socket, direct(host)?)
         }
         #[cfg(target_os = "linux")]
         ["uhid"] => uhid::run(),

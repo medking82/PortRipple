@@ -116,6 +116,10 @@ fn import_id(request: [u8; 32], bus: &str) -> io::Result<()> {
     Ok(())
 }
 pub fn serve(port: u16, bus: &str, pin: &str, dir: &Path) -> io::Result<()> {
+    if self::pin(port, bus)? != pin {
+        return Err(io::Error::other("USB device unavailable or changed"));
+    }
+    eprintln!("PortRipple/USBIP {bus}");
     let mut input = io::stdin();
     let mut out = io::stdout();
     match read(&mut input)? {
