@@ -1,4 +1,6 @@
 #[cfg(feature = "desktop")]
+mod agent;
+#[cfg(feature = "desktop")]
 mod desktop;
 mod fido;
 #[cfg(target_os = "macos")]
@@ -27,6 +29,7 @@ use std::{
 fn invalid() -> io::Error {
     io::Error::other(
         "PortRipple — LAN device sharing
+Agent (desktop build): status | doctor | devices --json | pools | pool NAME HOSTS | configure NAME fido VID PID | configure NAME ipp PORT | configure NAME usbip PORT BUS_ID | revoke NAME | install | rollback | update\n  Changes preview by default. Add --apply to commit. Use --json for automation.\n  mcp [--allow-write] | client @POOL PORT | key-auto @POOL [SOCKET] (Linux)
 Server:
   gui [DIR] | native DIR (macOS) | devices | exports USBIP_PORT
   share DIR NAME fido VID PID
@@ -193,7 +196,7 @@ fn route_tcp(socket: TcpStream, pool: &scheduler::Pool, multi: bool) -> io::Resu
 }
 fn listen(host: &str, p: u16) -> io::Result<()> {
     let pool = Arc::new(scheduler::Pool::new(host)?);
-    let multi = host.contains(',');
+    let multi = host.contains(',') || host.starts_with('@');
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, p))?;
     let count = Arc::new(AtomicUsize::new(0));
     for socket in listener.incoming() {
@@ -215,6 +218,21 @@ fn listen(host: &str, p: u16) -> io::Result<()> {
 }
 fn run(args: &[&str]) -> io::Result<()> {
     match args {
+        #[cfg(feature = "desktop")]
+        ["mcp"] => agent::serve(false),
+        #[cfg(feature = "desktop")]
+        ["mcp", "--allow-write"] => agent::serve(true),
+        #[cfg(feature = "desktop")]
+        ["devices", "--json"]
+        | [
+            "status" | "doctor" | "pools" | "pool" | "configure" | "revoke" | "install"
+            | "rollback" | "update" | "plan",
+            ..,
+        ] => agent::cli(args),
+        #[cfg(all(feature = "desktop", target_os = "linux"))]
+        ["key-auto", hosts, socket] if Path::new(socket).is_absolute() => {
+            scheduler::key(hosts, Path::new(socket))
+        }
         #[cfg(feature = "desktop")]
         [] | ["gui"] => desktop::run(None),
         #[cfg(feature = "desktop")]
@@ -250,7 +268,7 @@ fn run(args: &[&str]) -> io::Result<()> {
         #[cfg(target_os = "linux")]
         ["key-auto", hosts] => scheduler::key(hosts, Path::new("/run/yubiswitch-hid.sock")),
         #[cfg(target_os = "linux")]
-        ["key", host] if host.contains(',') => {
+        ["key", host] if host.contains(',') || host.starts_with('@') => {
             scheduler::key(host, Path::new("/run/yubiswitch-fido.sock"))
         }
         #[cfg(target_os = "linux")]

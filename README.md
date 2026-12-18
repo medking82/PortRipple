@@ -137,3 +137,28 @@ A Mac or Ubuntu host can serve its own grants and connect to remote services at 
 Connect the UPS data cable to the Mac. Supply backup power to both hosts and any required LAN equipment. For a supported UPS, use [macosx-ups](https://networkupstools.org/docs/man/macosx-ups.html) and [upsd](https://networkupstools.org/docs/man/upsd.conf.html). Limit TCP 3493 to trusted monitoring clients. Keep the server available long enough for clients to shut down.
 
 For display only, Windows users can use [WinNUT](https://github.com/nutdotnet/WinNUT-Client). For unattended shutdown, use a compatible [Windows NUT service](https://networkupstools.org/docs/man/nut.exe.html) or Ubuntu nut-monitor in netclient mode with a dedicated secondary account. Verify the UPS name, status, communication loss behavior and local shutdown policy before relying on it. Each monitor must follow the UPS actually powering the computer. Keep this outside PortRipple failover. Do not export the UPS over USB/IP.
+
+## Rust CLI and MCP
+
+Run the bundled `yubiswitch` executable, or use the AppImage directly. On macOS the executable is in `PortRipple.app/Contents/MacOS`. On Windows use `yubiswitch.exe`.
+
+```sh
+yubiswitch doctor --json
+yubiswitch status --json
+yubiswitch devices --json
+yubiswitch install --apply --json
+yubiswitch mcp
+```
+
+`install --apply` installs a per-user CLI and MCP copy. Register the returned `command` and `args` in your agent. `rollback --apply` restores its previous copy. On Windows run these commands from a separate distribution. `update` checks the desktop release signature. `update --apply` opens the installer or replaces the running AppImage.
+
+```sh
+yubiswitch plan configure printer ipp 631
+yubiswitch pool lab primary,backup --apply
+yubiswitch pools --json
+yubiswitch client @lab 18631
+```
+
+The new configuration commands preview by default. Add `--apply` after reviewing. Legacy `share` and `unshare` still apply immediately. Use only paired aliases for interchangeable devices. Pools take effect on the next start. `key-auto` requires a Linux HID socket. Never export a mounted drive.
+
+`mcp` uses stdio. The ten `portripple_` tools are read-only or preview-only by default. Only on a trusted local agent, start `mcp --allow-write` and require user approval before passing `confirm: true`. Keep SSH pairing, driver installation, PIN entry and touch under local control.

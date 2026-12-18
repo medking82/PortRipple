@@ -212,6 +212,31 @@ impl Update {
         }
     }
 }
+pub(crate) fn agent_update(apply: bool) -> std::io::Result<serde_json::Value> {
+    use serde_json::json;
+    match check() {
+        Some(State::Current) => Ok(json!({"state":"current"})),
+        Some(State::Available(r)) => {
+            let state = if apply {
+                match install(r.clone()) {
+                    Some(State::Complete(true)) => "restart_required",
+                    Some(State::Complete(false)) => "installer_opened",
+                    _ => {
+                        return Err(std::io::Error::other(
+                            "Download, verification or installer failed",
+                        ));
+                    }
+                }
+            } else {
+                "available"
+            };
+            Ok(json!({"state":state,"release":r.tag,"asset":r.asset}))
+        }
+        _ => Err(std::io::Error::other(
+            "Could not verify update manifest for this platform",
+        )),
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;

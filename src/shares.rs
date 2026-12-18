@@ -21,8 +21,7 @@ pub fn inventory() -> io::Result<()> {
     }
     fido::devices()
 }
-fn path(dir: &Path, name: &str) -> io::Result<PathBuf> {
-    state_dir(dir)?;
+fn check_name(name: &str) -> io::Result<()> {
     if name.is_empty()
         || name.len() > 48
         || !name
@@ -31,6 +30,11 @@ fn path(dir: &Path, name: &str) -> io::Result<PathBuf> {
     {
         return Err(invalid());
     }
+    Ok(())
+}
+fn path(dir: &Path, name: &str) -> io::Result<PathBuf> {
+    state_dir(dir)?;
+    check_name(name)?;
     Ok(dir.join(format!("share-{name}.conf")))
 }
 fn hex(s: &str) -> io::Result<u16> {
@@ -39,21 +43,50 @@ fn hex(s: &str) -> io::Result<u16> {
     }
     u16::from_str_radix(s, 16).map_err(|_| invalid())
 }
-pub fn add(dir: &Path, name: &str, args: &[&str]) -> io::Result<()> {
-    let file = path(dir, name)?;
+fn prepare(dir: &Path, name: &str, args: &[&str], apply: bool) -> io::Result<String> {
+    check_name(name)?;
+    if dir.exists() && path(dir, name)?.try_exists()? {
+        return Err(io::Error::other("Grant already exists"));
+    }
     let spec = match args {
         ["ipp", p] => format!("ipp {}", port(p)?),
         ["fido", v, p] => {
             let (vid, pid) = (hex(v)?, hex(p)?);
-            fido::check(vid, pid)?;
+            if apply {
+                fido::check(vid, pid)?;
+            } else if (vid, pid) == (0xf00d, 1) {
+                return Err(invalid());
+            }
             format!("fido {vid:04x} {pid:04x}")
         }
         ["usbip", p, bus] => {
             let p = port(p)?;
-            format!("usbip {p} {bus} {}", usbip::pin(p, bus)?)
+            if bus.len() >= 32
+                || bus.is_empty()
+                || !bus
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+            {
+                return Err(invalid());
+            }
+            if apply {
+                format!("usbip {p} {bus} {}", usbip::pin(p, bus)?)
+            } else {
+                format!("usbip {p} {bus}")
+            }
         }
         _ => return Err(invalid()),
     };
+    Ok(spec)
+}
+#[cfg(feature = "desktop")]
+pub fn preview(dir: &Path, name: &str, args: &[&str]) -> io::Result<String> {
+    prepare(dir, name, args, false)
+}
+pub fn add(dir: &Path, name: &str, args: &[&str]) -> io::Result<()> {
+    state_dir(dir)?;
+    let spec = prepare(dir, name, args, true)?;
+    let file = path(dir, name)?;
     // Never silently replace an existing grant. An incomplete file fails closed.
     let mut f = fs::File::create_new(file)?;
     writeln!(f, "{spec}")?;

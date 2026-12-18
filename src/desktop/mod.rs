@@ -1,6 +1,6 @@
 //! The same immediate-mode Rust UI and device policy run on all three platforms.
 mod appearance;
-mod update;
+pub(crate) mod update;
 use appearance::Finish;
 mod glass;
 #[cfg(target_os = "linux")]
@@ -10,7 +10,7 @@ mod live;
 #[cfg(target_os = "linux")]
 mod tray;
 use lang::{Lang, NAMES};
-mod model;
+pub(crate) mod model;
 mod paint;
 use crate::shares;
 use eframe::egui::*;

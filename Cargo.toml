@@ -1,6 +1,6 @@
 [package]
 name = "portripple"
-version = "0.1.5"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.95"
 license = "MIT"
@@ -12,8 +12,11 @@ path="src/main.rs"
 [features]
 default = ["desktop"]
 visual-tests = ["desktop","dep:image"]
-desktop = ["dep:futures-lite","dep:notify","dep:ksni","dep:ed25519-compact","dep:sha2","dep:tempfile","dep:eframe", "dep:sys-locale","dep:window-vibrancy","dep:image","dep:url"]
+desktop = ["dep:rmcp","dep:tokio","dep:serde_json","dep:futures-lite","dep:notify","dep:ksni","dep:ed25519-compact","dep:sha2","dep:tempfile","dep:eframe", "dep:sys-locale","dep:window-vibrancy","dep:image","dep:url"]
 [dependencies]
+rmcp = {version="=3.13.0", default-features=false, features=["server","transport-io"],optional=true}
+tokio = {version="1", features=["rt","time"],optional=true}
+serde_json = {version="1",optional=true}
 futures-lite={version="2.6",optional=true}
 notify={version="8.2",optional=true}
 ed25519-compact = {version="2.2", default-features=false,features=["std"],optional=true}

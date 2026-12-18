@@ -28,3 +28,28 @@ Ubuntu에서 모양 설정의 실시간 배경을 선택하면 뒤쪽 창이 비
 Mac과 Ubuntu는 공유와 연결을 동시에 지원합니다. 모든 장치를 0.1.5 이상으로 업데이트하고 같은 작업에 사용하도록 허용한 SSH 별칭을 우선순위대로 최대 8개까지 쉼표로 구분해 입력하세요. 인쇄 예시는 `yubiswitch client printer-a,printer-b 18631`입니다. 새 연결은 사용 가능한 서버로 전환되며 중단된 요청을 재전송하지 않습니다. USB/IP는 다시 연결해야 합니다. Linux에서는 예비 키를 각각 등록하고 전환 후 다시 인증하세요.
 
 하나의 UPS로 Mac과 PC에 전원을 공급한다면 데이터 케이블은 Mac에 연결하고 [NUT](https://networkupstools.org/docs/man/macosx-ups.html)를 사용하세요. Windows 또는 Ubuntu에서 netclient 모드로 실제 전원을 공급하는 UPS를 모니터링하세요. 네트워크 장비에도 예비 전원을 공급하고 UPS는 자동 전환 대상에서 제외하세요.
+
+## Rust CLI 및 MCP
+
+패키지의 `yubiswitch` 또는 AppImage를 실행합니다. macOS에서는 `PortRipple.app/Contents/MacOS`에 있습니다. Windows에서는 `yubiswitch.exe`를 사용합니다.
+
+```sh
+yubiswitch doctor --json
+yubiswitch status --json
+yubiswitch devices --json
+yubiswitch install --apply --json
+yubiswitch mcp
+```
+
+`install --apply`로 사용자용 CLI와 MCP를 설치하고 반환된 `command`와 `args`를 에이전트에 등록합니다. `rollback --apply`로 이전 복사본을 복원합니다. Windows에서는 별도 배포본으로 실행합니다. `update`로 서명을 확인하고 `update --apply`로 설치 프로그램을 열거나 AppImage를 교체합니다.
+
+```sh
+yubiswitch plan configure printer ipp 631
+yubiswitch pool lab primary,backup --apply
+yubiswitch pools --json
+yubiswitch client @lab 18631
+```
+
+새 설정 명령은 미리 본 후 `--apply`로 적용합니다. 기존 `share`와 `unshare`는 즉시 적용됩니다. 풀에는 페어링된 대체 가능한 장치의 별칭만 지정합니다. 다음 실행부터 적용됩니다. `key-auto`는 Linux HID 소켓이 필요합니다. 마운트된 드라이브를 내보내지 마세요.
+
+`mcp`는 표준 입출력을 사용합니다. `portripple_` 도구 10개는 기본적으로 조회와 미리보기만 지원합니다. 신뢰하는 로컬 에이전트에서만 `mcp --allow-write`를 활성화하고 사용자 승인 후 `confirm: true`를 전달합니다. SSH 페어링, 드라이버 설치, PIN 입력과 터치는 로컬에서 처리합니다.

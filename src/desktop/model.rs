@@ -7,7 +7,7 @@ use std::{
     process::{Child, Command, Stdio},
 };
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Kind {
     Key,
     Printer,

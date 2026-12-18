@@ -51,6 +51,13 @@ pub struct Pool {
 }
 impl Pool {
     pub fn new(value: &str) -> io::Result<Self> {
+        #[cfg(feature = "desktop")]
+        let saved = value
+            .strip_prefix('@')
+            .map(crate::agent::load_pool)
+            .transpose()?;
+        #[cfg(feature = "desktop")]
+        let value = saved.as_deref().unwrap_or(value);
         let mut hosts = Vec::<String>::new();
         for h in value.split(',') {
             let h = crate::alias(h.trim())?;
