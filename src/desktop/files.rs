@@ -19,14 +19,14 @@ fn field(ui: &mut Ui, rect: Rect, value: &mut String, hint: &str) {
         rect,
         TextEdit::singleline(value)
             .font(FontId::proportional(15.))
-            .hint_text(hint)
+            .hint_text(RichText::new(hint).size(15.))
             .desired_width(f32::INFINITY)
             .frame(
                 Frame::new()
                     .fill(PAPER)
                     .stroke(Stroke::new(1., rgb(0xb7cbe0)))
                     .corner_radius(12)
-                    .inner_margin(vec2(11., 9.)),
+                    .inner_margin(vec2(11., 6.)),
             ),
     );
 }
@@ -164,23 +164,23 @@ impl Console {
     pub(super) fn files_form(&mut self, ui: &mut Ui, a: Rect) {
         let l = self.lang.0;
         let p = ui.painter().clone();
-        let (x, y, w) = (a.left(), a.top() + 58., a.width());
+        let (x, y, w) = (a.left(), a.top() + 48., a.width());
         let f = &mut self.files;
         if self.page == Page::Add {
-            field_name(&p, pos2(x, y + 18.), lang::NAME[l], 112.);
+            field_name(&p, pos2(x, y + 16.), lang::NAME[l], 112.);
             if f.edit {
-                label(&p, x + 120., y + 18., &f.name, 16., INK)
+                label(&p, x + 120., y + 16., &f.name, 16., INK)
             } else {
-                field(ui, r(x + 120., y, w - 120., 38.), &mut f.name, "sandisk");
+                field(ui, r(x + 120., y, w - 120., 32.), &mut f.name, "sandisk");
             }
-            field_name(&p, pos2(x, y + 72.), lang::FILES_ROOT[l], 112.);
+            field_name(&p, pos2(x, y + 58.), lang::FILES_ROOT[l], 112.);
             if f.edit {
-                label(&p.with_clip_rect(a), x + 120., y + 72., &f.root, 15., MUTED)
+                label(&p.with_clip_rect(a), x + 120., y + 58., &f.root, 15., MUTED)
             } else {
-                field(ui, r(x + 120., y + 53., w - 250., 38.), &mut f.root, "");
+                field(ui, r(x + 120., y + 42., w - 240., 32.), &mut f.root, "");
                 if button(
                     ui,
-                    r(a.right() - 122., y + 53., 122., 37.),
+                    r(a.right() - 112., y + 42., 112., 32.),
                     lang::FILES_PICK[l],
                     false,
                 ) && let Some(path) = rfd::FileDialog::new().pick_folder()
@@ -190,25 +190,19 @@ impl Console {
             }
             if let Some(n) = segmented(
                 ui,
-                r(x, y + 115., 316., 38.),
+                r(x, y + 86., 292., 32.),
                 &[lang::FILES_RO[l], lang::FILES_RW[l]],
                 usize::from(f.rw),
             ) {
                 f.rw = n == 1
             }
-            p.galley(
-                pos2(x, y + 174.),
-                p.layout(
-                    lang::FILES_NOTE[l].into(),
-                    FontId::proportional(14.),
-                    MUTED,
-                    w,
-                ),
-                MUTED,
-            );
+            let font = FontId::proportional(14.);
+            let note = p.layout(lang::FILES_NOTE[l].into(), font, MUTED, w);
+            let below = y + 130. + note.size().y + 14.;
+            p.galley(pos2(x, y + 130.), note, MUTED);
             if button(
                 ui,
-                r(x, y + 258., 170., 38.),
+                r(x, below, 170., 32.),
                 if f.edit {
                     lang::FILES_SAVE[l]
                 } else {
@@ -244,7 +238,7 @@ impl Console {
                 // The folder on screen is still valid after a failed step.
                 Ok(Err(e)) => self.error = crate::printable(&e.to_string()),
                 Err(mpsc::TryRecvError::Empty) => {
-                    label(&p, x, y + 18., lang::CONNECTING[l], 16., MUTED);
+                    label(&p, x, y + 16., lang::CONNECTING[l], 16., MUTED);
                     return;
                 }
                 Err(_) => self.error = lang::ENDED[l].into(),
@@ -252,7 +246,7 @@ impl Console {
             f.pending = None;
         }
         let old = f.host.clone();
-        field(ui, r(x, y, w - 232., 38.), &mut f.host, lang::ALIAS[l]);
+        field(ui, r(x, y, w - 212., 32.), &mut f.host, lang::ALIAS[l]);
         if old != f.host {
             f.list = None;
             f.path.clear();
@@ -261,7 +255,7 @@ impl Console {
         }
         if button(
             ui,
-            r(a.right() - 125., y, 125., 37.),
+            r(a.right() - 112., y, 112., 32.),
             if f.list.is_some() {
                 lang::REFRESH[l]
             } else {
@@ -275,7 +269,7 @@ impl Console {
         }
         if button(
             ui,
-            r(a.right() - 222., y, 89., 37.),
+            r(a.right() - 204., y, 84., 32.),
             lang::FILES_MOUNT[l],
             false,
         ) {
@@ -288,7 +282,7 @@ impl Console {
             return;
         }
         let Some(list) = &f.list else {
-            label(&p, x, y + 76., lang::FILES_HINT[l], 14., MUTED);
+            label(&p, x, y + 56., lang::FILES_HINT[l], 14., MUTED);
             let profiles = f.profiles.get_or_insert_with(|| {
                 fs::read_to_string(self.dir.join("storage-hosts"))
                     .unwrap_or_default()
@@ -301,22 +295,22 @@ impl Console {
             let mut selected = None;
             let mut mount = None;
             for (i, host) in profiles.iter().enumerate() {
-                let top = y + 104. + i as f32 * 55.;
-                glyph(&p, pos2(x + 24., top + 22.), Kind::Drive);
+                let top = y + 78. + i as f32 * 44.;
+                glyph(&p, pos2(x + 20., top + 18.), Kind::Drive);
                 label(
                     // Leave room for the buttons on the right of the row.
                     &p.with_clip_rect(r(
-                        x + 58.,
+                        x + 48.,
                         top,
                         w - if cfg!(target_os = "macos") {
-                            383.
+                            350.
                         } else {
-                            286.
+                            260.
                         },
-                        44.,
+                        36.,
                     )),
-                    x + 58.,
-                    top + 22.,
+                    x + 48.,
+                    top + 18.,
                     host,
                     16.,
                     INK,
@@ -325,7 +319,7 @@ impl Console {
                     .push_id(("mount", host), |ui| {
                         button(
                             ui,
-                            r(a.right() - 222., top + 4., 89., 36.),
+                            r(a.right() - 204., top + 3., 84., 30.),
                             lang::FILES_MOUNT[l],
                             false,
                         )
@@ -340,7 +334,7 @@ impl Console {
                     .push_id(("unmount", host), |ui| {
                         button(
                             ui,
-                            r(a.right() - 319., top + 4., 89., 36.),
+                            r(a.right() - 296., top + 3., 84., 30.),
                             lang::FILES_UNMOUNT[l],
                             false,
                         )
@@ -354,7 +348,7 @@ impl Console {
                     .push_id(host, |ui| {
                         button(
                             ui,
-                            r(a.right() - 125., top + 4., 125., 36.),
+                            r(a.right() - 112., top + 3., 112., 30.),
                             lang::FILES_OPEN[l],
                             false,
                         )
@@ -376,8 +370,8 @@ impl Console {
 
             return;
         };
-        let up = if f.path.is_empty() { 0. } else { 112. };
-        if up > 0. && button(ui, r(x, y + 53., 100., 34.), lang::FILES_UP[l], false) {
+        let up = if f.path.is_empty() { 0. } else { 102. };
+        if up > 0. && button(ui, r(x, y + 42., 92., 30.), lang::FILES_UP[l], false) {
             f.start(
                 ui.ctx(),
                 f.path.rsplit_once('/').map_or("", |v| v.0).into(),
@@ -386,9 +380,9 @@ impl Console {
             return;
         }
         label(
-            &p.with_clip_rect(r(x + up, y + 52., w - up - 122., 37.)),
+            &p.with_clip_rect(r(x + up, y + 40., w - up - 122., 34.)),
             x + up,
-            y + 70.,
+            y + 57.,
             &format!("/{}", f.path),
             14.,
             INK,
@@ -400,10 +394,10 @@ impl Console {
         };
         let access = p.layout_no_wrap(access.into(), FontId::proportional(14.), BLUE);
         let area = access.size();
-        let at = pos2(a.right() - area.x.max(103.), y + 70. - area.y / 2.);
+        let at = pos2(a.right() - area.x.max(103.), y + 57. - area.y / 2.);
         p.galley(at, access, BLUE);
         let mut go = None;
-        let rows = r(x, y + 99., w, a.bottom() - y - 154.);
+        let rows = r(x, y + 80., w, a.bottom() - y - 120.);
         if list.entries.is_empty() {
             p.text(
                 rows.center(),
@@ -417,11 +411,11 @@ impl Console {
             ScrollArea::vertical()
                 .id_salt(("files", &f.path))
                 .auto_shrink([false, false])
-                .show_rows(ui, 44., list.entries.len(), |ui, range| {
+                .show_rows(ui, 36., list.entries.len(), |ui, range| {
                     for i in range {
                         let e = &list.entries[i];
                         let (rect, response) =
-                            ui.allocate_exact_size(vec2(ui.available_width(), 44.), Sense::click());
+                            ui.allocate_exact_size(vec2(ui.available_width(), 36.), Sense::click());
                         response.widget_info(|| WidgetInfo::labeled(Role::Button, true, &e.name));
                         let p = ui.painter();
                         if response.has_focus() {
@@ -434,7 +428,7 @@ impl Console {
                         entry_glyph(p, pos2(x + 21., cy), e.folder);
                         label(
                             &p.with_clip_rect(
-                                r(x, rect.top(), w - 214., 44.).intersect(p.clip_rect()),
+                                r(x, rect.top(), w - 214., 36.).intersect(p.clip_rect()),
                             ),
                             x + 42.,
                             cy,
@@ -477,14 +471,14 @@ impl Console {
         }
         if f.notice.is_empty() && list.unreadable > 0 {
             let text = lang::FILES_UNREADABLE[l].replace("{}", &list.unreadable.to_string());
-            label(&p, x, a.bottom() - 17., &text, 14., rgb(0x9b4d05));
+            label(&p, x, a.bottom() - 16., &text, 14., rgb(0x9b4d05));
         } else {
-            label(&p, x, a.bottom() - 17., &f.notice, 14., MUTED);
+            label(&p, x, a.bottom() - 16., &f.notice, 14., MUTED);
         }
         if list.writable
             && button(
                 ui,
-                r(a.right() - 156., a.bottom() - 36., 156., 36.),
+                r(a.right() - 146., a.bottom() - 32., 146., 32.),
                 lang::FILES_PUT[l],
                 true,
             )

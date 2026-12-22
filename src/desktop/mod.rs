@@ -70,6 +70,8 @@ struct Console {
     #[cfg(target_os = "macos")]
     backdrop: Option<objc2::rc::Retained<objc2_app_kit::NSVisualEffectView>>,
     choosing_language: bool,
+    /// The last result of `growth`.
+    growth: f32,
     lang: Lang,
     dir: PathBuf,
     wall: glass::Glass,
@@ -127,6 +129,7 @@ impl Console {
             #[cfg(target_os = "linux")]
             wall_job: None,
             choosing_language: false,
+            growth: 1.,
             lang,
             live: live::Live::new(ctx, &dir),
             #[cfg(target_os = "linux")]
@@ -190,26 +193,29 @@ impl Console {
             self.refresh()
         }
     }
-    fn sidebar(&mut self, ui: &mut Ui, side: Rect) {
+    /// `rail` shows only the icons, so a narrow window keeps room for the page.
+    fn sidebar(&mut self, ui: &mut Ui, side: Rect, rail: bool) {
         let p = ui.painter().clone();
         let x = side.left();
         let y = side.top();
-        self.wall.pane(&p, ui.max_rect(), side, 29, 146);
-        p.image(
-            self.brand.id(),
-            r(x + 15., y + 22., 44., 44.),
-            r(0., 0., 1., 1.),
-            PAPER,
-        );
-        label(&p, x + 65., y + 44., "PortRipple", 21., INK);
-        let base = side.bottom() - 35.;
-        let picker = r(x + 20., base - 73., side.width() - 40., 35.);
+        self.wall.pane(&p, ui.max_rect(), side, 22, 146);
+        let logo = r(x + 11., y + 15., 30., 30.);
+        p.image(self.brand.id(), logo, r(0., 0., 1., 1.), PAPER);
+        if rail {
+            let version = concat!("PortRipple ", env!("CARGO_PKG_VERSION"));
+            ui.interact(logo, ui.scope_id().with("logo"), Sense::hover())
+                .on_hover_text(version);
+        } else {
+            label(&p, x + 48., y + 30., "PortRipple", 18., INK);
+        }
+        let base = side.bottom() - 20.;
+        let picker = r(x + 8., base - 46., side.width() - 16., 30.);
         if self.choosing_language {
             for (i, name) in NAMES.iter().enumerate() {
-                let w = (side.width() - 40.) / 2.;
-                let step = ((picker.top() - y - 96.) / 8.).min(48.);
+                let w = (side.width() - 24.) / 2.;
+                let step = ((picker.top() - y - 62.) / 8.).min(36.);
                 let at = vec2((i % 2) as f32 * (w + 8.), (i / 2) as f32 * step);
-                let row = r(x + 16. + at.x, y + 92. + at.y, w, step - 8.);
+                let row = r(x + 8. + at.x, y + 58. + at.y, w, step - 5.);
                 if button(ui, row, name, self.lang.0 == i) {
                     self.choosing_language = false;
                     if self.lang.0 != i {
@@ -246,33 +252,34 @@ impl Console {
                 self.choosing_language = false;
             }
         } else {
-            // Tighter rows keep the last item clear of the language picker.
-            let step = if side.height() < 600. { 44. } else { 49. };
-            let client = 218. + step * 2.;
             for (title, top) in [
-                (lang::SERVER[self.lang.0], 137.),
-                (lang::CLIENT[self.lang.0], client - 37.),
+                (lang::SERVER[self.lang.0], 107.),
+                (lang::CLIENT[self.lang.0], 201.),
             ] {
-                label(&p, x + 23., y + top, title, 14., MUTED)
+                if rail {
+                    let line = [pos2(x + 14., y + top), pos2(x + 38., y + top)];
+                    p.line_segment(line, Stroke::new(1., rgb(0x9fb6d2)));
+                } else {
+                    label(&p, x + 17., y + top, title, 13., MUTED)
+                }
             }
             for (i, (page, title, dy)) in [
-                (Page::Home, lang::HOME[self.lang.0], 98.),
-                (Page::Local, lang::LOCAL[self.lang.0], 174.),
-                (Page::Shared, lang::SHARED[self.lang.0], 174. + step),
-                (Page::Client, lang::REMOTE[self.lang.0], client),
-                (Page::Guide, lang::GUIDE[self.lang.0], client + step),
-                (
-                    Page::Appearance,
-                    lang::APPEARANCE[self.lang.0],
-                    client + step * 2.,
-                ),
+                (Page::Home, lang::HOME[self.lang.0], 76.),
+                (Page::Local, lang::LOCAL[self.lang.0], 134.),
+                (Page::Shared, lang::SHARED[self.lang.0], 170.),
+                (Page::Client, lang::REMOTE[self.lang.0], 228.),
+                (Page::Guide, lang::GUIDE[self.lang.0], 264.),
+                (Page::Appearance, lang::APPEARANCE[self.lang.0], 300.),
             ]
             .iter()
             .enumerate()
             {
                 let cy = y + dy;
-                let rect = r(x + 12., cy - 21., side.width() - 24., 42.);
-                let resp = hit(ui, rect, ("page", i), title);
+                let rect = r(x + 8., cy - 17., side.width() - 16., 34.);
+                let mut resp = hit(ui, rect, ("page", i), title);
+                if rail {
+                    resp = resp.on_hover_text(*title);
+                }
                 let shown = if self.page == Page::Add {
                     Page::Shared
                 } else {
@@ -280,13 +287,13 @@ impl Console {
                 };
                 let active = *page == shown;
                 if active {
-                    self.wall.pane(&p, ui.max_rect(), rect, 21, 215)
+                    self.wall.pane(&p, ui.max_rect(), rect, 17, 215)
                 } else if resp.hovered() {
-                    p.rect_filled(rect, 21, Color32::from_white_alpha(100));
+                    p.rect_filled(rect, 17, Color32::from_white_alpha(100));
                 }
                 let col = if active { BLUE } else { INK };
-                let c = pos2(x + 35., cy);
-                let stroke = Stroke::new(1.8, col);
+                let c = pos2(x + 26., cy);
+                let stroke = Stroke::new(1.6, col);
                 let line = |a, b| {
                     p.line_segment([c + a, c + b], stroke);
                 };
@@ -337,34 +344,38 @@ impl Console {
                         p.circle_stroke(c + vec2(4., 0.), 6., stroke);
                     }
                 }
-                // The count and the status dot need the end of the row.
-                let end = match page {
-                    Page::Shared => 98.,
-                    Page::Client => 84.,
-                    _ => 76.,
-                };
-                let room = side.width() - end;
-                let font = FontId::new(16., FontFamily::Name("display".into()));
-                let wide = p.layout_no_wrap((*title).into(), font, col).size().x;
-                // Shrink a little before cutting. Smaller sizes use the thin font.
-                let size = (16. * room / wide).clamp(14., 16.);
-                home::line(&p, x + 56., cy, title, size, room, col);
-                if *page == Page::Client && !self.live.remote.is_empty() {
+                let remote = *page == Page::Client && !self.live.remote.is_empty();
+                if remote {
                     let ok = self.live.remote.iter().any(|k| k.2);
-                    p.circle_filled(
-                        pos2(side.right() - 29., cy),
-                        4.5,
-                        if ok { rgb(0x128851) } else { MUTED },
-                    );
+                    let at = if rail {
+                        pos2(x + 38., cy - 9.)
+                    } else {
+                        pos2(side.right() - 23., cy)
+                    };
+                    p.circle_filled(at, 4., if ok { rgb(0x128851) } else { MUTED });
                 }
-                if *page == Page::Shared {
-                    p.text(
-                        pos2(side.right() - 29., cy),
-                        Align2::RIGHT_CENTER,
-                        self.shared.len().to_string(),
-                        FontId::proportional(14.),
-                        col,
-                    );
+                if !rail {
+                    // The count and the status dot need the end of the row.
+                    let end = match page {
+                        Page::Shared => 82.,
+                        Page::Client => 80.,
+                        _ => 64.,
+                    };
+                    let room = side.width() - end;
+                    let font = FontId::new(15., FontFamily::Name("display".into()));
+                    let wide = p.layout_no_wrap((*title).into(), font, col).size().x;
+                    // Shrink a little before cutting. Smaller sizes use the thin font.
+                    let size = (15. * room / wide).clamp(14., 15.);
+                    home::line(&p, x + 45., cy, title, size, room, col);
+                    if *page == Page::Shared {
+                        p.text(
+                            pos2(side.right() - 20., cy),
+                            Align2::RIGHT_CENTER,
+                            self.shared.len().to_string(),
+                            FontId::proportional(14.),
+                            col,
+                        );
+                    }
                 }
                 if resp.clicked() {
                     self.navigate(*page)
@@ -372,68 +383,80 @@ impl Console {
             }
         }
         let current = NAMES[self.lang.0];
-        if hit(ui, picker, "locale-switch", current).clicked() {
+        let mut language = hit(ui, picker, "locale-switch", current);
+        if rail {
+            language = language.on_hover_text(current);
+        }
+        if language.clicked() {
             self.choosing_language = !self.choosing_language;
             ui.ctx().request_repaint();
         }
-        p.rect_filled(picker, 18, Color32::from_white_alpha(224));
-        label(
-            &p,
-            picker.left() + 14.,
-            picker.center().y,
-            current,
-            15.,
-            INK,
-        );
-        let arrow = pos2(picker.right() - 19., picker.center().y);
-        let dy = if self.choosing_language { -2.5 } else { 2.5 };
-        p.line_segment(
-            [arrow + vec2(-5., -dy), arrow + vec2(0., dy)],
-            Stroke::new(2., INK),
-        );
-        p.line_segment(
-            [arrow + vec2(5., -dy), arrow + vec2(0., dy)],
-            Stroke::new(2., INK),
-        );
-        p.line_segment(
-            [
-                pos2(x + 22., base - 29.),
-                pos2(side.right() - 22., base - 29.),
-            ],
-            Stroke::new(1., Color32::from_white_alpha(146)),
-        );
-        label(
-            &p,
-            x + 23.,
-            base,
-            if cfg!(windows) {
+        p.rect_filled(picker, 15, Color32::from_white_alpha(224));
+        if rail {
+            // A globe.
+            let c = picker.center();
+            let stroke = Stroke::new(1.4, INK);
+            p.circle_stroke(c, 8., stroke);
+            p.add(epaint::EllipseShape::stroke(c, vec2(3.6, 8.), stroke));
+            p.line_segment([c - vec2(8., 0.), c + vec2(8., 0.)], stroke);
+        } else {
+            let y = picker.center().y;
+            label(&p, picker.left() + 12., y, current, 14., INK);
+            let arrow = pos2(picker.right() - 17., y);
+            let dy = if self.choosing_language { -2.5 } else { 2.5 };
+            for dx in [-4.5, 4.5] {
+                p.line_segment(
+                    [arrow + vec2(dx, -dy), arrow + vec2(0., dy)],
+                    Stroke::new(1.8, INK),
+                );
+            }
+        }
+        if !rail {
+            let system = if cfg!(windows) {
                 "Windows"
             } else if cfg!(target_os = "macos") {
                 "macOS"
             } else {
                 "Linux"
-            },
-            16.,
-            INK,
-        );
+            };
+            label(&p, x + 20., base + 1., system, 13., INK);
+        }
         if let Some(tag) = self.update.available() {
             let tag = tag.to_owned();
             let name = format!("{} {tag}", lang::UPDATE[self.lang.0]);
-            let pill = r(side.right() - 100., base - 15., 78., 30.);
-            if hit(ui, pill, "update", &name).clicked() {
+            let pill = if rail {
+                r(x + 8., base - 11., 36., 24.)
+            } else {
+                r(side.right() - 82., base - 11., 74., 24.)
+            };
+            if hit(ui, pill, "update", &name)
+                .on_hover_text(&name)
+                .clicked()
+            {
                 self.navigate(Page::Appearance);
             }
-            p.rect_filled(pill, 15, BLUE);
-            fitted(&p, pill, &tag, PAPER);
-            return;
+            p.rect_filled(pill, 12, BLUE);
+            if rail {
+                let c = pill.center();
+                for (from, to) in [
+                    ((0., 5.), (0., -5.)),
+                    ((-4., -1.), (0., -5.)),
+                    ((4., -1.), (0., -5.)),
+                ] {
+                    p.line_segment([c + from.into(), c + to.into()], Stroke::new(1.8, PAPER));
+                }
+            } else {
+                fitted(&p, pill, &tag, PAPER);
+            }
+        } else if !rail {
+            p.text(
+                pos2(side.right() - 20., base + 1.),
+                Align2::RIGHT_CENTER,
+                env!("CARGO_PKG_VERSION"),
+                FontId::proportional(13.),
+                INK,
+            );
         }
-        p.text(
-            pos2(side.right() - 24., base),
-            Align2::RIGHT_CENTER,
-            env!("CARGO_PKG_VERSION"),
-            FontId::proportional(13.),
-            INK,
-        );
     }
     fn list(&mut self, ui: &mut Ui, area: Rect) {
         let local = self.page == Page::Local;
@@ -447,7 +470,7 @@ impl Console {
             lang::GRANTED[self.lang.0]
         }
         .replace("{}", &count.to_string());
-        label(&p, x, y, &desc, 15., MUTED);
+        label(&p, x, y, &desc, 14., MUTED);
         let count = self
             .live
             .clients
@@ -459,12 +482,12 @@ impl Console {
             pos2(area.right(), y),
             Align2::RIGHT_CENTER,
             format!("{}: {count}", lang::CLIENTS[self.lang.0]),
-            FontId::proportional(15.),
+            FontId::proportional(14.),
             if count > 0 { rgb(0x087444) } else { MUTED },
         );
         if button(
             ui,
-            r(area.right() - 85., y - 53., 85., 35.),
+            r(area.right() - 104., y - 41., 104., 30.),
             lang::REFRESH[self.lang.0],
             false,
         ) {
@@ -474,7 +497,7 @@ impl Console {
         // Also with an empty list, where a folder or printer can still be added.
         if button(
             ui,
-            r(x, area.bottom() - 35., 126., 38.),
+            r(x, area.bottom() - 32., 118., 32.),
             lang::PLUS[self.lang.0],
             true,
         ) {
@@ -482,7 +505,7 @@ impl Console {
             return;
         }
         let path = self.dir.display().to_string();
-        let at = r(x + 138., area.bottom() - 35., 120., 38.);
+        let at = r(x + 126., area.bottom() - 32., 118., 32.);
         self.copy_button(ui, at, lang::COPY[self.lang.0], path);
         let rows = if local { &self.local } else { &self.shared };
         let mut storage = None;
@@ -490,12 +513,12 @@ impl Console {
         let mut toggle = None;
         let mut add = None;
         if local && self.scan.is_some() && rows.is_empty() {
-            label(&p, x, y + 55., lang::WAIT[self.lang.0], 15., MUTED);
+            label(&p, x, y + 34., lang::WAIT[self.lang.0], 15., MUTED);
             return;
         }
         if local && !self.scan_error.is_empty() {
             p.galley(
-                pos2(x, y + 50.),
+                pos2(x, y + 26.),
                 p.layout(
                     self.scan_error.clone(),
                     FontId::proportional(14.),
@@ -508,7 +531,7 @@ impl Console {
         }
         if rows.is_empty() {
             let c = area.center();
-            glyph(&p, c - vec2(0., 62.), Kind::Usb);
+            glyph(&p, c - vec2(0., 46.), Kind::Usb);
             p.text(
                 c,
                 Align2::CENTER_CENTER,
@@ -517,12 +540,12 @@ impl Console {
                 } else {
                     lang::NONE[self.lang.0]
                 },
-                FontId::proportional(18.),
+                FontId::proportional(16.),
                 INK,
             );
             if button(
                 ui,
-                Rect::from_center_size(c + vec2(0., 52.), vec2(160., 38.)),
+                Rect::from_center_size(c + vec2(0., 40.), vec2(150., 32.)),
                 if local {
                     lang::RESCAN[self.lang.0]
                 } else {
@@ -535,7 +558,7 @@ impl Console {
             return;
         }
         ui.scope_builder(
-            UiBuilder::new().max_rect(r(x, y + 24., area.width(), area.height() - 78.)),
+            UiBuilder::new().max_rect(r(x, y + 14., area.width(), area.height() - 56.)),
             |ui| {
                 ScrollArea::vertical()
                     .id_salt(("devices", local))
@@ -544,7 +567,7 @@ impl Console {
                         for (i, row) in rows.iter().enumerate() {
                             let disk = row.volume.is_some();
                             let (rect, _) = ui.allocate_exact_size(
-                                vec2(ui.available_width(), if disk { 104. } else { 73. }),
+                                vec2(ui.available_width(), if disk { 86. } else { 54. }),
                                 Sense::hover(),
                             );
                             if !ui.is_rect_visible(rect) {
@@ -552,14 +575,14 @@ impl Console {
                             }
                             let p = ui.painter().clone();
                             let cy = rect.center().y;
-                            let end = rect.right() - 8.;
+                            let end = rect.right() - 4.;
                             if i > 0 {
                                 p.line_segment(
-                                    [pos2(x + 64., rect.top()), pos2(end, rect.top())],
+                                    [pos2(x + 48., rect.top()), pos2(end, rect.top())],
                                     Stroke::new(1., rgb(0xdce6ef)),
                                 );
                             }
-                            glyph(&p, pos2(x + 24., cy), row.kind);
+                            glyph(&p, pos2(x + 20., cy), row.kind);
                             if let Some(volume) = row.volume {
                                 use crate::storage::Volume;
                                 let l = self.lang.0;
@@ -575,7 +598,7 @@ impl Console {
                                 } else {
                                     (lang::READY_DISK[l], rgb(0x087444))
                                 };
-                                let left = x + 64.;
+                                let left = x + 48.;
                                 let online = volume == Volume::Online;
                                 let rw = row.detail.starts_with("RW");
                                 // The button names the access, so do not repeat it.
@@ -584,23 +607,23 @@ impl Console {
                                 } else {
                                     &row.detail
                                 };
-                                let clip = r(left, cy - 44., end - left - 134., 57.);
+                                let clip = r(left, cy - 38., end - left - 152., 45.);
                                 let text = p.with_clip_rect(clip.intersect(p.clip_rect()));
-                                label(&text, left, cy - 29., &row.title, 17., INK);
-                                label(&text, left, cy - 6., detail, 14., MUTED);
+                                label(&text, left, cy - 25., &row.title, 16., INK);
+                                label(&text, left, cy - 5., detail, 14., MUTED);
                                 ui.interact(clip, ui.scope_id().with(("path", i)), Sense::hover())
                                     .on_hover_text(format!("{}\n{}", row.title, row.detail));
                                 let status = p.with_clip_rect(
-                                    r(left - 6., cy + 10., end - left - 194., 32.)
+                                    r(left - 6., cy + 6., end - left - 180., 30.)
                                         .intersect(p.clip_rect()),
                                 );
-                                status.circle_filled(pos2(left + 4., cy + 26.), 4., color);
-                                label(&status, left + 16., cy + 26., state, 14., color);
+                                status.circle_filled(pos2(left + 4., cy + 21.), 4., color);
+                                label(&status, left + 16., cy + 21., state, 14., color);
                                 ui.push_id(&row.title, |ui| {
                                     if online
                                         && button(
                                             ui,
-                                            r(end - 122., cy - 40., 122., 30.),
+                                            r(end - 144., cy - 36., 144., 28.),
                                             if rw {
                                                 lang::FILES_RW[l]
                                             } else {
@@ -613,7 +636,7 @@ impl Console {
                                     }
                                     if button(
                                         ui,
-                                        r(end - 190., cy + 10., 92., 32.),
+                                        r(end - 178., cy + 7., 86., 28.),
                                         if paused {
                                             lang::RESUME[l]
                                         } else {
@@ -625,7 +648,7 @@ impl Console {
                                     }
                                     if button(
                                         ui,
-                                        r(end - 92., cy + 10., 92., 32.),
+                                        r(end - 86., cy + 7., 86., 28.),
                                         lang::REMOVE[l],
                                         false,
                                     ) {
@@ -634,9 +657,9 @@ impl Console {
                                 });
                                 continue;
                             }
-                            let text_rect = r(x + 62., cy - 26., end - x - 204., 54.);
+                            let text_rect = r(x + 46., cy - 24., end - x - 180., 48.);
                             let clipped = p.with_clip_rect(text_rect.intersect(p.clip_rect()));
-                            label(&clipped, x + 64., cy - 10., &row.title, 17., INK);
+                            label(&clipped, x + 48., cy - 10., &row.title, 16., INK);
                             let peers = row
                                 .grant
                                 .as_ref()
@@ -658,7 +681,7 @@ impl Console {
                                     )
                                 },
                             );
-                            label(&clipped, x + 64., cy + 14., &detail, 14., MUTED);
+                            label(&clipped, x + 48., cy + 11., &detail, 14., MUTED);
                             ui.interact(
                                 text_rect,
                                 ui.scope_id().with(("device", i)),
@@ -669,7 +692,7 @@ impl Console {
                                 ui.push_id(&row.title, |ui| {
                                     if button(
                                         ui,
-                                        r(end - 92., cy - 16., 92., 32.),
+                                        r(end - 86., cy - 14., 86., 28.),
                                         lang::REMOVE[self.lang.0],
                                         false,
                                     ) {
@@ -685,7 +708,7 @@ impl Console {
                                 } else {
                                     lang::USB[self.lang.0]
                                 };
-                                let b = r(end - 114., cy - 17., 114., 34.);
+                                let b = r(end - 114., cy - 15., 114., 30.);
                                 let resp = hit(ui, b, ("backend", i), t);
                                 if resp.hovered() {
                                     p.rect_filled(b, 17, rgb(0xdcecff));
@@ -738,12 +761,12 @@ impl Console {
                 .fill(PAPER)
                 .stroke(Stroke::new(1., rgb(0xb7cbe0)))
                 .corner_radius(20)
-                .inner_margin(24);
+                .inner_margin(20);
             let modal =
                 Modal::new(Id::unique("remove-storage"))
                     .frame(frame)
                     .show(ui.ctx(), |ui| {
-                        let (a, _) = ui.allocate_exact_size(vec2(400., 164.), Sense::hover());
+                        let (a, _) = ui.allocate_exact_size(vec2(380., 150.), Sense::hover());
                         let p = ui.painter().clone();
                         let title = format!("{}: {}", lang::REMOVE[l], row.title);
                         label(
@@ -751,22 +774,22 @@ impl Console {
                             a.left(),
                             a.top() + 12.,
                             &title,
-                            19.,
+                            17.,
                             INK,
                         );
-                        paragraph(&p, a.min + vec2(0., 34.), &row.detail, a.width(), 1, MUTED);
-                        let at = a.min + vec2(0., 62.);
+                        paragraph(&p, a.min + vec2(0., 30.), &row.detail, a.width(), 1, MUTED);
+                        let at = a.min + vec2(0., 54.);
                         paragraph(&p, at, lang::KEEP_FILES[l], a.width(), 3, INK);
-                        let bottom = a.bottom() - 38.;
+                        let bottom = a.bottom() - 32.;
                         if button(
                             ui,
-                            r(a.right() - 252., bottom, 120., 38.),
+                            r(a.right() - 238., bottom, 114., 32.),
                             lang::CANCEL_REMOVE[l],
                             false,
                         ) {
                             self.removing = None;
                         }
-                        if danger(ui, r(a.right() - 122., bottom, 122., 38.), lang::REMOVE[l]) {
+                        if danger(ui, r(a.right() - 114., bottom, 114., 32.), lang::REMOVE[l]) {
                             change = Some((row, true));
                             self.removing = None;
                         }
@@ -914,8 +937,8 @@ impl Console {
         } else {
             usize::from(if client { self.key } else { self.usb })
         };
-        let w = (152. * kinds.len() as f32).min(area.width());
-        if let Some(n) = segmented(ui, r(x, y - 5., w, 38.), &kinds, current)
+        let w = (140. * kinds.len() as f32).min(area.width());
+        if let Some(n) = segmented(ui, r(x, y, w, 32.), &kinds, current)
             && n != current
         {
             self.error.clear();
@@ -961,20 +984,20 @@ impl Console {
         };
         let mut enter = false;
         for (i, (t, value, hint)) in fields.into_iter().enumerate() {
-            let cy = y + 78. + i as f32 * 53.;
-            field_name(&p, pos2(x, cy), t, 120.);
+            let cy = y + 64. + i as f32 * 42.;
+            field_name(&p, pos2(x, cy), t, 112.);
             let resp = ui.put(
-                r(x + 128., cy - 19., area.width() - 130., 38.),
+                r(x + 120., cy - 16., area.width() - 122., 32.),
                 TextEdit::singleline(value)
-                    .font(FontId::proportional(16.))
-                    .hint_text(hint)
+                    .font(FontId::proportional(15.))
+                    .hint_text(RichText::new(hint).size(15.))
                     .desired_width(f32::INFINITY)
                     .frame(
                         Frame::new()
                             .fill(PAPER)
                             .stroke(Stroke::new(1., rgb(0xb7cbe0)))
                             .corner_radius(12)
-                            .inner_margin(vec2(12., 9.)),
+                            .inner_margin(vec2(11., 6.)),
                     ),
             );
             enter |= resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
@@ -990,16 +1013,15 @@ impl Console {
         } else {
             lang::QUEUES[self.lang.0]
         };
-        let bottom = y + if !client && self.usb { 231. } else { 177. };
-        p.add(Shape::galley(
-            pos2(x, bottom),
-            p.layout(note.into(), FontId::proportional(14.), MUTED, area.width()),
-            MUTED,
-        ));
+        let bottom = y + if !client && self.usb { 178. } else { 136. };
+        let note = p.layout(note.into(), FontId::proportional(14.), MUTED, area.width());
+        // The button keeps its place unless the note is long.
+        let below = bottom + note.size().y.max(34.) + 14.;
+        p.galley(pos2(x, bottom), note, MUTED);
         if self.worker.is_none()
             && (button(
                 ui,
-                r(x, bottom + 51., 145., 38.),
+                r(x, below, 145., 32.),
                 if client {
                     if self.key {
                         lang::KEY[self.lang.0]
@@ -1015,7 +1037,7 @@ impl Console {
             self.submit(ui.ctx());
         }
         if self.worker.is_some() {
-            label(&p, x, bottom + 67., lang::WAIT[self.lang.0], 14., MUTED);
+            label(&p, x, below + 16., lang::WAIT[self.lang.0], 14., MUTED);
         }
     }
     fn connections(&mut self, ui: &mut Ui, area: Rect) {
@@ -1026,7 +1048,7 @@ impl Console {
         if self.adding_link {
             if button(
                 ui,
-                r(area.right() - 128., y - 53., 128., 35.),
+                r(area.right() - 118., y - 41., 118., 30.),
                 lang::BACK_LINK[l],
                 false,
             ) || ui.input(|i| i.key_pressed(Key::Escape))
@@ -1037,26 +1059,26 @@ impl Console {
             }
             return;
         }
-        let bottom = area.bottom() - 35.;
-        if button(ui, r(x, bottom, 176., 38.), lang::PAIR_IN[l], true) {
+        let bottom = area.bottom() - 32.;
+        if button(ui, r(x, bottom, 184., 32.), lang::PAIR_IN[l], true) {
             self.pairing = pairing::Pairing::joining();
             self.navigate(Page::Guide);
             return;
         }
-        let add = r(x + 188., bottom, 162., 38.);
+        let add = r(x + 192., bottom, 160., 32.);
         if button(ui, add, lang::NEW_LINK[l], false) {
             self.adding_link = true;
             self.error.clear();
             return;
         }
-        if !self.use_rows(ui, r(x, y - 12., area.width(), area.height() - 42.), true) {
+        if !self.use_rows(ui, r(x, y - 4., area.width(), area.height() - 38.), true) {
             let c = area.center();
-            glyph(&p, c - vec2(0., 62.), Kind::Usb);
+            glyph(&p, c - vec2(0., 46.), Kind::Usb);
             p.text(
                 c,
                 Align2::CENTER_CENTER,
                 lang::NO_THEIRS[l],
-                FontId::proportional(18.),
+                FontId::proportional(16.),
                 INK,
             );
         }
@@ -1089,11 +1111,29 @@ impl eframe::App for Console {
     }
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         self.update_effect(frame);
+        self.fit(ui);
         self.render(ui);
         self.glyphs.cover(ui.ctx(), self.lang.0);
     }
 }
+/// How much larger everything is drawn in a window of this size. Text grows
+/// with a large window. In a small one the layout changes and text stays.
+fn growth(window: Vec2) -> f32 {
+    let fit = (window.x / SIZE[0]).min(window.y / SIZE[1]);
+    // Steps, because every size needs its own set of letters.
+    ((1. + (fit - 1.) / 2.).clamp(1., 1.4) * 20.).round() / 20.
+}
 impl Console {
+    fn fit(&mut self, ui: &Ui) {
+        let zoom = ui.ctx().zoom_factor();
+        // Ctrl with plus or minus changes the zoom. Keep that choice.
+        let own = zoom / self.growth;
+        let next = growth(ui.max_rect().size() * zoom);
+        if next != self.growth {
+            self.growth = next;
+            ui.ctx().set_zoom_factor(own * next);
+        }
+    }
     fn render(&mut self, ui: &mut Ui) {
         if let Some(result) = self.scan.as_ref().and_then(|r| r.try_recv().ok()) {
             self.scan = None;
@@ -1227,17 +1267,23 @@ impl Console {
             Stroke::new(1., Color32::from_white_alpha(185)),
             StrokeKind::Inside,
         );
-        let sidebar = if box_.width() < 860. { 202. } else { 226. };
-        let edge = box_.left() + 18.;
-        self.sidebar(ui, r(edge, box_.top() + 18., sidebar, box_.height() - 36.));
+        let rail = box_.width() < RAIL;
+        let sidebar = if rail { 52. } else { FULL };
+        let edge = box_.left() + 10.;
+        let side = r(edge, box_.top() + 10., sidebar, box_.height() - 20.);
+        // The language list needs the full width and then lies over the page.
+        let over = rail && self.choosing_language;
+        if !over {
+            self.sidebar(ui, side, rail);
+        }
         let paper = r(
-            edge + sidebar + 16.,
-            box_.top() + 18.,
-            box_.width() - sidebar - 52.,
-            box_.height() - 36.,
+            edge + sidebar + 10.,
+            box_.top() + 10.,
+            box_.width() - sidebar - 30.,
+            box_.height() - 20.,
         );
-        self.wall.pane(&p, box_, paper, 30, 216);
-        let a = paper.shrink2(vec2(31., 28.));
+        self.wall.pane(&p, box_, paper, 22, 216);
+        let a = paper.shrink2(vec2(22., 18.));
         let title = match self.page {
             Page::Home => lang::HOME[self.lang.0],
             Page::Local => lang::LOCAL[self.lang.0],
@@ -1247,22 +1293,35 @@ impl Console {
             Page::Appearance => lang::APPEARANCE[self.lang.0],
             Page::Guide => lang::GUIDE[self.lang.0],
         };
-        label(&p, a.left(), a.top() + 18., title, 29., INK);
+        label(&p, a.left(), a.top() + 14., title, 22., INK);
         let body = Rect::from_min_max(
-            a.min + vec2(0., 54.),
-            a.max - vec2(0., if self.error.is_empty() { 0. } else { 62. }),
+            a.min + vec2(0., 40.),
+            a.max - vec2(0., if self.error.is_empty() { 0. } else { 50. }),
         );
-        match self.page {
-            Page::Home => self.home(ui, body),
-            Page::Local | Page::Shared => self.list(ui, body),
-            Page::Client => self.connections(ui, body),
-            Page::Add => self.form(ui, body),
-            Page::Appearance => self.appearance(ui, body),
-            Page::Guide => self.pairing(ui, body),
+        // Lists scroll by themselves. These pages scroll when they do not fit.
+        let need = match self.page {
+            Page::Appearance => 350.,
+            Page::Add => 290.,
+            Page::Guide => 268.,
+            _ => 0.,
+        };
+        if body.height() < need {
+            ui.scope_builder(UiBuilder::new().max_rect(body), |ui| {
+                ScrollArea::vertical()
+                    .id_salt("page")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        let size = vec2(body.width(), need);
+                        let (area, _) = ui.allocate_exact_size(size, Sense::hover());
+                        self.page(ui, area);
+                    });
+            });
+        } else {
+            self.page(ui, body);
         }
         if !self.error.is_empty() {
             let red = rgb(0x9d1c31);
-            let strip = r(a.left(), a.bottom() - 48., a.width(), 48.);
+            let strip = r(a.left(), a.bottom() - 42., a.width(), 42.);
             let resp = ui
                 .interact(strip, ui.scope_id().with("error"), Sense::click())
                 .on_hover_cursor(CursorIcon::PointingHand);
@@ -1279,14 +1338,37 @@ impl Console {
                 p.line_segment([c - d, c + d], Stroke::new(1.8, red));
             }
             let text = p.with_clip_rect(strip);
-            let at = strip.min + vec2(14., 7.);
+            let at = strip.min + vec2(14., 4.);
             paragraph(&text, at, &self.error, strip.width() - 62., 2, red);
             if resp.on_hover_text(&self.error).clicked() {
                 self.error.clear();
             }
         }
+        if over {
+            let side = side.with_max_x(side.left() + FULL);
+            // Nothing below the list may react to a click on it.
+            ui.interact(side, ui.scope_id().with("languages"), Sense::click());
+            p.rect_filled(side, 22, rgb(0xc9defa));
+            self.sidebar(ui, side, false);
+        }
+    }
+    fn page(&mut self, ui: &mut Ui, body: Rect) {
+        match self.page {
+            Page::Home => self.home(ui, body),
+            Page::Local | Page::Shared => self.list(ui, body),
+            Page::Client => self.connections(ui, body),
+            Page::Add => self.form(ui, body),
+            Page::Appearance => self.appearance(ui, body),
+            Page::Guide => self.pairing(ui, body),
+        }
     }
 }
+/// The window in points. A laptop at 200 % has about 1280 x 670 of them.
+const SIZE: [f32; 2] = [860., 530.];
+const LEAST: [f32; 2] = [560., 450.];
+/// Width of the sidebar with names, and the window width that has room for it.
+const FULL: f32 = 200.;
+const RAIL: f32 = 800.;
 pub fn run(path: Option<&Path>) -> io::Result<()> {
     let dir = match path {
         Some(p) => p.to_path_buf(),
@@ -1317,13 +1399,15 @@ pub fn run(path: Option<&Path>) -> io::Result<()> {
     } else {
         None
     };
-    let size = [990., 690.];
+    let size = SIZE;
     #[cfg(feature = "visual-tests")]
-    let size = if std::env::var_os("YS_SMALL").is_some() {
-        [780., 590.]
-    } else {
-        size
-    };
+    let size = std::env::var("YS_SIZE")
+        .ok()
+        .and_then(|v| {
+            let (w, h) = v.split_once('x')?;
+            Some([w.parse().ok()?, h.parse().ok()?])
+        })
+        .unwrap_or(size);
     let opts = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
             .with_app_id("portripple")
@@ -1331,7 +1415,7 @@ pub fn run(path: Option<&Path>) -> io::Result<()> {
             .with_transparent(cfg!(any(target_os = "macos", target_os = "linux", windows)))
             .with_icon(app_icon())
             .with_inner_size(size)
-            .with_min_inner_size([780., 590.]),
+            .with_min_inner_size(LEAST),
         ..Default::default()
     };
     #[cfg(target_os = "linux")]
@@ -1350,10 +1434,13 @@ pub fn run(path: Option<&Path>) -> io::Result<()> {
 mod tests {
     use super::*;
     fn frame(c: &mut Console, events: Vec<Event>) {
+        frame_in(c, vec2(990., 690.), events)
+    }
+    fn frame_in(c: &mut Console, size: Vec2, events: Vec<Event>) {
         let ctx = c.ctx.clone();
         let mut output = ctx.run_ui(
             RawInput {
-                screen_rect: Some(r(0., 0., 990., 690.)),
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
                 events,
                 ..Default::default()
             },
@@ -1363,10 +1450,13 @@ mod tests {
         assert!(!output.shapes.is_empty());
     }
     fn click(c: &mut Console, x: f32, y: f32) {
-        let pos = pos2(x, y);
+        click_in(c, vec2(990., 690.), pos2(x, y))
+    }
+    fn click_in(c: &mut Console, size: Vec2, pos: Pos2) {
         for pressed in [true, false] {
-            frame(
+            frame_in(
                 c,
+                size,
                 vec![
                     Event::PointerMoved(pos),
                     Event::PointerButton {
@@ -1380,6 +1470,42 @@ mod tests {
         }
     }
     #[test]
+    fn text_grows_with_the_window_and_never_shrinks() {
+        assert_eq!(growth(LEAST.into()), 1.);
+        assert_eq!(growth(SIZE.into()), 1.);
+        // One long side alone gives no room for larger text.
+        assert_eq!(growth(vec2(1900., 530.)), 1.);
+        assert_eq!(growth(vec2(1290., 795.)), 1.25);
+        assert_eq!(growth(vec2(3840., 2100.)), 1.4);
+    }
+    #[test]
+    fn the_smallest_window_keeps_every_control() {
+        let t = tempfile::tempdir().unwrap();
+        let mut app = Console::new(&Context::default(), t.path().into());
+        app.lang = Lang(2);
+        let size = LEAST.into();
+        frame_in(&mut app, size, vec![]);
+        for (y, page) in [
+            (144., Page::Local),
+            (180., Page::Shared),
+            (238., Page::Client),
+            (274., Page::Guide),
+            (310., Page::Appearance),
+            (86., Page::Home),
+        ] {
+            click_in(&mut app, size, pos2(36., y));
+            assert!(app.page == page);
+            frame_in(&mut app, size, vec![]);
+        }
+        // The list of languages lies over the page, which must not react.
+        click_in(&mut app, size, pos2(36., 389.));
+        assert!(app.choosing_language);
+        frame_in(&mut app, size, vec![]);
+        click_in(&mut app, size, pos2(156., 119.));
+        assert_eq!(app.lang.0, 3);
+        assert!(!app.choosing_language && app.page == Page::Home);
+    }
+    #[test]
     fn disk_controls() {
         let t = tempfile::tempdir().unwrap();
         let d = tempfile::tempdir().unwrap();
@@ -1388,12 +1514,12 @@ mod tests {
         app.page = Page::Shared;
         app.lang = Lang(2);
         frame(&mut app, vec![]);
-        click(&mut app, 790., 202.);
+        click(&mut app, 819., 146.);
         assert!(app.shared[0].spec[1].starts_with("paused "));
         frame(&mut app, vec![]);
-        click(&mut app, 790., 202.);
+        click(&mut app, 819., 146.);
         assert_eq!(app.shared[0].volume, Some(crate::storage::Volume::Online));
-        click(&mut app, 890., 202.);
+        click(&mut app, 911., 146.);
         assert!(app.removing.is_some());
         frame(&mut app, vec![]);
         click(&mut app, 150., 500.);
@@ -1407,17 +1533,17 @@ mod tests {
         let mut app = Console::new(&Context::default(), dir.clone());
         app.lang = Lang(2);
         frame(&mut app, vec![]);
-        click(&mut app, 98., 192.);
+        click(&mut app, 98., 144.);
         assert!(app.page == Page::Local);
         app.navigate(Page::Shared);
         frame(&mut app, vec![]);
-        click(&mut app, 354., 627.);
+        click(&mut app, 300., 646.);
         assert!(app.page == Page::Add);
         frame(&mut app, vec![]);
-        click(&mut app, 502., 178.);
+        click(&mut app, 500., 132.);
         frame(&mut app, vec![Event::Text("office".to_string())]);
         assert_eq!(app.name, "office");
-        click(&mut app, 343., 345.);
+        click(&mut app, 314., 268.);
         for _ in 0..100 {
             frame(&mut app, vec![]);
             if app.worker.is_none() {
@@ -1428,31 +1554,31 @@ mod tests {
         assert!(app.page == Page::Shared, "{}", app.error);
         assert_eq!(app.shared.len(), 1);
         frame(&mut app, vec![]);
-        click(&mut app, 907., 161.);
+        click(&mut app, 931., 109.);
         assert!(model::grants(&dir).unwrap().is_empty());
-        click(&mut app, 78., 334.);
+        click(&mut app, 78., 238.);
         assert!(app.page == Page::Client);
         app.live.remote = vec![("lab".into(), "1050:0406".into(), true)];
         frame(&mut app, vec![]);
-        click(&mut app, 540., 625.);
+        click(&mut app, 512., 646.);
         assert!(app.adding_link);
         frame(&mut app, vec![]);
-        click(&mut app, 860., 65.);
+        click(&mut app, 899., 42.);
         assert!(!app.adding_link);
-        click(&mut app, 77., 383.);
+        click(&mut app, 77., 274.);
         assert!(app.page == Page::Guide);
-        click(&mut app, 85., 432.);
+        click(&mut app, 85., 310.);
         assert!(app.page == Page::Appearance);
         #[cfg(target_os = "linux")]
         {
             frame(&mut app, vec![]);
-            click(&mut app, 670., 157.);
+            click(&mut app, 607., 108.);
             assert!(Finish::load(&dir).live);
-            click(&mut app, 350., 157.);
+            click(&mut app, 315., 108.);
             assert!(!Finish::load(&dir).live);
         }
         frame(&mut app, vec![]);
-        click(&mut app, 350., 296.);
+        click(&mut app, 315., 220.);
         assert!(!Finish::load(&dir).liquid);
         fs::remove_file(dir.join("appearance")).unwrap();
         for i in 0..NAMES.len() {
@@ -1472,13 +1598,11 @@ mod tests {
         }
         for i in (0..NAMES.len()).chain([0]) {
             frame(&mut app, vec![]);
-            click(&mut app, 112., 581.);
+            click(&mut app, 112., 629.);
             frame(&mut app, vec![]);
             assert!(app.choosing_language);
-            let step = 390. / 8.;
-            let step = f32::min(step, 48.);
-            let at = vec2((i % 2) as f32 * 95., (i / 2) as f32 * step);
-            click(&mut app, 80. + at.x, 128. + at.y);
+            let at = vec2((i % 2) as f32 * 96., (i / 2) as f32 * 36.);
+            click(&mut app, 60. + at.x, 83. + at.y);
             assert!(!app.choosing_language);
             assert_eq!(app.lang.0, i);
             assert_eq!(Lang::load(&dir).0, i);

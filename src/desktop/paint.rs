@@ -272,6 +272,8 @@ pub fn entry_glyph(p: &Painter, c: Pos2, folder: bool) {
         }
     }
 }
+/// Device pictures are drawn on a tile of 46 points and shown at 36.
+const GLYPH: f32 = 36. / 46.;
 pub fn glyph(p: &Painter, c: Pos2, kind: Kind) {
     let color = match kind {
         Kind::Key => 0x1552a7,
@@ -282,12 +284,17 @@ pub fn glyph(p: &Painter, c: Pos2, kind: Kind) {
         _ => 0x546e91,
     };
     let ink = rgb(color);
-    let pt = |x, y| c + vec2(x, y);
-    let boxy = |x, y, w, h, rad, color| {
-        p.rect_filled(Rect::from_center_size(pt(x, y), vec2(w, h)), rad, color);
+    let pt = |x, y| c + vec2(x, y) * GLYPH;
+    let boxy = |x, y, w, h, rad: u8, color| {
+        let rad = f32::from(rad) * GLYPH;
+        p.rect_filled(
+            Rect::from_center_size(pt(x, y), vec2(w, h) * GLYPH),
+            rad,
+            color,
+        );
     };
     let line = |a, b| {
-        p.line_segment([a, b], Stroke::new(2., ink));
+        p.line_segment([a, b], Stroke::new(2. * GLYPH, ink));
     };
     boxy(0., 0., 46., 46., 14, ink.gamma_multiply(0.095));
     match kind {
@@ -298,8 +305,8 @@ pub fn glyph(p: &Painter, c: Pos2, kind: Kind) {
             }
             boxy(0., 5., 21., 24., 6, INK);
             boxy(0., 4., 21., 24., 6, rgb(0x224878));
-            p.circle_stroke(c, 5., Stroke::new(2.6, rgb(0xffcd68)));
-            p.circle_filled(pt(0., 12.), 2.4, rgb(0xd9eaff));
+            p.circle_stroke(c, 5. * GLYPH, Stroke::new(2.6 * GLYPH, rgb(0xffcd68)));
+            p.circle_filled(pt(0., 12.), 2.4 * GLYPH, rgb(0xd9eaff));
         }
         Kind::Power => {
             p.add(Shape::convex_polygon(
@@ -337,7 +344,7 @@ pub fn glyph(p: &Painter, c: Pos2, kind: Kind) {
                         pt(a.cos() * 10., a.sin() * 10. - 2.)
                     })
                     .collect(),
-                Stroke::new(2., ink),
+                Stroke::new(2. * GLYPH, ink),
             ));
         }
         Kind::Printer => {
@@ -350,7 +357,7 @@ pub fn glyph(p: &Painter, c: Pos2, kind: Kind) {
         Kind::Drive => {
             boxy(0., 0., 28., 23., 5, ink);
             boxy(0., 5., 23., 6., 3, PAPER);
-            p.circle_filled(pt(7., 5.), 1.7, ink);
+            p.circle_filled(pt(7., 5.), 1.7 * GLYPH, ink);
         }
         Kind::Usb => {
             boxy(0., -10., 13., 9., 2, ink);

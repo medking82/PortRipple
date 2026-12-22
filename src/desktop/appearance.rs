@@ -193,7 +193,7 @@ impl Console {
                 MUTED,
             );
         };
-        label(&p, x, y + 13., lang::SOURCE[i], 17., INK);
+        label(&p, x, y + 8., lang::SOURCE[i], 16., INK);
         #[cfg(target_os = "linux")]
         let live = self.finish.live;
         #[cfg(not(target_os = "linux"))]
@@ -209,8 +209,8 @@ impl Console {
         } else {
             usize::from(self.finish.desktop)
         };
-        let w = (158. * sources.len() as f32).min(a.width());
-        if let Some(n) = segmented(ui, r(x, y + 38., w, 38.), &sources, current) {
+        let w = (146. * sources.len() as f32).min(a.width());
+        if let Some(n) = segmented(ui, r(x, y + 24., w, 32.), &sources, current) {
             self.finish.desktop = n == 1;
             #[cfg(target_os = "linux")]
             {
@@ -229,19 +229,19 @@ impl Console {
                 } else {
                     lang::LIVE_NOTE[i]
                 },
-                89.,
+                64.,
             );
         } else if self.finish.desktop {
-            note(lang::WALLNOTE[i], 89.);
+            note(lang::WALLNOTE[i], 64.);
         }
         #[cfg(not(target_os = "linux"))]
         if self.finish.desktop {
-            note(lang::SYSNOTE[i], 89.);
+            note(lang::SYSNOTE[i], 64.);
         }
-        label(&p, x, y + 155., lang::MATERIAL[i], 17., INK);
+        label(&p, x, y + 120., lang::MATERIAL[i], 16., INK);
         if let Some(n) = segmented(
             ui,
-            r(x, y + 178., 316., 38.),
+            r(x, y + 136., 292., 32.),
             &[lang::FROSTED[i], lang::LIQUID[i]],
             usize::from(self.finish.liquid),
         ) {
@@ -253,11 +253,11 @@ impl Console {
             } else {
                 lang::FROSTNOTE[i]
             },
-            229.,
+            176.,
         );
-        label(&p, x, y + 294., lang::STRENGTH[i], 17., INK);
+        label(&p, x, y + 232., lang::STRENGTH[i], 16., INK);
         ui.scope_builder(
-            UiBuilder::new().max_rect(r(x, y + 320., a.width(), 38.)),
+            UiBuilder::new().max_rect(r(x, y + 246., a.width(), 30.)),
             |ui| {
                 ui.spacing_mut().slider_width = a.width() - 95.;
                 ui.spacing_mut().interact_size.y = 26.;
@@ -290,10 +290,10 @@ impl Console {
                 });
             },
         );
-        self.update.draw(ui, r(x, y + 365., 284., 36.), i);
+        self.update.draw(ui, r(x, y + 284., 264., 32.), i);
         if button(
             ui,
-            r(a.right() - 136., y + 365., 136., 36.),
+            r(a.right() - 136., y + 284., 136., 32.),
             lang::QUIT[i],
             false,
         ) {
@@ -301,11 +301,11 @@ impl Console {
             self.ctx.send_viewport_cmd(ViewportCommand::Close);
         }
         let name = lang::AUTO_CHECK[i];
-        let row = r(x, y + 411., 284., 30.);
-        label(&p, x, row.center().y, name, 15., INK);
+        let row = r(x, y + 322., 264., 28.);
+        label(&p, x, row.center().y, name, 14., INK);
         if switch(
             ui,
-            r(row.right() - 46., row.top() + 2., 46., 26.),
+            r(row.right() - 46., row.top() + 1., 46., 26.),
             "update",
             name,
             self.finish.check,

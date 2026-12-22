@@ -215,47 +215,47 @@ impl Console {
                     ui.spacing_mut().item_spacing.y = 0.;
                     for (i, u) in uses.iter().enumerate() {
                         let (rect, response) = ui.allocate_exact_size(
-                            vec2(ui.available_width(), if wide { 73. } else { 66. }),
+                            vec2(ui.available_width(), if wide { 54. } else { 52. }),
                             Sense::hover(),
                         );
                         if !ui.is_rect_visible(rect) {
                             continue;
                         }
                         let p = ui.painter().clone();
-                        let (cy, end) = (rect.center().y, rect.right() - 8.);
-                        let x = rect.left() + 60.;
+                        let (cy, end) = (rect.center().y, rect.right() - 4.);
+                        let x = rect.left() + 48.;
                         if i > 0 {
                             rule(&p, x, end, rect.top());
                         }
-                        glyph(&p, pos2(rect.left() + 24., cy), u.kind);
+                        glyph(&p, pos2(rect.left() + 20., cy), u.kind);
                         let label = match &u.act {
                             Act::None => "",
                             Act::Stop(_) => lang::STOP[l],
                             Act::Open(link) if link.kind != pair::Kind::Folder => lang::START[l],
                             _ => lang::FILES_OPEN[l],
                         };
-                        let b = if wide { 104. } else { 84. };
+                        let b = if wide { 96. } else { 78. };
                         let room = end - x - if label.is_empty() { 0. } else { b + 10. };
                         let detail = if wide { &u.detail } else { &u.place };
-                        line(&p, x, cy - 11., &u.title, 17., room, INK);
+                        line(&p, x, cy - 10., &u.title, 16., room, INK);
                         let (color, state) = if u.online {
                             (GREEN, lang::CONNECTED[l])
                         } else {
                             (MUTED, lang::OFFLINE[l])
                         };
                         if wide || label.is_empty() || u.online {
-                            p.circle_filled(pos2(x + 4., cy + 13.), 4., color);
+                            p.circle_filled(pos2(x + 4., cy + 11.), 4., color);
                             let text = if wide || !u.online {
                                 format!("{state}    {detail}")
                             } else {
                                 detail.clone()
                             };
-                            line(&p, x + 15., cy + 13., &text, 14., room - 15., color);
+                            line(&p, x + 15., cy + 11., &text, 14., room - 15., color);
                         } else {
-                            line(&p, x, cy + 13., detail, 14., room, MUTED);
+                            line(&p, x, cy + 11., detail, 14., room, MUTED);
                         }
                         response.on_hover_text(format!("{}\n{}", u.title, u.detail));
-                        let at = r(end - b, cy - 17., b, 34.);
+                        let at = r(end - b, cy - 15., b, 30.);
                         ui.push_id((i, wide), |ui| {
                             if !label.is_empty() && button(ui, at, label, false) {
                                 act = u.act.clone();
@@ -281,11 +281,11 @@ impl Console {
         let l = self.lang.0;
         let p = ui.painter().clone();
         // Side by side, or one above the other in a small window.
-        let columns = a.width() >= 600.;
+        let columns = a.width() >= 560.;
         let (left, right) = if columns {
-            let w = (a.width() - 36.) / 2.;
+            let w = (a.width() - 30.) / 2.;
             (r(a.left(), a.top(), w, a.height()), {
-                r(a.left() + w + 36., a.top(), w, a.height())
+                r(a.left() + w + 30., a.top(), w, a.height())
             })
         } else {
             let h = (a.height() - 22.) / 2.;
@@ -309,22 +309,22 @@ impl Console {
             line(
                 &p,
                 area.left(),
-                area.top() + 10.,
+                area.top() + 8.,
                 title,
-                17.,
+                16.,
                 area.width(),
                 INK,
             );
-            let y = area.bottom() - 36.;
+            let y = area.bottom() - 32.;
             let mut x = area.left();
             if !action.is_empty() {
-                if button(ui, r(x, y, 126., 36.), action, true) {
+                if button(ui, r(x, y, 108., 32.), action, true) {
                     go = Some(Page::Local);
                 }
-                x += 136.;
+                x += 116.;
             }
-            let w = (area.right() - x).min(176.);
-            if button(ui, r(x, y, w, 36.), pairing, action.is_empty()) {
+            let w = (area.right() - x).min(188.);
+            if button(ui, r(x, y, w, 32.), pairing, action.is_empty()) {
                 self.pairing = if action.is_empty() {
                     pairing::Pairing::joining()
                 } else {
@@ -333,13 +333,13 @@ impl Console {
                 go = Some(Page::Guide);
             }
         }
-        let rows = |a: Rect| Rect::from_min_max(a.min + vec2(0., 30.), a.max - vec2(0., 46.));
+        let rows = |a: Rect| Rect::from_min_max(a.min + vec2(0., 22.), a.max - vec2(0., 40.));
         if !self.use_rows(ui, rows(right), false) {
-            let at = rows(right).min + vec2(0., 14.);
+            let at = rows(right).min + vec2(0., 8.);
             paragraph(&p, at, lang::NO_THEIRS[l], right.width(), 3, MUTED);
         }
         if self.shared.is_empty() {
-            let at = rows(left).min + vec2(0., 14.);
+            let at = rows(left).min + vec2(0., 8.);
             paragraph(&p, at, lang::NONE[l], left.width(), 3, MUTED);
         }
         ui.scope_builder(UiBuilder::new().max_rect(rows(left)), |ui| {
@@ -350,7 +350,7 @@ impl Console {
                     ui.spacing_mut().item_spacing.y = 0.;
                     for (i, row) in self.shared.iter().enumerate() {
                         let (rect, _) =
-                            ui.allocate_exact_size(vec2(ui.available_width(), 66.), Sense::hover());
+                            ui.allocate_exact_size(vec2(ui.available_width(), 52.), Sense::hover());
                         if !ui.is_rect_visible(rect) {
                             continue;
                         }
@@ -359,13 +359,13 @@ impl Console {
                         if response.hovered() {
                             p.rect_filled(rect, 14, Color32::from_white_alpha(150));
                         }
-                        let (cy, end) = (rect.center().y, rect.right() - 8.);
-                        let x = rect.left() + 60.;
+                        let (cy, end) = (rect.center().y, rect.right() - 4.);
+                        let x = rect.left() + 48.;
                         if i > 0 {
                             rule(&p, x, end, rect.top());
                         }
-                        glyph(&p, pos2(rect.left() + 24., cy), row.kind);
-                        line(&p, x, cy - 11., &row.title, 17., end - x, INK);
+                        glyph(&p, pos2(rect.left() + 20., cy), row.kind);
+                        line(&p, x, cy - 10., &row.title, 16., end - x, INK);
                         use crate::storage::Volume;
                         let peers = self.live.clients.get(&row.title);
                         let (state, color) = match row.volume {
@@ -384,8 +384,8 @@ impl Console {
                                 None => (lang::IDLE[l].into(), MUTED),
                             },
                         };
-                        p.circle_filled(pos2(x + 4., cy + 13.), 4., color);
-                        line(&p, x + 15., cy + 13., &state, 14., end - x - 15., color);
+                        p.circle_filled(pos2(x + 4., cy + 11.), 4., color);
+                        line(&p, x + 15., cy + 11., &state, 14., end - x - 15., color);
                         let tip = format!("{}\n{}", row.title, describe(row, l));
                         if response.on_hover_text(tip).clicked() {
                             go = Some(Page::Shared);

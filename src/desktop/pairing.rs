@@ -70,9 +70,9 @@ impl Console {
             }
         }
         let ways = [lang::PAIR_OUT[l], lang::PAIR_IN[l]];
-        let w = 460f32.min(a.width());
+        let w = 420f32.min(a.width());
         let now = usize::from(self.pairing.join);
-        if let Some(n) = segmented(ui, r(a.left(), a.top() - 5., w, 38.), &ways, now)
+        if let Some(n) = segmented(ui, r(a.left(), a.top(), w, 32.), &ways, now)
             && n != now
         {
             self.error.clear();
@@ -82,16 +82,16 @@ impl Console {
                 ..Pairing::default()
             };
         }
-        let body = Rect::from_min_max(a.min + vec2(0., 62.), a.max);
+        let body = Rect::from_min_max(a.min + vec2(0., 48.), a.max);
         if self.pairing.join {
             self.join(ui, body);
         } else {
             self.allow(ui, body);
         }
-        let link = r(a.left(), a.bottom() - 35., 214., 38.);
+        let link = r(a.left(), a.bottom() - 32., 200., 32.);
         let guide = "https://github.com/medking82/PortRipple#pairing";
         self.copy_button(ui, link, lang::COPYGUIDE[l], guide.into());
-        let x = link.right() + 18.;
+        let x = link.right() + 14.;
         let p = ui.painter();
         let font = FontId::proportional(14.);
         let note = p.layout(lang::P_TRUST[l].into(), font, MUTED, a.right() - x);
@@ -108,22 +108,22 @@ impl Console {
     /// The number and the title. Returns the place for the controls.
     fn step(&self, ui: &Ui, a: Rect, n: usize, title: &str) -> Rect {
         let p = ui.painter();
-        let c = a.min + vec2(15., 12. + n as f32 * 104.);
+        let c = a.min + vec2(13., 13. + n as f32 * 84.);
         if n > 0 {
             p.line_segment(
-                [c - vec2(0., 83.), c - vec2(0., 21.)],
+                [c - vec2(0., 66.), c - vec2(0., 18.)],
                 Stroke::new(2., rgb(0xa9c4e2)),
             );
         }
-        p.circle(c, 15., PAPER, Stroke::new(1.5, BLUE));
+        p.circle(c, 13., PAPER, Stroke::new(1.5, BLUE));
         p.text(
             c,
             Align2::CENTER_CENTER,
             n + 1,
-            FontId::new(15., FontFamily::Name("display".into())),
+            FontId::new(14.5, FontFamily::Name("display".into())),
             BLUE,
         );
-        self.heading(ui, a.with_min_x(a.left() + 46.), c.y, title)
+        self.heading(ui, a.with_min_x(a.left() + 38.), c.y, title)
     }
     /// A title that gets smaller instead of leaving the page.
     fn heading(&self, ui: &Ui, a: Rect, y: f32, title: &str) -> Rect {
@@ -132,47 +132,47 @@ impl Console {
             let font = FontId::new(size, FontFamily::Name("display".into()));
             p.layout_no_wrap(title.to_owned(), font, INK)
         };
-        let mut text = lay(17.);
+        let mut text = lay(16.);
         if text.size().x > a.width() {
-            text = lay((17. * a.width() / text.size().x).max(11.));
+            text = lay((16. * a.width() / text.size().x).max(11.));
         }
         p.galley(pos2(a.left(), y - text.size().y / 2.), text, INK);
-        r(a.left(), y + 21., a.width(), 40.)
+        r(a.left(), y + 17., a.width(), 32.)
     }
     /// The code, large enough to read from across a desk.
     fn code(&mut self, ui: &mut Ui, at: Rect) {
         let code = self.pairing.code.clone();
-        let area = r(at.left(), at.top(), at.width(), 64.);
+        let area = r(at.left(), at.top(), at.width(), 52.);
         let p = ui.painter().clone();
         let edge = Stroke::new(1., rgb(0xcbd9ea));
         p.rect(area, 14, rgb(0xe9f0f9), edge, StrokeKind::Inside);
-        let room = area.width() - 154.;
+        let room = area.width() - 142.;
         let lay = |size| {
             let font = FontId::new(size, FontFamily::Name("display".into()));
             p.layout_no_wrap(code.clone(), font, INK)
         };
-        let mut text = lay(24.);
+        let mut text = lay(22.);
         if text.size().x > room {
-            text = lay(24. * room / text.size().x);
+            text = lay(22. * room / text.size().x);
         }
         let y = area.center().y - text.size().y / 2.;
-        p.galley(pos2(area.left() + 18., y), text, INK);
-        let b = r(area.right() - 118., area.center().y - 19., 106., 38.);
+        p.galley(pos2(area.left() + 16., y), text, INK);
+        let b = r(area.right() - 112., area.center().y - 16., 102., 32.);
         self.copy_button(ui, b, lang::COPY_CODE[self.lang.0], code);
     }
     fn paste(&mut self, ui: &mut Ui, at: Rect, hint: &str) {
         ui.put(
             at,
             TextEdit::singleline(&mut self.pairing.typed)
-                .font(FontId::proportional(17.))
-                .hint_text(hint)
+                .font(FontId::proportional(15.))
+                .hint_text(RichText::new(hint).size(15.))
                 .desired_width(f32::INFINITY)
                 .frame(
                     Frame::new()
                         .fill(PAPER)
                         .stroke(Stroke::new(1., rgb(0xb7cbe0)))
                         .corner_radius(12)
-                        .inner_margin(vec2(12., 9.)),
+                        .inner_margin(vec2(11., 6.)),
                 ),
         );
     }
@@ -186,7 +186,7 @@ impl Console {
             .collect();
         let at = self.step(ui, a, 0, lang::P_CHOOSE[l]);
         if shares.is_empty() {
-            if button(ui, r(at.left(), at.top(), 180., 38.), lang::PLUS[l], true) {
+            if button(ui, r(at.left(), at.top(), 160., 32.), lang::PLUS[l], true) {
                 self.navigate(Page::Add);
                 return;
             }
@@ -196,10 +196,10 @@ impl Console {
             if share.is_none() {
                 share = shares.first().cloned();
             }
-            let place = r(at.left(), at.top(), (at.width() - 162.).min(300.), 38.);
+            let place = r(at.left(), at.top(), (at.width() - 150.).min(280.), 32.);
             ui.scope_builder(UiBuilder::new().max_rect(place), |ui| {
-                ui.spacing_mut().interact_size.y = 38.;
-                ui.spacing_mut().button_padding = vec2(12., 8.);
+                ui.spacing_mut().interact_size.y = 32.;
+                ui.spacing_mut().button_padding = vec2(11., 6.);
                 let v = &mut ui.visuals_mut().widgets;
                 for w in [&mut v.inactive, &mut v.hovered, &mut v.active, &mut v.open] {
                     w.weak_bg_fill = PAPER;
@@ -226,7 +226,7 @@ impl Console {
                     ..Pairing::default()
                 };
             }
-            let go = r(place.right() + 12., at.top(), 150., 38.);
+            let go = r(place.right() + 10., at.top(), 140., 32.);
             if self.pairing.job.is_none()
                 && button(ui, go, lang::P_NEW[l], self.pairing.code.is_empty())
                 && let Some(name) = share
@@ -251,25 +251,25 @@ impl Console {
         if !self.pairing.code.is_empty() {
             let at = self.step(ui, a, 1, lang::P_INVITE[l]);
             self.code(ui, at);
-            let y = at.top() + 86.;
+            let y = at.top() + 70.;
             let p = ui.painter();
             p.circle_filled(pos2(at.left() + 5., y), 4., BLUE);
-            label(p, at.left() + 18., y, lang::IDLE[l], 15., MUTED);
+            label(p, at.left() + 18., y, lang::IDLE[l], 14., MUTED);
         } else if let Some(peer) = &self.pairing.peer {
             let green = rgb(0x087444);
             let text = lang::P_ALLOWED[l].replace("{}", peer);
-            let y = at.bottom() + 34.;
+            let y = at.bottom() + 28.;
             let p = ui.painter();
             p.circle_filled(pos2(at.left() + 6., y), 5., green);
-            label(p, at.left() + 22., y, &text, 18., green);
+            label(p, at.left() + 22., y, &text, 16., green);
         }
     }
     fn join(&mut self, ui: &mut Ui, a: Rect) {
         let l = self.lang.0;
         let at = self.heading(ui, a, a.top() + 12., lang::P_PASTE[l]);
-        let field = at.with_max_x((at.right() - 146.).min(at.left() + 440.));
+        let field = at.with_max_x((at.right() - 138.).min(at.left() + 440.));
         self.paste(ui, field, "me@192.168.1.20/XXXX-XXXX-XXXX");
-        let go = r(field.right() + 10., at.top(), 136., 40.);
+        let go = r(field.right() + 10., at.top(), 128., 32.);
         if self.pairing.job.is_some() {
             fitted(ui.painter(), go, lang::CONNECTING[l], MUTED);
             return;
