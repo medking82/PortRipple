@@ -22,15 +22,6 @@ fn bad() -> io::Error {
 fn dir() -> io::Result<PathBuf> {
     crate::profile::default_dir()
 }
-fn create(path: &Path) -> io::Result<()> {
-    let mut builder = fs::DirBuilder::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
-    }
-    builder.recursive(true).create(path)
-}
 fn atomic(path: &Path, mut source: impl Read, executable: bool) -> io::Result<()> {
     let mut next = tempfile::NamedTempFile::new_in(path.parent().ok_or_else(bad)?)?;
     io::copy(&mut source, &mut next)?;
@@ -71,7 +62,7 @@ fn install(base: &Path, rollback: bool, apply: bool) -> io::Result<Value> {
         std::env::current_exe()?
     };
     let _guard = if apply {
-        create(bin.parent().unwrap())?;
+        crate::private_dir(bin.parent().unwrap())?;
         Some(crate::lease(base, "agent-install")?)
     } else {
         None
@@ -132,12 +123,12 @@ fn pools(base: &Path) -> io::Result<Value> {
             {
                 out.insert(
                     name.to_owned(),
-                    json!(
-                        load_pool(name)?
-                            .split(',')
-                            .map(str::trim)
-                            .collect::<Vec<_>>()
-                    ),
+                    match load_pool(name) {
+                        Ok(hosts) => {
+                            json!(hosts.split(',').map(str::trim).collect::<Vec<_>>())
+                        }
+                        Err(_) => json!({"error":"Unreadable pool. Save it again"}),
+                    },
                 );
             }
         }
@@ -272,7 +263,7 @@ fn execute(op: &Op, args: &JsonObject, allow: bool) -> io::Result<Value> {
             let hosts = get("hosts")?;
             validate(hosts)?;
             if apply {
-                create(&base)?;
+                crate::private_dir(&base)?;
                 atomic(&path, hosts.as_bytes(), false)?;
             }
             json!({"pool":name,"hosts":hosts,"reference":format!("@{name}"),"effective":"next_start"})
@@ -281,7 +272,7 @@ fn execute(op: &Op, args: &JsonObject, allow: bool) -> io::Result<Value> {
             let name = get("name")?;
             let spec = get("spec")?.split_whitespace().collect::<Vec<_>>();
             if apply {
-                create(&base)?;
+                crate::private_dir(&base)?;
                 shares::add(&base, name, &spec)?;
             } else {
                 shares::preview(&base, name, &spec)?;

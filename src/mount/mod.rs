@@ -4,7 +4,7 @@ mod fs;
 mod native;
 use dav_server::{DavHandler, DavMethodSet, memls::MemLs};
 use hyper::{Request, Response, body::Incoming, server::conn::http1, service::service_fn};
-use hyper_util::rt::TokioIo;
+use hyper_util::rt::{TokioIo, TokioTimer};
 use std::{io, sync::Arc, time::Duration};
 
 #[cfg(not(target_os = "macos"))]
@@ -13,7 +13,10 @@ pub fn start(host: &str) -> io::Result<()> {
         io::BufRead,
         process::{Command, Stdio},
     };
-    let host = crate::alias(host)?;
+    let host = checked(host)?;
+    if reopen(host)? {
+        return Ok(());
+    }
     let mut cmd = Command::new(std::env::current_exe()?);
     #[cfg(windows)]
     {
@@ -38,6 +41,35 @@ pub fn start(host: &str) -> io::Result<()> {
             "Cannot mount share. Check SSH pairing and the system WebDAV client.",
         ))
     }
+}
+#[cfg(not(target_os = "macos"))]
+fn record(host: &str) -> io::Result<std::path::PathBuf> {
+    Ok(crate::profile::default_dir()?.join(format!("mount-{host}.url")))
+}
+/// Shows the volume a running worker already serves, so mounting twice does
+/// not add a second volume. False when a new worker should start.
+#[cfg(not(target_os = "macos"))]
+fn reopen(host: &str) -> io::Result<bool> {
+    let dir = crate::profile::default_dir()?;
+    crate::private_dir(&dir)?;
+    // A worker takes a few seconds to notice that its volume was ejected.
+    for _ in 0..24 {
+        match crate::lease(&dir, &format!("mount-{host}")) {
+            Ok(_) => return Ok(false),
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
+            Err(e) => return Err(e),
+        }
+        if let Ok(volume) = std::fs::read_to_string(record(host)?)
+            && native::mounted(&volume)
+        {
+            native::reveal(&volume);
+            return Ok(true);
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    Err(io::Error::other(
+        "This share is still being mounted. Try again.",
+    ))
 }
 /// On macOS a mount is a per-user LaunchAgent: launchd starts it at login and
 /// restarts its worker after a failure. Ejecting the volume stops it until
@@ -215,6 +247,12 @@ fn checked(host: &str) -> io::Result<&str> {
 }
 fn serve(host: &str) -> io::Result<()> {
     let host = checked(host)?;
+    #[cfg(not(target_os = "macos"))]
+    let _owner = {
+        let dir = crate::profile::default_dir()?;
+        crate::private_dir(&dir)?;
+        crate::lease(&dir, &format!("mount-{host}"))?
+    };
     let mut wait = Duration::from_secs(5);
     let writable = loop {
         match crate::storage::remote(host, "list", "", std::path::Path::new("")) {
@@ -251,54 +289,17 @@ fn serve(host: &str) -> io::Result<()> {
         builder = builder.locksystem(MemLs::new());
     }
     let handler = builder.build_handler();
-    rt.spawn(async move {
-        let Ok(listener) = tokio::net::TcpListener::from_std(listener) else {
-            return;
-        };
-        let limit = Arc::new(tokio::sync::Semaphore::new(16));
-        while let Ok((stream, _)) = listener.accept().await {
-            let Ok(permit) = limit.clone().try_acquire_owned() else {
-                continue;
-            };
-            let handler = handler.clone();
-            let prefix = prefix.clone();
-            tokio::spawn(async move {
-                let _permit = permit;
-                let service = service_fn(move |req: Request<Incoming>| {
-                    let handler = handler.clone();
-                    let method = req.method().clone();
-                    let ok = allowed(&req, &prefix, port);
-                    async move {
-                        let resp = if req.method() == hyper::Method::OPTIONS
-                            && req.uri().path() == "/"
-                            && !req.headers().contains_key("origin")
-                        {
-                            Response::builder()
-                                .header("DAV", "1, 2")
-                                .header("MS-Author-Via", "DAV")
-                                .body(dav_server::body::Body::empty())
-                                .unwrap()
-                        } else if ok {
-                            handler.handle(req).await
-                        } else {
-                            Response::builder()
-                                .status(403)
-                                .body(dav_server::body::Body::empty())
-                                .unwrap()
-                        };
-                        if std::env::var_os("PORTRIPPLE_TRACE_MOUNT").is_some() {
-                            eprintln!("DAV {method} {}", resp.status());
-                        }
-                        Ok::<_, std::convert::Infallible>(resp)
-                    }
-                });
-                let _ = http1::Builder::new()
-                    .serve_connection(TokioIo::new(stream), service)
-                    .await;
-            });
-        }
-    });
+    rt.spawn(connections(listener, handler, prefix, port, IDLE));
     let volume = native::attach(host, &url, writable)?;
+    #[cfg(not(target_os = "macos"))]
+    {
+        use std::io::Write;
+        // The mount address is a capability. NamedTempFile keeps it private.
+        let file = record(host)?;
+        let mut next = tempfile::NamedTempFile::new_in(file.parent().ok_or_else(crate::invalid)?)?;
+        write!(next, "{volume}")?;
+        next.persist(file).map_err(|e| e.error)?;
+    }
     println!("READY");
     loop {
         std::thread::sleep(Duration::from_secs(8));
@@ -306,7 +307,72 @@ fn serve(host: &str) -> io::Result<()> {
             break;
         }
     }
+    #[cfg(not(target_os = "macos"))]
+    let _ = std::fs::remove_file(record(host)?);
     Ok(())
+}
+/// Closes a connection that sends no request for this long. Any local process
+/// can open the port, so idle peers must not use up the connection limit.
+const IDLE: Duration = Duration::from_secs(60);
+async fn connections(
+    listener: std::net::TcpListener,
+    handler: DavHandler,
+    prefix: String,
+    port: u16,
+    idle: Duration,
+) {
+    let Ok(listener) = tokio::net::TcpListener::from_std(listener) else {
+        return;
+    };
+    let limit = Arc::new(tokio::sync::Semaphore::new(64));
+    loop {
+        let Ok((stream, _)) = listener.accept().await else {
+            // One failed accept must not take the volume down.
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            continue;
+        };
+        let Ok(permit) = limit.clone().try_acquire_owned() else {
+            continue;
+        };
+        let handler = handler.clone();
+        let prefix = prefix.clone();
+        tokio::spawn(async move {
+            let _permit = permit;
+            let service = service_fn(move |req: Request<Incoming>| {
+                let handler = handler.clone();
+                let method = req.method().clone();
+                let ok = allowed(&req, &prefix, port);
+                async move {
+                    let resp = if req.method() == hyper::Method::OPTIONS
+                        && req.uri().path() == "/"
+                        && !req.headers().contains_key("origin")
+                    {
+                        Response::builder()
+                            .header("DAV", "1, 2")
+                            .header("MS-Author-Via", "DAV")
+                            .body(dav_server::body::Body::empty())
+                            .unwrap()
+                    } else if ok {
+                        handler.handle(req).await
+                    } else {
+                        Response::builder()
+                            .status(403)
+                            .body(dav_server::body::Body::empty())
+                            .unwrap()
+                    };
+                    if std::env::var_os("PORTRIPPLE_TRACE_MOUNT").is_some() {
+                        eprintln!("DAV {method} {}", resp.status());
+                    }
+                    Ok::<_, std::convert::Infallible>(resp)
+                }
+            });
+            let _ = http1::Builder::new()
+                .timer(TokioTimer::new())
+                .header_read_timeout(idle)
+                .serve_connection(TokioIo::new(stream), service)
+                .await;
+        });
+    }
 }
 fn allowed<B>(req: &Request<B>, prefix: &str, port: u16) -> bool {
     let h = req.headers();
@@ -336,4 +402,28 @@ fn capability_is_scoped() {
     web.headers_mut()
         .insert("origin", "https://example.org".parse().unwrap());
     assert!(!allowed(&web, "/secret/share", 3210));
+}
+#[test]
+fn idle_connections_are_closed() {
+    use std::io::{Read, Write};
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let handler = DavHandler::builder().build_handler();
+    let idle = Duration::from_millis(300);
+    rt.spawn(connections(listener, handler, "/x".into(), port, idle));
+    // One peer never sends a request; the other goes quiet after its first.
+    for request in ["", "OPTIONS / HTTP/1.1\r\nHost: a\r\n\r\n"] {
+        let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        s.write_all(request.as_bytes()).unwrap();
+        let mut answer = String::new();
+        s.read_to_string(&mut answer).expect("still open");
+        assert_eq!(answer.starts_with("HTTP/1.1 200"), !request.is_empty());
+    }
 }

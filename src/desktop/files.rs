@@ -3,8 +3,8 @@ use crate::storage::{self, Listing};
 pub const FILES: [&str; 5] = ["存储共享", "儲存共享", "Storage", "ストレージ", "저장소"];
 const ROOT: [&str; 5] = ["共享目录", "共享目錄", "Folder", "フォルダー", "폴더"];
 const PICK: [&str; 5] = ["选择目录", "選擇目錄", "Choose folder", "選択", "폴더 선택"];
-const RO: [&str; 5] = ["只读", "唯讀", "Read only", "読み取り専用", "읽기 전용"];
-const RW: [&str; 5] = ["读写", "讀寫", "Read & write", "読み書き", "읽기 및 쓰기"];
+pub(super) const RO: [&str; 5] = ["只读", "唯讀", "Read only", "読み取り専用", "읽기 전용"];
+pub(super) const RW: [&str; 5] = ["读写", "讀寫", "Read & write", "読み書き", "읽기 및 쓰기"];
 const SAVE: [&str; 5] = [
     "保存权限",
     "儲存權限",
@@ -32,6 +32,13 @@ const OK: [&str; 5] = [
     "Transfer complete",
     "転送完了",
     "전송 완료",
+];
+const EMPTY: [&str; 5] = [
+    "此目录为空",
+    "此目錄為空",
+    "This folder is empty",
+    "フォルダーは空です",
+    "폴더가 비어 있습니다",
 ];
 const NOTE: [&str; 5] = [
     "仅共享所选目录。读写允许新建文件和文件夹，不能覆盖或删除。请为该共享单独配对 SSH 密钥。",
@@ -77,6 +84,59 @@ fn field(ui: &mut Ui, rect: Rect, value: &mut String, hint: &str) {
             ),
     );
 }
+fn size(bytes: u64) -> String {
+    let mut value = bytes as f64;
+    for unit in ["B", "KB", "MB", "GB"] {
+        if value < 1000. {
+            return if unit == "B" || value >= 100. {
+                format!("{value:.0} {unit}")
+            } else {
+                format!("{value:.1} {unit}")
+            };
+        }
+        value /= 1000.;
+    }
+    format!("{value:.1} TB")
+}
+/// Downloads to `local`. The save dialog has already asked before replacing a
+/// file, so the old copy goes only once the new one is complete.
+fn download(local: &Path, get: impl FnOnce(&Path) -> io::Result<()>) -> io::Result<()> {
+    if !local.try_exists()? {
+        return get(local);
+    }
+    let parent = local.parent().ok_or_else(crate::invalid)?;
+    let temp = tempfile::Builder::new()
+        .prefix(".portripple-")
+        .tempdir_in(parent)?;
+    let next = temp.path().join("data");
+    get(&next)?;
+    fs::rename(next, local)
+}
+#[test]
+fn download_replaces_only_after_success() {
+    let t = tempfile::tempdir().unwrap();
+    let file = t.path().join("a.txt");
+    let put =
+        |text: &'static str| move |p: &Path| fs::File::create_new(p)?.write_all(text.as_bytes());
+    use std::io::Write;
+    download(&file, put("one")).unwrap();
+    assert!(download(&file, |_| Err(crate::invalid())).is_err());
+    assert_eq!(fs::read_to_string(&file).unwrap(), "one");
+    download(&file, put("two")).unwrap();
+    assert_eq!(fs::read_to_string(&file).unwrap(), "two");
+    assert_eq!(fs::read_dir(t.path()).unwrap().count(), 1);
+}
+#[test]
+fn readable_sizes() {
+    for (n, s) in [
+        (0, "0 B"),
+        (999, "999 B"),
+        (1500, "1.5 KB"),
+        (4_700_000_000, "4.7 GB"),
+    ] {
+        assert_eq!(size(n), s);
+    }
+}
 fn join(path: &str, name: &str) -> String {
     if path.is_empty() {
         name.to_owned()
@@ -85,6 +145,23 @@ fn join(path: &str, name: &str) -> String {
     }
 }
 impl Files {
+    #[cfg(feature = "visual-tests")]
+    pub(super) fn demo(&mut self) {
+        self.active = true;
+        self.host = "archive".into();
+        self.path = "photos/2026".into();
+        self.list = Some(Listing {
+            capacity: None,
+            writable: true,
+            entries: [("raw", 0), ("harbour.jpg", 4_812_330), ("notes.txt", 812)]
+                .map(|(name, bytes)| storage::Entry {
+                    name: name.into(),
+                    folder: bytes == 0,
+                    bytes,
+                })
+                .into(),
+        });
+    }
     fn start(
         &mut self,
         ctx: &Context,
@@ -107,6 +184,10 @@ impl Files {
                     } else if op == "unmount" {
                         #[cfg(target_os = "macos")]
                         crate::mount::stop(&host)?;
+                    } else if op == "get" {
+                        download(&local, |to| {
+                            storage::remote(&host, op, &target, to).map(|_| ())
+                        })?;
                     } else {
                         storage::remote(&host, op, &target, &local)?;
                     }
@@ -145,15 +226,13 @@ impl Console {
                     f.root = path.display().to_string();
                 }
             }
-            for (i, text) in [RO[l], RW[l]].iter().enumerate() {
-                if button(
-                    ui,
-                    r(x + 160. * i as f32, y + 115., 151., 37.),
-                    text,
-                    f.rw == (i == 1),
-                ) {
-                    f.rw = i == 1
-                }
+            if let Some(n) = segmented(
+                ui,
+                r(x, y + 115., 316., 38.),
+                &[RO[l], RW[l]],
+                usize::from(f.rw),
+            ) {
+                f.rw = n == 1
             }
             p.galley(
                 pos2(x, y + 174.),
@@ -191,12 +270,10 @@ impl Console {
                         f.notice = OK[l].into()
                     }
                 }
-                Ok(Err(e)) => {
-                    f.list = None;
-                    self.error = e.to_string()
-                }
+                // The folder on screen is still valid after a failed step.
+                Ok(Err(e)) => self.error = crate::printable(&e.to_string()),
                 Err(mpsc::TryRecvError::Empty) => {
-                    label(&p, x, y + 18., lang::WAIT[l], 16., MUTED);
+                    label(&p, x, y + 18., lang::CONNECTING[l], 16., MUTED);
                     return;
                 }
                 Err(_) => self.error = lang::ENDED[l].into(),
@@ -219,7 +296,7 @@ impl Console {
             } else {
                 OPEN[l]
             },
-            true,
+            f.list.is_none(),
         ) {
             self.error.clear();
             f.start(ui.ctx(), f.path.clone(), None);
@@ -313,7 +390,8 @@ impl Console {
 
             return;
         };
-        if button(ui, r(x, y + 53., 100., 34.), UP[l], false) {
+        let up = if f.path.is_empty() { 0. } else { 112. };
+        if up > 0. && button(ui, r(x, y + 53., 100., 34.), UP[l], false) {
             f.start(
                 ui.ctx(),
                 f.path.rsplit_once('/').map_or("", |v| v.0).into(),
@@ -322,8 +400,8 @@ impl Console {
             return;
         }
         label(
-            &p.with_clip_rect(r(x + 110., y + 52., w - 230., 37.)),
-            x + 112.,
+            &p.with_clip_rect(r(x + up, y + 52., w - up - 122., 37.)),
+            x + up,
             y + 70.,
             &format!("/{}", f.path),
             14.,
@@ -331,7 +409,7 @@ impl Console {
         );
         label(
             &p,
-            a.right() - 115.,
+            a.right() - 103.,
             y + 70.,
             if list.writable { RW[l] } else { RO[l] },
             14.,
@@ -339,6 +417,15 @@ impl Console {
         );
         let mut go = None;
         let rows = r(x, y + 99., w, a.bottom() - y - 154.);
+        if list.entries.is_empty() {
+            p.text(
+                rows.center(),
+                Align2::CENTER_CENTER,
+                EMPTY[l],
+                FontId::proportional(16.),
+                MUTED,
+            );
+        }
         ui.scope_builder(UiBuilder::new().max_rect(rows), |ui| {
             ScrollArea::vertical()
                 .id_salt(("files", &f.path))
@@ -348,30 +435,28 @@ impl Console {
                         let e = &list.entries[i];
                         let (rect, response) =
                             ui.allocate_exact_size(vec2(ui.available_width(), 44.), Sense::click());
+                        response.widget_info(|| WidgetInfo::labeled(Role::Button, true, &e.name));
                         let p = ui.painter();
+                        if response.has_focus() {
+                            p.rect_stroke(rect, 12, Stroke::new(2., BLUE), StrokeKind::Inside);
+                        }
                         if response.hovered() {
                             p.rect_filled(rect, 12, Color32::from_white_alpha(168));
                         }
                         let cy = rect.center().y;
+                        entry_glyph(p, pos2(x + 21., cy), e.folder);
                         label(
                             &p.with_clip_rect(
                                 r(x, rect.top(), w - 214., 44.).intersect(p.clip_rect()),
                             ),
-                            x + 9.,
+                            x + 42.,
                             cy,
                             &e.name,
                             15.,
                             INK,
                         );
                         if !e.folder {
-                            label(
-                                p,
-                                rect.right() - 201.,
-                                cy,
-                                &format!("{} KB", e.bytes.div_ceil(1024)),
-                                13.,
-                                MUTED,
-                            );
+                            label(p, rect.right() - 201., cy, &size(e.bytes), 13., MUTED);
                         }
                         label(
                             p,

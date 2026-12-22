@@ -155,7 +155,7 @@ pub fn key(hosts: &str, socket: &std::path::Path) -> io::Result<()> {
     use std::os::unix::net::UnixStream;
     let pool = Pool::new(hosts)?;
     let dir = crate::profile::default_dir()?;
-    std::fs::create_dir_all(&dir)?;
+    crate::private_dir(&dir)?;
     let _owner = crate::lease(&dir, "key-auto")?;
     let mut delay = 1;
     loop {

@@ -71,7 +71,35 @@ fn state_dir(dir: &Path) -> io::Result<()> {
     if !dir.is_absolute() || !dir.is_dir() {
         return Err(invalid());
     }
+    // Whoever can write here can add grants. OpenSSH applies the same rule to
+    // authorized_keys. Group access stays allowed for per-user groups.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let meta = dir.metadata()?;
+        // SAFETY: geteuid has no preconditions.
+        let user = unsafe { libc::geteuid() };
+        if meta.mode() & 0o002 != 0 || (meta.uid() != user && meta.uid() != 0 && user != 0) {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!(
+                    "Other users can change {}. Use a directory you own and run chmod 700 on it.",
+                    dir.display()
+                ),
+            ));
+        }
+    }
     Ok(())
+}
+/// Creates a profile directory that only its owner can open.
+fn private_dir(dir: &Path) -> io::Result<()> {
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.recursive(true).create(dir)
 }
 fn lease(dir: &Path, profile: &str) -> io::Result<File> {
     state_dir(dir)?;
@@ -225,7 +253,15 @@ fn listen(host: &str, p: u16) -> io::Result<()> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, p))?;
     let count = Arc::new(AtomicUsize::new(0));
     for socket in listener.incoming() {
-        let socket = socket?;
+        // A reset peer or a full descriptor table must not end the listener.
+        let socket = match socket {
+            Ok(socket) => socket,
+            Err(e) => {
+                eprintln!("{e}");
+                thread::sleep(Duration::from_millis(100));
+                continue;
+            }
+        };
         if count.load(Ordering::Acquire) >= 16 {
             continue;
         }
@@ -318,9 +354,27 @@ fn run(args: &[&str]) -> io::Result<()> {
         _ => Err(invalid()),
     }
 }
-fn main() -> io::Result<()> {
+/// Text from a server or a device, safe to print in a terminal.
+fn printable(text: &str) -> String {
+    text.chars()
+        .map(|c| {
+            if c.is_control() && c != '\n' {
+                '\u{fffd}'
+            } else {
+                c
+            }
+        })
+        .collect()
+}
+fn main() -> std::process::ExitCode {
     let args: Vec<_> = std::env::args().skip(1).collect();
-    run(&args.iter().map(String::as_str).collect::<Vec<_>>())
+    match run(&args.iter().map(String::as_str).collect::<Vec<_>>()) {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("{}", printable(&e.to_string()));
+            std::process::ExitCode::FAILURE
+        }
+    }
 }
 #[cfg(test)]
 mod tests {
@@ -350,6 +404,11 @@ mod tests {
     }
 }
 
+#[cfg(test)]
+#[test]
+fn terminal_text_has_no_escapes() {
+    assert_eq!(printable("a\x1b[2J\nb\u{9b}"), "a\u{fffd}[2J\nb\u{fffd}");
+}
 #[cfg(test)]
 #[test]
 fn prefer_current_and_preserve_legacy() {

@@ -168,6 +168,21 @@ pub const COPY: [&str; 5] = [
     "パスをコピー",
     "경로 복사",
 ];
+pub const COPIED: [&str; 5] = ["已复制", "已複製", "Copied", "コピーしました", "복사됨"];
+pub const CONNECTING: [&str; 5] = [
+    "正在连接…",
+    "正在連線…",
+    "Connecting…",
+    "接続中…",
+    "연결 중…",
+];
+pub const DAMAGED: [&str; 5] = [
+    "无法读取，请移除后重新添加",
+    "無法讀取，請移除後重新新增",
+    "Cannot be read. Remove it and share again",
+    "読み取れません。解除して追加してください",
+    "읽을 수 없습니다. 해제한 후 다시 추가하세요",
+];
 pub const BADNAME: [&str; 5] = [
     "共享名称请使用 1 至 48 位小写英文字母、数字或短横线。",
     "名稱請使用 1 至 48 個小寫英文字母、數字或連字號。",

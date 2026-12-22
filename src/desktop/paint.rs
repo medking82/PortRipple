@@ -90,9 +90,15 @@ pub fn hit(
     resp
 }
 pub fn button(ui: &mut Ui, rect: Rect, t: &str, primary: bool) -> bool {
+    press(ui, rect, t, primary).clicked()
+}
+pub fn press(ui: &mut Ui, rect: Rect, t: &str, primary: bool) -> Response {
     let resp = hit(ui, rect, t, t);
     let p = ui.painter();
+    let down = resp.is_pointer_button_down_on();
     let bg = match (primary, resp.hovered()) {
+        (true, _) if down => rgb(0x023c94),
+        (false, _) if down => rgb(0xc4e2fb),
         (true, true) => rgb(0x034cb9),
         (true, false) => BLUE,
         (false, true) => rgb(0xdcf0ff),
@@ -112,7 +118,92 @@ pub fn button(ui: &mut Ui, rect: Rect, t: &str, primary: bool) -> bool {
         FontId::proportional(14.),
         if primary { PAPER } else { INK },
     );
+    resp
+}
+/// An action that cannot be undone.
+pub fn danger(ui: &mut Ui, rect: Rect, t: &str) -> bool {
+    let resp = hit(ui, rect, ("danger", t), t);
+    let bg = if resp.hovered() { 0x9d1c31 } else { 0xbf2a41 };
+    let p = ui.painter();
+    p.rect_filled(rect, 22, rgb(bg));
+    p.text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        t,
+        FontId::proportional(14.),
+        PAPER,
+    );
     resp.clicked()
+}
+/// One choice out of a few. It looks different from `button`, so filled blue
+/// always means an action. Returns the option that was clicked.
+pub fn segmented(ui: &mut Ui, rect: Rect, options: &[&str], selected: usize) -> Option<usize> {
+    let p = ui.painter().clone();
+    p.rect(
+        rect,
+        19,
+        rgb(0xd3e0ef),
+        Stroke::new(1., rgb(0xb9cbdf)),
+        StrokeKind::Inside,
+    );
+    let w = rect.width() / options.len() as f32;
+    let mut picked = None;
+    for (i, text) in options.iter().enumerate() {
+        let part = r(rect.left() + w * i as f32, rect.top(), w, rect.height());
+        let on = i == selected;
+        let resp = hit(ui, part, ("option", *text), text);
+        resp.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, on, *text));
+        let pill = part.shrink(3.);
+        if on {
+            p.rect_filled(
+                pill.translate(vec2(0., 1.)),
+                16,
+                Color32::from_black_alpha(30),
+            );
+            p.rect_filled(pill, 16, PAPER);
+        } else if resp.hovered() {
+            p.rect_filled(pill, 16, Color32::from_white_alpha(120));
+        }
+        p.text(
+            part.center(),
+            Align2::CENTER_CENTER,
+            text,
+            FontId::proportional(14.),
+            if on { BLUE } else { INK },
+        );
+        if resp.clicked() {
+            picked = Some(i);
+        }
+    }
+    picked
+}
+/// Up to `rows` lines, cut with an ellipsis. Returns whether text was cut.
+pub fn paragraph(p: &Painter, at: Pos2, t: &str, width: f32, rows: usize, c: Color32) -> bool {
+    let mut job = text::LayoutJob::simple(t.to_owned(), FontId::proportional(14.), c, width);
+    job.wrap.max_rows = rows;
+    let galley = p.layout_job(job);
+    let cut = galley.elided;
+    p.galley(at, galley, c);
+    cut
+}
+pub fn entry_glyph(p: &Painter, c: Pos2, folder: bool) {
+    let part = |x, y, w, h, rad, color| {
+        p.rect_filled(
+            Rect::from_center_size(c + vec2(x, y), vec2(w, h)),
+            rad,
+            color,
+        );
+    };
+    if folder {
+        part(-4., -6., 10., 6., 2, rgb(0x3f7fd0));
+        part(0., 1., 20., 14., 3, rgb(0x5c9bea));
+    } else {
+        part(0., 0., 15., 19., 3, rgb(0x8298b3));
+        part(0., 0., 12.5, 16.5, 2, PAPER);
+        for y in [-3., 0.5, 4.] {
+            part(0., y, 7., 1.5, 0, rgb(0x8298b3));
+        }
+    }
 }
 pub fn glyph(p: &Painter, c: Pos2, kind: Kind) {
     let color = match kind {

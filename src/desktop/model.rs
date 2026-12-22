@@ -28,6 +28,9 @@ pub struct Row {
     pub spec: Vec<String>,
 }
 impl Row {
+    pub fn damaged(&self) -> bool {
+        self.spec.first().is_some_and(|s| s == UNREADABLE)
+    }
     pub fn toggle(&self, dir: &Path, language: Lang) -> io::Result<()> {
         if let Some(name) = &self.grant {
             // Do not delete a profile changed by another console since the last scan.
@@ -48,6 +51,7 @@ impl Row {
         }
     }
 }
+const UNREADABLE: &str = "Unreadable share file";
 pub fn grants(dir: &Path) -> io::Result<Vec<Row>> {
     let mut rows = vec![];
     for entry in fs::read_dir(dir)? {
@@ -60,10 +64,37 @@ pub fn grants(dir: &Path) -> io::Result<Vec<Row>> {
         else {
             continue;
         };
-        let content = fs::read_to_string(file.path())?;
+        // One damaged file must not hide the other shares. It serves nothing,
+        // so list it as unreadable and let the user remove it.
+        let unreadable = |content: String| Row {
+            volume: None,
+            title: name.into(),
+            detail: UNREADABLE.into(),
+            kind: Kind::Usb,
+            grant: Some(name.into()),
+            spec: vec![UNREADABLE.into(), content],
+        };
+        let content = match fs::read(file.path()) {
+            Ok(bytes) => match String::from_utf8(bytes) {
+                Ok(text) if text.ends_with('\n') => text,
+                Ok(text) => {
+                    rows.push(unreadable(text));
+                    continue;
+                }
+                Err(e) => {
+                    rows.push(unreadable(format!("{:?}", e.as_bytes())));
+                    continue;
+                }
+            },
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e),
+        };
         let active = content.strip_prefix("paused ").unwrap_or(&content);
         if active.starts_with("storage ") {
-            let (rw, path) = crate::storage::detail(active.trim_end())?;
+            let Ok((rw, path)) = crate::storage::detail(active.trim_end()) else {
+                rows.push(unreadable(content));
+                continue;
+            };
             let mode = if rw { "RW" } else { "RO" };
             rows.push(Row {
                 title: name.into(),
@@ -80,7 +111,10 @@ pub fn grants(dir: &Path) -> io::Result<Vec<Row>> {
             ["ipp", p] => (Kind::Printer, format!("IPP    127.0.0.1:{p}")),
             ["usbip", p, bus, _] => (Kind::Usb, format!("USB/IP    {bus}    127.0.0.1:{p}")),
             ["fido", v, p] => (Kind::Key, format!("FIDO2    {v}:{p}")),
-            _ => continue,
+            _ => {
+                rows.push(unreadable(content));
+                continue;
+            }
         };
         rows.push(Row {
             volume: None,
@@ -168,6 +202,7 @@ pub struct Tunnel {
     pub endpoint: String,
     proc: Child,
     status: std::sync::mpsc::Receiver<String>,
+    last: std::sync::Arc<std::sync::Mutex<String>>,
 }
 impl Tunnel {
     pub fn start(host: &str, p: &str, key: bool, language: Lang) -> io::Result<Self> {
@@ -197,6 +232,8 @@ impl Tunnel {
             .spawn()?;
         let (tx, status) = std::sync::mpsc::sync_channel(4);
         let stderr = proc.stderr.take().unwrap();
+        let last = std::sync::Arc::<std::sync::Mutex<String>>::default();
+        let note = last.clone();
         std::thread::spawn(move || {
             use std::io::BufRead;
             for line in io::BufReader::new(stderr).lines().map_while(Result::ok) {
@@ -204,11 +241,14 @@ impl Tunnel {
                     && crate::alias(h).is_ok()
                 {
                     let _ = tx.try_send(h.to_owned());
+                } else if !line.trim().is_empty() {
+                    *note.lock().unwrap() = line.chars().take(200).collect();
                 }
             }
         });
         Ok(Self {
             status,
+            last,
             label: host.to_string(),
             endpoint,
             proc,
@@ -219,6 +259,10 @@ impl Tunnel {
             self.label = active;
         }
         matches!(self.proc.try_wait(), Ok(None))
+    }
+    /// The last message of the tunnel process, which says why it ended.
+    pub fn reason(&self) -> String {
+        crate::printable(&self.last.lock().unwrap())
     }
 }
 impl Drop for Tunnel {

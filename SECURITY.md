@@ -1,6 +1,6 @@
 # Trust model
 
-Use only on trusted hosts. Keep the state directory private. Restrict the server account, backend listeners, and each SSH key independently. Local loopback sockets can be reached by other local users. OpenSSH authenticates the machine key. PortRipple cannot authenticate a local browser, person, or web origin.
+Use only on trusted hosts. Keep the state directory private. On Linux and macOS PortRipple refuses a state directory that is world-writable or owned by another non-root user. Run `chmod 700` on a directory you own. Restrict the server account, backend listeners, and each SSH key independently. Local loopback sockets can be reached by other local users. OpenSSH authenticates the machine key. PortRipple cannot authenticate a local browser, person, or web origin.
 
 A compromised FIDO client can request registrations and assertions for arbitrary site names. The server filters commands and rejects reset, PIN changes and credential management. Client software handles PIN entry. If pin-paused appears, disconnect clients and check the key locally before manually removing the marker. A VID/PID identifies a model. Identical models can be substituted. Multiple matches are refused. Never export that same authenticator via raw USB/IP.
 

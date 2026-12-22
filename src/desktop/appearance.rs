@@ -193,78 +193,54 @@ impl Console {
         let live = self.finish.live;
         #[cfg(not(target_os = "linux"))]
         let live = false;
-        let w = if cfg!(target_os = "linux") {
-            ((a.width() - 20.) / 3.).min(152.)
-        } else {
-            152.
-        };
-        if button(
-            ui,
-            r(x, y + 38., w, 38.),
+        let sources = [
             lang::BUILTIN[i],
-            !self.finish.desktop && !live,
-        ) {
-            #[cfg(target_os = "linux")]
-            {
-                self.finish.live = false;
-            }
-            self.finish.desktop = false
-        }
-        if button(
-            ui,
-            r(x + w + 10., y + 38., w, 38.),
             lang::DESKTOP[i],
-            self.finish.desktop,
-        ) {
+            #[cfg(target_os = "linux")]
+            lang::LIVE[i],
+        ];
+        let current = if live {
+            2
+        } else {
+            usize::from(self.finish.desktop)
+        };
+        let w = (158. * sources.len() as f32).min(a.width());
+        if let Some(n) = segmented(ui, r(x, y + 38., w, 38.), &sources, current) {
+            self.finish.desktop = n == 1;
             #[cfg(target_os = "linux")]
             {
-                self.finish.live = false;
+                self.finish.live = n == 2;
+                if n == 2 {
+                    self.compositor.retry();
+                }
             }
-            self.finish.desktop = true
         }
+        // The built-in background needs no explanation.
         #[cfg(target_os = "linux")]
-        {
-            if button(
-                ui,
-                r(x + 2. * (w + 10.), y + 38., w, 38.),
-                lang::LIVE[i],
-                live,
-            ) {
-                self.finish.desktop = false;
-                self.finish.live = true;
-                self.compositor.retry();
-            }
+        if self.finish.live {
             note(
-                if self.finish.live {
-                    if self.compositor.unavailable {
-                        lang::CLEAR_NOTE[i]
-                    } else {
-                        lang::LIVE_NOTE[i]
-                    }
+                if self.compositor.unavailable {
+                    lang::CLEAR_NOTE[i]
                 } else {
-                    lang::WALLNOTE[i]
+                    lang::LIVE_NOTE[i]
                 },
                 89.,
             );
+        } else if self.finish.desktop {
+            note(lang::WALLNOTE[i], 89.);
         }
         #[cfg(not(target_os = "linux"))]
-        note(lang::SYSNOTE[i], 89.);
-        label(&p, x, y + 155., lang::MATERIAL[i], 17., INK);
-        if button(
-            ui,
-            r(x, y + 178., 152., 38.),
-            lang::FROSTED[i],
-            !self.finish.liquid,
-        ) {
-            self.finish.liquid = false
+        if self.finish.desktop {
+            note(lang::SYSNOTE[i], 89.);
         }
-        if button(
+        label(&p, x, y + 155., lang::MATERIAL[i], 17., INK);
+        if let Some(n) = segmented(
             ui,
-            r(x + 162., y + 178., 152., 38.),
-            lang::LIQUID[i],
-            self.finish.liquid,
+            r(x, y + 178., 316., 38.),
+            &[lang::FROSTED[i], lang::LIQUID[i]],
+            usize::from(self.finish.liquid),
         ) {
-            self.finish.liquid = true
+            self.finish.liquid = n == 1
         }
         note(
             if self.finish.liquid {

@@ -146,6 +146,19 @@ fn decode(spec: &str) -> io::Result<(bool, Root)> {
         .ok_or_else(invalid)?;
     Ok((mode(access)?, serde_json::from_str(data)?))
 }
+/// One line for `shares`, or None when this is not a storage grant.
+pub fn summary(spec: &str) -> Option<String> {
+    let active = spec.strip_prefix("paused ").unwrap_or(spec);
+    let (rw, root) = active
+        .starts_with("storage ")
+        .then(|| decode(active).ok())??;
+    Some(format!(
+        "storage {} {}{}",
+        if rw { "rw" } else { "ro" },
+        root.path.display(),
+        if active == spec { "" } else { " (paused)" }
+    ))
+}
 #[cfg(feature = "desktop")]
 pub fn detail(spec: &str) -> io::Result<(bool, PathBuf)> {
     decode(spec).map(|(rw, root)| (rw, root.path))
@@ -179,10 +192,10 @@ pub fn change_share(base: &Path, name: &str, expected: &str, remove: bool) -> io
         return Err(err("Share changed"));
     }
     let active = current.strip_prefix("paused ").unwrap_or(&current);
-    let (_, root) = decode(active.trim_end())?;
     if remove {
         return fs::remove_file(file);
     }
+    let (_, root) = decode(active.trim_end())?;
     let mut next = tempfile::NamedTempFile::new_in(base)?;
     if active == current {
         write!(next, "paused ")?;
@@ -467,6 +480,13 @@ impl Session<'_> {
                 if dir.symlink_metadata(name).is_ok() {
                     return Err(err("File already exists"));
                 }
+                // Refuse now instead of filling the volume first.
+                #[cfg(unix)]
+                if rustix::fs::fstatvfs(&dir)
+                    .is_ok_and(|v| v.f_blocks > 0 && v.f_frsize.saturating_mul(v.f_bavail) < n)
+                {
+                    return Err(err("Not enough space on the shared volume"));
+                }
                 let part = format!(
                     "{PART}{}-{}",
                     std::process::id(),
@@ -592,7 +612,13 @@ fn exchange(
             *phase = Phase::Sent;
             send(out, &Request::Put(remote.into(), meta.len()))?;
             if let Reply::Ready = answer(input, phase)? {
-                let hash = transfer(&mut f, out, meta.len())?;
+                let hash = match transfer(&mut f, out, meta.len()) {
+                    // The endpoint stopped reading. It says why before it closes.
+                    Err(e) if e.kind() == io::ErrorKind::BrokenPipe => {
+                        return Err(reply(input).err().unwrap_or(e));
+                    }
+                    hash => hash?,
+                };
                 if f.metadata()?.modified()? != meta.modified()? {
                     return Err(err("Source changed during upload"));
                 }
@@ -820,13 +846,7 @@ pub fn cli(args: &[&str]) -> io::Result<()> {
     let base = crate::profile::default_dir()?;
     let result = match args {
         ["share", name, perm, path] => {
-            let mut b = fs::DirBuilder::new();
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::DirBuilderExt;
-                b.mode(0o700);
-            }
-            b.recursive(true).create(&base)?;
+            crate::private_dir(&base)?;
             return grant(&base, name, perm, Path::new(path));
         }
         #[cfg(target_os = "linux")]
@@ -857,6 +877,38 @@ pub fn lock(base: &Path, name: &str) -> io::Result<fs::File> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn upload_reports_why_the_endpoint_stopped() {
+        struct Closed;
+        impl Write for Closed {
+            fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+                // The request passes; file data meets a closed pipe.
+                if data.len() == 9 {
+                    return Err(io::ErrorKind::BrokenPipe.into());
+                }
+                Ok(data.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let t = tempfile::tempdir().unwrap();
+        let local = t.path().join("f");
+        fs::write(&local, b"123456789").unwrap();
+        let mut answers = vec![];
+        send(&mut answers, &Reply::Ready).unwrap();
+        send(&mut answers, &Reply::Error("Volume changed".into())).unwrap();
+        let e = exchange(
+            &mut answers.as_slice(),
+            &mut Closed,
+            "put",
+            "f",
+            &local,
+            &mut Phase::Idle,
+        )
+        .unwrap_err();
+        assert_eq!(e.to_string(), "Volume changed");
+    }
     fn run(dir: &Path, req: &Request, payload: &[u8]) -> io::Result<Vec<u8>> {
         let mut buf = vec![];
         send(&mut buf, req)?;

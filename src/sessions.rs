@@ -18,6 +18,7 @@ impl Session {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
             .as_nanos();
+        sweep(dir);
         let path = dir.join(format!(
             ".client-{}-{ts}-{peer}-{share}",
             std::process::id()
@@ -29,6 +30,28 @@ impl Session {
             .open(&path)?;
         file.lock()?;
         Ok(Self(path, Some(file)))
+    }
+}
+/// Removes files of sessions that were killed. A new session creates its file
+/// just before locking it, so recent files are left alone.
+fn sweep(dir: &Path) {
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let old = entry
+            .file_name()
+            .to_str()
+            .is_some_and(|n| n.starts_with(".client-"))
+            && entry.metadata().is_ok_and(|m| {
+                m.is_file()
+                    && m.modified()
+                        .is_ok_and(|t| t.elapsed().is_ok_and(|e| e.as_secs() > 60))
+            });
+        if old
+            && let Ok(f) = OpenOptions::new().read(true).write(true).open(entry.path())
+            && f.try_lock().is_ok()
+        {
+            drop(f);
+            let _ = fs::remove_file(entry.path());
+        }
     }
 }
 impl Drop for Session {

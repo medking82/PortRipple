@@ -78,6 +78,7 @@ struct Console {
     removing: Option<Row>,
     scan_error: String,
     error: String,
+    copied: Option<std::time::Instant>,
     name: String,
     port: String,
     bus: String,
@@ -130,6 +131,7 @@ impl Console {
             removing: None,
             scan_error: String::new(),
             error: String::new(),
+            copied: None,
             name: String::new(),
             port: "8631".into(),
             bus: String::new(),
@@ -234,19 +236,26 @@ impl Console {
                 self.choosing_language = false;
             }
         } else {
+            // Tighter rows keep the last item clear of the language picker.
+            let step = if side.height() < 600. { 44. } else { 49. };
+            let client = 184. + step * 3.;
             for (title, top) in [
                 (lang::SERVER[self.lang.0], 103.),
-                (lang::CLIENT[self.lang.0], 294.),
+                (lang::CLIENT[self.lang.0], client - 37.),
             ] {
                 label(&p, x + 23., y + top, title, 13., MUTED)
             }
             for (i, (page, title, dy)) in [
                 (Page::Local, lang::LOCAL[self.lang.0], 140.),
-                (Page::Shared, lang::SHARED[self.lang.0], 189.),
-                (Page::Add, lang::ADD[self.lang.0], 238.),
-                (Page::Client, lang::REMOTE[self.lang.0], 331.),
-                (Page::Guide, lang::GUIDE[self.lang.0], 380.),
-                (Page::Appearance, lang::APPEARANCE[self.lang.0], 424.),
+                (Page::Shared, lang::SHARED[self.lang.0], 140. + step),
+                (Page::Add, lang::ADD[self.lang.0], 140. + step * 2.),
+                (Page::Client, lang::REMOTE[self.lang.0], client),
+                (Page::Guide, lang::GUIDE[self.lang.0], client + step),
+                (
+                    Page::Appearance,
+                    lang::APPEARANCE[self.lang.0],
+                    client + step * 2.,
+                ),
             ]
             .iter()
             .enumerate()
@@ -513,10 +522,18 @@ impl Console {
                                     (lang::READY_DISK[l], rgb(0x087444))
                                 };
                                 let left = x + 64.;
-                                let clip = r(left, cy - 44., end - left - 104., 57.);
+                                let online = volume == Volume::Online;
+                                let rw = row.detail.starts_with("RW");
+                                // The button names the access, so do not repeat it.
+                                let detail = if online {
+                                    row.detail[2..].trim_start()
+                                } else {
+                                    &row.detail
+                                };
+                                let clip = r(left, cy - 44., end - left - 134., 57.);
                                 let text = p.with_clip_rect(clip.intersect(p.clip_rect()));
                                 label(&text, left, cy - 29., &row.title, 17., INK);
-                                label(&text, left, cy - 6., &row.detail, 13., MUTED);
+                                label(&text, left, cy - 6., detail, 13., MUTED);
                                 ui.interact(clip, ui.scope_id().with(("path", i)), Sense::hover())
                                     .on_hover_text(format!("{}\n{}", row.title, row.detail));
                                 let status = p.with_clip_rect(
@@ -526,15 +543,11 @@ impl Console {
                                 status.circle_filled(pos2(left + 4., cy + 26.), 4., color);
                                 label(&status, left + 16., cy + 26., state, 13., color);
                                 ui.push_id(&row.title, |ui| {
-                                    if volume == Volume::Online
+                                    if online
                                         && button(
                                             ui,
-                                            r(end - 66., cy - 40., 66., 30.),
-                                            if row.detail.starts_with("RW") {
-                                                "RW"
-                                            } else {
-                                                "RO"
-                                            },
+                                            r(end - 122., cy - 40., 122., 30.),
+                                            if rw { files::RW[l] } else { files::RO[l] },
                                             false,
                                         )
                                     {
@@ -570,8 +583,15 @@ impl Console {
                                 .grant
                                 .as_ref()
                                 .and_then(|name| self.live.clients.get(name));
+                            let damaged = row.damaged();
                             let detail = peers.map_or_else(
-                                || row.detail.clone(),
+                                || {
+                                    if damaged {
+                                        lang::DAMAGED[self.lang.0].into()
+                                    } else {
+                                        row.detail.clone()
+                                    }
+                                },
                                 |set| {
                                     format!(
                                         "{}  ·  {}",
@@ -587,7 +607,18 @@ impl Console {
                                 Sense::hover(),
                             )
                             .on_hover_text(format!("{}\n{detail}", row.title));
-                            if row.spec.is_empty() {
+                            if damaged {
+                                ui.push_id(&row.title, |ui| {
+                                    if button(
+                                        ui,
+                                        r(end - 92., cy - 16., 92., 32.),
+                                        lang::REMOVE[self.lang.0],
+                                        false,
+                                    ) {
+                                        toggle = Some(i)
+                                    }
+                                });
+                            } else if row.spec.is_empty() {
                                 let print = row.kind == Kind::Printer;
                                 let t = if row.kind == Kind::Drive {
                                     files::FILES[self.lang.0]
@@ -686,26 +717,43 @@ impl Console {
         );
         if let Some(row) = self.removing.clone() {
             let l = self.lang.0;
-            let modal = Modal::new(Id::unique("remove-storage")).show(ui.ctx(), |ui| {
-                ui.set_width(360.);
-                ui.heading(format!("{} · {}", lang::REMOVE[l], row.title));
-                ui.label(&row.detail);
-                ui.add_space(8.);
-                ui.label(lang::KEEP_FILES[l]);
-                ui.add_space(12.);
-                ui.horizontal(|ui| {
-                    if ui.button(lang::CANCEL_REMOVE[l]).clicked() {
-                        self.removing = None;
-                    }
-                    if ui
-                        .button(RichText::new(lang::REMOVE[l]).color(rgb(0xc5382f)))
-                        .clicked()
-                    {
-                        change = Some((row, true));
-                        self.removing = None;
-                    }
-                });
-            });
+            let frame = Frame::new()
+                .fill(PAPER)
+                .stroke(Stroke::new(1., rgb(0xb7cbe0)))
+                .corner_radius(20)
+                .inner_margin(24);
+            let modal =
+                Modal::new(Id::unique("remove-storage"))
+                    .frame(frame)
+                    .show(ui.ctx(), |ui| {
+                        let (a, _) = ui.allocate_exact_size(vec2(400., 164.), Sense::hover());
+                        let p = ui.painter().clone();
+                        let title = format!("{} · {}", lang::REMOVE[l], row.title);
+                        label(
+                            &p.with_clip_rect(a),
+                            a.left(),
+                            a.top() + 12.,
+                            &title,
+                            19.,
+                            INK,
+                        );
+                        paragraph(&p, a.min + vec2(0., 34.), &row.detail, a.width(), 1, MUTED);
+                        let at = a.min + vec2(0., 62.);
+                        paragraph(&p, at, lang::KEEP_FILES[l], a.width(), 3, INK);
+                        let bottom = a.bottom() - 38.;
+                        if button(
+                            ui,
+                            r(a.right() - 252., bottom, 120., 38.),
+                            lang::CANCEL_REMOVE[l],
+                            false,
+                        ) {
+                            self.removing = None;
+                        }
+                        if danger(ui, r(a.right() - 122., bottom, 122., 38.), lang::REMOVE[l]) {
+                            change = Some((row, true));
+                            self.removing = None;
+                        }
+                    });
             if modal.should_close() {
                 self.removing = None;
             }
@@ -759,13 +807,23 @@ impl Console {
         ) {
             self.navigate(Page::Add)
         }
-        if button(
-            ui,
-            r(x + 138., area.bottom() - 35., 120., 38.),
-            lang::COPY[self.lang.0],
-            false,
-        ) {
-            ui.ctx().copy_text(self.dir.display().to_string());
+        let path = self.dir.display().to_string();
+        let at = r(x + 138., area.bottom() - 35., 120., 38.);
+        self.copy_button(ui, at, lang::COPY[self.lang.0], path);
+    }
+    /// Copies `value` and says so on the button for a moment.
+    fn copy_button(&mut self, ui: &mut Ui, at: Rect, title: &str, value: String) {
+        let shown = Duration::from_millis(1600);
+        let done = self.copied.is_some_and(|t| t.elapsed() < shown);
+        let text = if done {
+            lang::COPIED[self.lang.0]
+        } else {
+            title
+        };
+        if press(ui, at, text, false).on_hover_text(&value).clicked() {
+            ui.ctx().copy_text(value);
+            self.copied = Some(std::time::Instant::now());
+            ui.ctx().request_repaint_after(shown);
         }
     }
     fn mode(&mut self, usb: bool) {
@@ -831,55 +889,41 @@ impl Console {
         let p = ui.painter().clone();
         let x = area.left();
         let y = area.top();
-        let option = if client { self.key } else { self.usb };
-        if button(
-            ui,
-            r(x, y - 5., 161., 37.),
-            if client {
-                "IPP / USB/IP"
-            } else {
-                lang::PRINTER[self.lang.0]
-            },
-            !option && !self.files.active,
-        ) {
-            self.files.active = false;
-            if client {
-                self.key = false
-            } else {
-                self.mode(false)
-            }
-        }
-        if (!client || cfg!(target_os = "linux"))
-            && button(
-                ui,
-                r(x + 168., y - 5., 142., 37.),
-                if client { "FIDO2" } else { "USB/IP" },
-                option && !self.files.active,
-            )
-        {
-            self.files.active = false;
-            if client {
-                self.key = true
-            } else {
-                self.mode(true)
-            }
-        }
-        let offset = if client && !cfg!(target_os = "linux") {
-            168.
+        let l = self.lang.0;
+        // The security key client exists on Linux only.
+        let mut kinds = vec![if client {
+            "IPP / USB/IP"
         } else {
-            317.
+            lang::PRINTER[l]
+        }];
+        if !client {
+            kinds.push("USB/IP");
+        } else if cfg!(target_os = "linux") {
+            kinds.push("FIDO2");
+        }
+        kinds.push(files::FILES[l]);
+        let storage = kinds.len() - 1;
+        let current = if self.files.active {
+            storage
+        } else {
+            usize::from(if client { self.key } else { self.usb })
         };
-        if button(
-            ui,
-            r(x + offset, y - 5., (area.width() - offset).min(142.), 37.),
-            files::FILES[self.lang.0],
-            self.files.active,
-        ) {
-            if !self.files.active && !client {
+        let w = (152. * kinds.len() as f32).min(area.width());
+        if let Some(n) = segmented(ui, r(x, y - 5., w, 38.), &kinds, current)
+            && n != current
+        {
+            self.error.clear();
+            if n == storage && !client {
                 self.files = files::Files::default();
             }
-            self.files.active = true;
-            self.error.clear();
+            self.files.active = n == storage;
+            if n != storage {
+                if client {
+                    self.key = n == 1
+                } else {
+                    self.mode(n == 1)
+                }
+            }
         }
         if self.files.active {
             self.files_form(ui, area);
@@ -1116,35 +1160,51 @@ impl Console {
             self.tunnels.remove(i);
         }
     }
-    fn guide(&self, ui: &mut Ui, a: Rect) {
-        let x = a.left();
-        let y = a.top();
+    fn guide(&mut self, ui: &mut Ui, a: Rect) {
+        let l = self.lang.0;
         let p = ui.painter().clone();
+        let left = a.left() + 46.;
+        let mut top = a.top() + 14.;
         for (i, (title, body)) in [
-            (lang::SELECT[self.lang.0], lang::SELECTTIP[self.lang.0]),
-            (lang::AUTHORIZE[self.lang.0], lang::AUTHORTIP[self.lang.0]),
-            (lang::CONNECT[self.lang.0], lang::CONNECTTIP[self.lang.0]),
+            (lang::SELECT[l], lang::SELECTTIP[l]),
+            (lang::AUTHORIZE[l], lang::AUTHORTIP[l]),
+            (lang::CONNECT[l], lang::CONNECTTIP[l]),
         ]
-        .iter()
+        .into_iter()
         .enumerate()
         {
-            let top = y + 15. + i as f32 * 100.;
-            label(&p, x, top, title, 18., INK);
-            p.galley(
-                pos2(x, top + 19.),
-                p.layout((*body).into(), FontId::proportional(15.), MUTED, a.width()),
+            let text = p.layout(
+                body.into(),
+                FontId::proportional(15.),
                 MUTED,
+                (a.right() - left).min(560.),
             );
+            let next = top + 19. + text.size().y + 44.;
+            let c = pos2(a.left() + 15., top);
+            if i < 2 {
+                p.line_segment(
+                    [c + vec2(0., 21.), pos2(c.x, next - 21.)],
+                    Stroke::new(2., rgb(0xa9c4e2)),
+                );
+            }
+            p.circle(c, 15., PAPER, Stroke::new(1.5, BLUE));
+            p.text(
+                c,
+                Align2::CENTER_CENTER,
+                i + 1,
+                FontId::new(15., FontFamily::Name("display".into())),
+                BLUE,
+            );
+            label(&p, left, top, title, 18., INK);
+            p.galley(pos2(left, top + 19.), text, MUTED);
+            top = next;
         }
-        if button(
+        self.copy_button(
             ui,
-            r(x, y + 325., 184., 38.),
-            lang::COPYGUIDE[self.lang.0],
-            false,
-        ) {
-            ui.ctx()
-                .copy_text("https://github.com/medking82/PortRipple#pairing".into())
-        }
+            r(left, top - 12., 214., 38.),
+            lang::COPYGUIDE[l],
+            "https://github.com/medking82/PortRipple#pairing".into(),
+        );
     }
 }
 impl eframe::App for Console {
@@ -1203,10 +1263,16 @@ impl Console {
             }
         }
         if !self.tunnels.is_empty() {
-            let count = self.tunnels.len();
-            self.tunnels.retain_mut(Tunnel::alive);
-            if count > self.tunnels.len() {
-                self.error = lang::ENDED[self.lang.0].into();
+            let mut ended = None;
+            self.tunnels.retain_mut(|t| {
+                let alive = t.alive();
+                if !alive {
+                    ended = Some(t.reason());
+                }
+                alive
+            });
+            if let Some(reason) = ended {
+                self.error = format!("{} {reason}", lang::ENDED[self.lang.0]);
             }
             ui.ctx().request_repaint_after(Duration::from_secs(2));
         }
@@ -1220,12 +1286,28 @@ impl Console {
                     self.files.active = true;
                     Page::Add
                 }
+                Ok("listing") => {
+                    self.files.demo();
+                    self.adding_link = true;
+                    Page::Client
+                }
                 Ok("browse") => {
                     self.files.active = true;
                     self.adding_link = true;
                     Page::Client
                 }
                 Ok("shared") => Page::Shared,
+                Ok("remove") => {
+                    self.removing = self.shared.iter().find(|r| r.volume.is_some()).cloned();
+                    Page::Shared
+                }
+                Ok("error") => {
+                    self.error = format!(
+                        "{} ssh: connect to host lab-printer port 22: Connection refused",
+                        lang::ENDED[self.lang.0]
+                    );
+                    Page::Shared
+                }
                 Ok("add") => Page::Add,
                 Ok("client") => Page::Client,
                 Ok("appearance") => Page::Appearance,
@@ -1285,7 +1367,7 @@ impl Console {
         label(&p, a.left(), a.top() + 18., title, 29., INK);
         let body = Rect::from_min_max(
             a.min + vec2(0., 54.),
-            a.max - vec2(0., if self.error.is_empty() { 0. } else { 44. }),
+            a.max - vec2(0., if self.error.is_empty() { 0. } else { 62. }),
         );
         match self.page {
             Page::Local | Page::Shared => self.list(ui, body),
@@ -1295,17 +1377,29 @@ impl Console {
             Page::Guide => self.guide(ui, body),
         }
         if !self.error.is_empty() {
-            let red = rgb(0xae2439);
-            p.galley(
-                pos2(a.left(), a.bottom() - 32.),
-                p.layout(
-                    self.error.clone(),
-                    FontId::proportional(14.),
-                    red,
-                    a.width(),
-                ),
-                red,
+            let red = rgb(0x9d1c31);
+            let strip = r(a.left(), a.bottom() - 48., a.width(), 48.);
+            let resp = ui
+                .interact(strip, ui.scope_id().with("error"), Sense::click())
+                .on_hover_cursor(CursorIcon::PointingHand);
+            resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, &self.error));
+            p.rect(
+                strip,
+                14,
+                rgb(0xfdebee),
+                Stroke::new(1., if resp.has_focus() { red } else { rgb(0xeeb4be) }),
+                StrokeKind::Inside,
             );
+            let c = pos2(strip.right() - 22., strip.center().y);
+            for d in [vec2(4., 4.), vec2(4., -4.)] {
+                p.line_segment([c - d, c + d], Stroke::new(1.8, red));
+            }
+            let text = p.with_clip_rect(strip);
+            let at = strip.min + vec2(14., 7.);
+            paragraph(&text, at, &self.error, strip.width() - 62., 2, red);
+            if resp.on_hover_text(&self.error).clicked() {
+                self.error.clear();
+            }
         }
     }
 }

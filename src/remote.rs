@@ -1,5 +1,5 @@
 // SSH stderr carries only the readiness notice. CTAPHID stays on stdin/stdout.
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::fs::OpenOptionsExt;
 use std::{
     fs::{File, OpenOptions},
     io::{self, Read, Write},
@@ -16,10 +16,7 @@ pub fn publish(dir: &Path, host: &str, id: &str) -> io::Result<File> {
     {
         return Err(crate::invalid());
     }
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(dir)?;
+    crate::private_dir(dir)?;
     let mut file = OpenOptions::new()
         .read(true)
         .write(true)
@@ -28,7 +25,16 @@ pub fn publish(dir: &Path, host: &str, id: &str) -> io::Result<File> {
         .custom_flags(libc::O_NOFOLLOW)
         .mode(0o600)
         .open(dir.join(format!(".remote-{host}")))?;
-    file.try_lock()?;
+    // A console reading the state holds a shared lock for a moment. Losing to
+    // it would show this key as disconnected for the whole session.
+    let mut tries = 0;
+    while let Err(e) = file.try_lock() {
+        tries += 1;
+        if tries > 20 {
+            return Err(e.into());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
     file.set_len(0)?;
     file.write_all(id.as_bytes())?;
     Ok(file)
@@ -97,6 +103,21 @@ pub fn keys(dir: &Path) -> Vec<(String, String, bool)> {
     keys
 }
 
+#[cfg(all(test, feature = "desktop"))]
+#[test]
+fn publishing_waits_for_a_reader() {
+    let dir = tempfile::tempdir().unwrap();
+    drop(publish(dir.path(), "server", "1050:0406").unwrap());
+    let reader = File::open(dir.path().join(".remote-server")).unwrap();
+    reader.lock_shared().unwrap();
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            std::thread::sleep(std::time::Duration::from_millis(80));
+            reader.unlock().unwrap();
+        });
+        assert!(publish(dir.path(), "server", "1050:0406").is_ok());
+    });
+}
 #[cfg(all(test, feature = "desktop"))]
 #[test]
 fn ready_until_relay_exits() {

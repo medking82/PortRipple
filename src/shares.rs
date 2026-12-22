@@ -16,7 +16,7 @@ pub fn inventory() -> io::Result<()> {
             d.product_id(),
             d.bus_id(),
             d.port_chain(),
-            d.product_string().unwrap_or("")
+            crate::printable(d.product_string().unwrap_or(""))
         );
     }
     fido::devices()
@@ -99,10 +99,10 @@ pub(crate) fn load(file: PathBuf) -> io::Result<String> {
         .ok_or_else(invalid)
 }
 pub fn remove(dir: &Path, name: &str) -> io::Result<()> {
-    let _lock = if load(path(dir, name)?)?
-        .trim_start_matches("paused ")
-        .starts_with("storage ")
-    {
+    // Read bytes: a damaged grant must still be removable.
+    let content = fs::read(path(dir, name)?)?;
+    let active = content.strip_prefix(b"paused ").unwrap_or(&content);
+    let _lock = if active.starts_with(b"storage ") {
         Some(crate::storage::lock(dir, name)?)
     } else {
         None
@@ -119,14 +119,17 @@ pub fn list(dir: &Path) -> io::Result<()> {
             .and_then(|s| s.strip_prefix("share-"))
             .and_then(|s| s.strip_suffix(".conf"))
         {
-            let spec = load(path(dir, name)?)?;
-            println!(
-                "{name} {}",
-                spec.split_whitespace()
-                    .take(3)
-                    .collect::<Vec<_>>()
-                    .join(" ")
-            );
+            let summary = match load(path(dir, name)?) {
+                Ok(spec) => crate::storage::summary(&spec).unwrap_or_else(|| {
+                    spec.split_whitespace()
+                        .take(3)
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                }),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(_) => "unreadable".into(),
+            };
+            println!("{name} {}", crate::printable(&summary));
         }
     }
     Ok(())

@@ -194,15 +194,23 @@ fn mount_table_distinguishes_root_from_ordinary_directory() {
 pub fn attach(_: &str, url: &str, _: bool) -> io::Result<String> {
     let uri = url.replacen("http:", "dav:", 1);
     run(Command::new("gio").args(["mount", &uri]))?;
-    let _ = run(Command::new("gio").args(["open", &uri]));
+    reveal(&uri);
     Ok(uri)
 }
 #[cfg(target_os = "linux")]
+pub fn reveal(uri: &str) {
+    let _ = run(Command::new("gio").args(["open", uri]));
+}
+#[cfg(target_os = "linux")]
 pub fn mounted(uri: &str) -> bool {
-    Command::new("gio")
-        .args(["mount", "-l"])
-        .output()
-        .is_ok_and(|out| String::from_utf8_lossy(&out.stdout).contains(uri.trim_end_matches('/')))
+    // Only a completed listing without the volume means it is gone. A failed
+    // query would otherwise end the worker under a volume still in use.
+    match Command::new("gio").args(["mount", "-l"]).output() {
+        Ok(out) if out.status.success() => {
+            String::from_utf8_lossy(&out.stdout).contains(uri.trim_end_matches('/'))
+        }
+        _ => true,
+    }
 }
 #[cfg(windows)]
 pub fn attach(_: &str, url: &str, _: bool) -> io::Result<String> {
@@ -226,9 +234,7 @@ pub fn attach(_: &str, url: &str, _: bool) -> io::Result<String> {
             ]))
             .is_ok()
         {
-            let _ = Command::new("explorer.exe")
-                .arg(format!("{drive}\\"))
-                .spawn();
+            reveal(&drive);
             return Ok(drive);
         }
     }
@@ -237,12 +243,19 @@ pub fn attach(_: &str, url: &str, _: bool) -> io::Result<String> {
     ))
 }
 #[cfg(windows)]
+pub fn reveal(drive: &str) {
+    let _ = Command::new("explorer.exe")
+        .arg(format!("{drive}\\"))
+        .spawn();
+}
+#[cfg(windows)]
 pub fn mounted(drive: &str) -> bool {
     use std::os::windows::process::CommandExt;
-    run(Command::new("net.exe")
+    Command::new("net.exe")
         .creation_flags(0x08000000)
-        .args(["use", drive]))
-    .is_ok()
+        .args(["use", drive])
+        .output()
+        .map_or(true, |out| out.status.success())
 }
 
 #[cfg(target_os = "macos")]
