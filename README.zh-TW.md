@@ -46,7 +46,7 @@ YubiKey 一直插在 Mac 上，Linux 的瀏覽器會看到一支虛擬金鑰。�
 
 ![在新增共享中選擇資料夾與讀寫權限](docs/guide/zh-TW/add.webp)
 
-**2. 配對另一台電腦。** 在「配對電腦」選擇共享項目，按「產生配對碼」。到另一台電腦的「使用別台」輸入這個短碼。配對碼只能使用一次，10 分鐘後失效。共享的電腦需要開啟 SSH 服務：macOS 開啟「遠端登入」，Linux 安裝 openssh-server。由 Windows 共享時，需要[手動設定 SSH](#手動配對)。
+**2. 配對另一台電腦。** 在「配對電腦」選擇共享項目，按「產生配對碼」。到另一台電腦的「使用別台」輸入這個短碼。配對碼只能使用一次，10 分鐘後失效。共享的電腦需要開啟 SSH 服務：macOS 開啟「遠端登入」，Linux 安裝 openssh-server，Windows 在「設定 → 系統 → 選用功能」新增「OpenSSH 伺服器」並啟動服務。由 Windows 共享並用短碼配對，需要 0.4.3。
 
 ![配對電腦頁面顯示的配對碼](docs/guide/zh-TW/pair.webp)
 
@@ -134,7 +134,7 @@ portripple shares "$D"
 
 ## 配對
 
-兩台電腦都是 0.4.0 或以上時，應用程式和命令列都可以用短碼配對。共享的一方須為 macOS 或 Linux：
+兩台電腦都是 0.4.0 或以上時，應用程式和命令列都可以用短碼配對。由 Windows 共享時，Windows 需要 0.4.3；如果 Windows 帳號名稱含空格或非英文字母，另一台也需要 0.4.3：
 
 ```sh
 portripple pair invite printer                       # on the computer that shares
@@ -144,6 +144,8 @@ portripple pair join me@192.168.1.20/K7QF-29XM-4TRA  # on the computer that uses
 短碼包含位址和 60 位元亂數。兩台電腦用它產生一把臨時 SSH 金鑰，OpenSSH 只允許這把金鑰做一件事：交換長期使用的公鑰和共享名稱。回覆中帶有 SSH 主機金鑰的證明，所以區域網路裡的其他機器無法冒充共享的電腦。短碼只能使用一次，10 分鐘後失效。在此期間拿到短碼的人都能配對這一項共享，請不要公開。
 
 共享的電腦會在 `~/.ssh/authorized_keys` 增加一行受限的公鑰。另一台會在 `~/.ssh/portripple` 存放金鑰、固定的主機金鑰和 `printer-studio` 這樣的別名，並在 `~/.ssh/config` 增加一行 `Include`。要停止某台電腦的存取，刪除它對應的那一行即可。
+
+如果 Windows 帳號是系統管理員，OpenSSH 讀取的是 `C:\ProgramData\ssh\administrators_authorized_keys`。產生配對碼時 Windows 會要求授權，配對電腦觸發的命令也會以系統管理員權限執行。用標準帳號共享可以避免這兩點。SSH 服務須使用預設的 shell `cmd.exe`。
 
 ### 手動配對
 

@@ -24,16 +24,12 @@ const FOLDER: &str = "portripple";
 /// The open code and the name of the computer that used it, in the profile.
 const OPEN: &str = "pair.code";
 const DONE: &str = "pair.done";
-#[cfg(unix)]
 const TEMPORARY: &str = "PortRipple:pairing";
 const MINUTES: u64 = 10;
 
 pub const WRONG_CODE: &str = "This code is wrong, used or expired. Get a new one.";
-pub const NO_SSH: &str = "The SSH server of this computer is off. On macOS turn on Remote Login. On Linux install openssh-server.";
-#[cfg(windows)]
-pub const BY_HAND: &str =
-    "On Windows, add the SSH key of the other computer by hand. See the README.";
-
+pub const NO_SSH: &str = "The SSH server of this computer is off. On macOS turn on Remote Login. On Linux install openssh-server. On Windows add OpenSSH Server and start it.";
+pub const NOT_ALLOWED: &str = "Windows did not allow the change. Create a new code and choose Yes.";
 pub const UNREACHABLE: &str =
     "Cannot reach the other computer. Check that both are on the same network.";
 
@@ -53,6 +49,19 @@ fn word(text: &str) -> io::Result<&str> {
         Ok(text) if text.len() <= 64 && !text.starts_with('.') => Ok(text),
         _ => Err(err(WRONG_CODE)),
     }
+}
+/// The account on the sharing computer. Windows allows spaces and any script.
+fn account(text: &str) -> io::Result<&str> {
+    let plain = |c: char| c.is_alphanumeric() || "._- ".contains(c);
+    if text.is_empty()
+        || text.chars().count() > 64
+        || text.starts_with(['-', '.'])
+        || text.trim() != text
+        || !text.chars().all(plain)
+    {
+        return Err(err(WRONG_CODE));
+    }
+    Ok(text)
 }
 fn fields<const N: usize>(text: &str) -> io::Result<[String; N]> {
     let mut words = text.split_whitespace();
@@ -170,12 +179,13 @@ impl Code {
     /// No I, L, O or U, which are easy to read as something else.
     const ABC: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
     fn parse(text: &str) -> io::Result<Self> {
-        let text: String = text.split_whitespace().collect();
         let split = || {
-            let (place, secret) = text.rsplit_once('/')?;
-            let (user, host) = place.split_once('@')?;
+            let (user, rest) = text.split_once('@')?;
+            let rest: String = rest.split_whitespace().collect();
+            let (host, secret) = rest.rsplit_once('/')?;
             let (host, number) = host.split_once(':').unwrap_or((host, "22"));
-            Some((user, host, port(number).ok()?, secret))
+            let user = user.replace(['\r', '\n'], "");
+            Some((user, host.to_owned(), port(number).ok()?, secret.to_owned()))
         };
         let (user, host, number, secret) = split().ok_or_else(|| err(WRONG_CODE))?;
         let secret: String = secret
@@ -191,8 +201,8 @@ impl Code {
             return Err(err(WRONG_CODE));
         }
         Ok(Self {
-            user: word(user)?.into(),
-            host: word(host)?.into(),
+            user: account(user.trim())?.into(),
+            host: word(&host)?.into(),
             port: number,
             secret,
         })
@@ -277,8 +287,24 @@ fn replace(path: &Path, content: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
-/// The first port of the SSH server. Distributions put changes in `.d` files.
+/// The settings of the SSH server.
+fn server_folder() -> PathBuf {
+    #[cfg(unix)]
+    let folder = "/etc/ssh".into();
+    #[cfg(windows)]
+    let folder =
+        PathBuf::from(std::env::var_os("ProgramData").unwrap_or_else(|| r"C:\ProgramData".into()))
+            .join("ssh");
+    folder
+}
 #[cfg(unix)]
+fn keys_file() -> io::Result<PathBuf> {
+    Ok(ssh_folder()?.join("authorized_keys"))
+}
+#[cfg(windows)]
+use windows::keys_file;
+
+/// The first port of the SSH server. Distributions put changes in `.d` files.
 fn server_port(etc: &Path) -> u16 {
     let mut files: Vec<PathBuf> = fs::read_dir(etc.join("sshd_config.d"))
         .into_iter()
@@ -304,7 +330,6 @@ fn server_port(etc: &Path) -> u16 {
 }
 /// The program that OpenSSH starts. An AppImage runs from a temporary mount, so
 /// use the file itself.
-#[cfg(unix)]
 fn program() -> io::Result<PathBuf> {
     let path = match std::env::var_os("APPIMAGE") {
         Some(image) if cfg!(target_os = "linux") => PathBuf::from(image),
@@ -318,22 +343,31 @@ fn program() -> io::Result<PathBuf> {
     }
     Ok(path)
 }
-#[cfg(unix)]
-fn quoted(path: &Path) -> io::Result<&str> {
+/// A path as the shell of the SSH server reads it, inside `command="..."`.
+fn quoted(path: &Path) -> io::Result<String> {
+    // Between double quotes, cmd still replaces %NAME%.
+    #[cfg(windows)]
+    let (bad, mark) = (['"', '%', '\n', '\r'], r#"\""#);
+    #[cfg(unix)]
+    let (bad, mark) = (['\'', '"', '\\', '\n', '\r'], "'");
     match path.to_str() {
-        Some(p) if p.starts_with('/') && !p.contains(['\'', '"', '\\', '\n', '\r']) => Ok(p),
+        Some(p) if path.is_absolute() && !p.contains(bad) && !p.ends_with('\\') => {
+            Ok(format!("{mark}{p}{mark}"))
+        }
         _ => Err(err(
-            "The path of PortRipple or its settings has a quote in it.",
+            "The path of PortRipple or its settings has a character that SSH commands cannot hold.",
         )),
     }
 }
 
 #[cfg(unix)]
-fn host_key(etc: &Path) -> io::Result<String> {
-    let text = fs::read_to_string(etc.join("ssh_host_ed25519_key.pub"));
+fn host_key() -> io::Result<String> {
+    let text = fs::read_to_string(server_folder().join("ssh_host_ed25519_key.pub"));
     let text = text.map_err(|_| err(NO_SSH))?;
     Ok(key(text.split_whitespace().nth(1).unwrap_or_default())?.into())
 }
+#[cfg(windows)]
+use windows::host_key;
 fn now() -> u64 {
     let since = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
     since.map_or(u64::MAX, |t| t.as_secs())
@@ -341,87 +375,96 @@ fn now() -> u64 {
 /// Makes the code that lets another computer use this share.
 pub fn invite(dir: &Path, share: &str) -> io::Result<String> {
     kind_of(dir, share)?;
+    host_key()?;
     #[cfg(windows)]
-    {
-        let _ = (now(), random::<12>()?, Code::text, OPEN);
-        Err(err(BY_HAND))
+    windows::check_shell()?;
+    let number = server_port(&server_folder());
+    let local = ([127, 0, 0, 1], number).into();
+    TcpStream::connect_timeout(&local, Duration::from_secs(2)).map_err(|_| err(NO_SSH))?;
+    let user = ["USER", "LOGNAME", "USERNAME"]
+        .iter()
+        .find_map(|name| std::env::var(name).ok())
+        .unwrap_or_default();
+    // This selects the network interface of the LAN. It sends nothing.
+    let socket = std::net::UdpSocket::bind(("0.0.0.0", 0))?;
+    let host = match socket.connect(("192.0.2.1", 9)) {
+        Ok(()) => socket.local_addr()?.ip().to_string(),
+        Err(_) => format!("{}.local", computer()),
+    };
+    let digit = |b: &u8| Code::ABC[usize::from(b % 32)] as char;
+    let code = Code {
+        user,
+        host,
+        port: number,
+        secret: random::<12>()?.iter().map(digit).collect(),
+    };
+    if Code::parse(&code.text()).is_err() {
+        return Err(err("This account name cannot be used for pairing."));
     }
-    #[cfg(unix)]
-    {
-        let etc = Path::new("/etc/ssh");
-        host_key(etc)?;
-        let number = server_port(etc);
-        let local = ([127, 0, 0, 1], number).into();
-        TcpStream::connect_timeout(&local, Duration::from_secs(2)).map_err(|_| err(NO_SSH))?;
-        let user = ["USER", "LOGNAME"]
-            .iter()
-            .find_map(|name| std::env::var(name).ok())
-            .unwrap_or_default();
-        // This selects the network interface of the LAN. It sends nothing.
-        let socket = std::net::UdpSocket::bind(("0.0.0.0", 0))?;
-        let host = match socket.connect(("192.0.2.1", 9)) {
-            Ok(()) => socket.local_addr()?.ip().to_string(),
-            Err(_) => format!("{}.local", computer()),
-        };
-        let digit = |b: &u8| Code::ABC[usize::from(b % 32)] as char;
-        let code = Code {
-            user,
-            host,
-            port: number,
-            secret: random::<12>()?.iter().map(digit).collect(),
-        };
-        if Code::parse(&code.text()).is_err() {
-            return Err(err("This account name cannot be used for pairing."));
+    let keys = keys_file()?;
+    let opened = open(&keys, &program()?, dir, share, &code.secret);
+    #[cfg(windows)]
+    let opened = match opened {
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+            windows::admit_elevated(dir, &base64(&public(&temporary(&code.secret))))
         }
-        open(&ssh_folder()?, &program()?, dir, share, &code.secret)?;
-        Ok(code.text())
+        done => done,
+    };
+    if let Err(e) = opened {
+        let _ = close_in(&keys, dir);
+        return Err(e);
     }
+    Ok(code.text())
 }
 fn kind_of(dir: &Path, share: &str) -> io::Result<Kind> {
     let spec = shares::load(shares::path(dir, share)?)?;
     let spec = spec.strip_prefix("paused ").unwrap_or(&spec);
     Kind::parse(spec.split_whitespace().next().unwrap_or_default())
 }
-#[cfg(unix)]
-fn open(ssh: &Path, program: &Path, dir: &Path, share: &str, secret: &str) -> io::Result<()> {
-    close_in(ssh, dir)?;
+fn open(keys: &Path, program: &Path, dir: &Path, share: &str, secret: &str) -> io::Result<()> {
+    close_in(keys, dir)?;
     let deadline = now() + MINUTES * 60;
     replace(
         &dir.join(OPEN),
         format!("{deadline} {share} {secret}\n").as_bytes(),
     )?;
-    let command = format!("'{}' pair enroll '{}'", quoted(program)?, quoted(dir)?);
-    let key = base64(&public(&temporary(secret)));
-    add_key(ssh, &command, &key, TEMPORARY)
+    admit(keys, program, dir, &base64(&public(&temporary(secret))))
+}
+/// Lets the temporary key start `pair enroll` and nothing else.
+fn admit(keys: &Path, program: &Path, dir: &Path, key: &str) -> io::Result<()> {
+    let command = format!("{} pair enroll {}", quoted(program)?, quoted(dir)?);
+    add_key(keys, &command, key, TEMPORARY)
 }
 /// Ends the open code. Without its file, the temporary key is useless even if
-/// its line stays in `authorized_keys`.
-#[cfg(unix)]
-fn close_in(ssh: &Path, dir: &Path) -> io::Result<()> {
+/// its line stays in `authorized_keys`. On Windows that file can belong to
+/// administrators, and the next code or a pairing removes the line.
+fn close_in(keys: &Path, dir: &Path) -> io::Result<()> {
     for name in [OPEN, DONE] {
         match fs::remove_file(dir.join(name)) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
             _ => {}
         }
     }
-    let path = ssh.join("authorized_keys");
-    let Ok(old) = fs::read(&path) else {
+    drop_temporary(keys)
+}
+fn drop_temporary(keys: &Path) -> io::Result<()> {
+    let Ok(old) = fs::read(keys) else {
         return Ok(());
     };
     let ours = |line: &&[u8]| line.trim_ascii_end().ends_with(TEMPORARY.as_bytes());
     if old.split(|b| *b == b'\n').any(|line| ours(&line)) {
         let kept: Vec<&[u8]> = old.split(|b| *b == b'\n').filter(|l| !ours(l)).collect();
-        replace(&path, &kept.join(&b'\n'))?;
+        replace_keys(keys, &kept.join(&b'\n'))?;
     }
     Ok(())
 }
-#[cfg(all(unix, feature = "desktop"))]
+#[cfg(unix)]
+use replace as replace_keys;
+#[cfg(windows)]
+use windows::replace_keys;
+#[cfg(feature = "desktop")]
 pub fn close(dir: &Path) -> io::Result<()> {
-    close_in(&ssh_folder()?, dir)
-}
-#[cfg(all(windows, feature = "desktop"))]
-pub fn close(_: &Path) -> io::Result<()> {
-    Ok(())
+    close_in(&keys_file()?, dir)
 }
 /// The computer that used the code, once.
 #[cfg(feature = "desktop")]
@@ -431,9 +474,8 @@ pub fn finished(dir: &Path) -> Option<String> {
     word(name.trim()).ok().map(str::to_owned)
 }
 /// Answers a computer that signed in with the temporary key.
-#[cfg(unix)]
 fn enroll(
-    ssh: &Path,
+    keys: &Path,
     program: &Path,
     dir: &Path,
     host_key: &str,
@@ -446,7 +488,7 @@ fn enroll(
     let taken = dir.join(format!("pair.{}", std::process::id()));
     fs::rename(dir.join(OPEN), &taken).map_err(|_| err(WRONG_CODE))?;
     let state = fs::read_to_string(&taken);
-    close_in(ssh, dir)?;
+    close_in(keys, dir)?;
     fs::remove_file(taken)?;
     let state = state?;
     let words: Vec<&str> = state.split_whitespace().collect();
@@ -457,9 +499,9 @@ fn enroll(
         return Err(err(WRONG_CODE));
     }
     let kind = kind_of(dir, share)?.name();
-    let command = format!("'{}' serve '{}' {share}", quoted(program)?, quoted(dir)?);
+    let command = format!("{} serve {} {share}", quoted(program)?, quoted(dir)?);
     add_key(
-        ssh,
+        keys,
         &command,
         &peer_key,
         &format!("PortRipple:{share}:{peer}"),
@@ -471,20 +513,23 @@ fn enroll(
         proof(secret, host_key, request, &answer)
     ))
 }
-#[cfg(unix)]
-fn add_key(ssh: &Path, command: &str, key: &str, comment: &str) -> io::Result<()> {
-    crate::private_dir(ssh)?;
-    let path = ssh.join("authorized_keys");
-    let old = match fs::read(&path) {
+fn add_key(keys: &Path, command: &str, key: &str, comment: &str) -> io::Result<()> {
+    crate::private_dir(keys.parent().ok_or_else(crate::invalid)?)?;
+    let old = match fs::read(keys) {
         Ok(old) => old,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => vec![],
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            // OpenSSH for Windows ignores a file with the wrong permissions.
+            #[cfg(windows)]
+            replace_keys(keys, b"")?;
+            vec![]
+        }
         Err(e) => return Err(e),
     };
     // OpenSSH uses the first line with a key. A second one would be ignored.
     if old.windows(key.len()).any(|w| w == key.as_bytes()) {
         return Err(err("authorized_keys already has this key."));
     }
-    let mut file = private(fs::OpenOptions::new().append(true).create(true)).open(path)?;
+    let mut file = private(fs::OpenOptions::new().append(true).create(true)).open(keys)?;
     let gap = if old.is_empty() || old.ends_with(b"\n") {
         ""
     } else {
@@ -666,7 +711,7 @@ fn save(
     replace(&known(&name), line(&name).as_bytes())?;
     let config = format!(
         "# PortRipple {} {} {} {}\n\
-         Host {name}\n    HostName {host}\n    Port {}\n    User {}\n    HostKeyAlias {name}\n    \
+         Host {name}\n    HostName {host}\n    Port {}\n    User \"{}\"\n    HostKeyAlias {name}\n    \
          HostKeyAlgorithms ssh-ed25519\n    UserKnownHostsFile ~/.ssh/{FOLDER}/{name}.known_hosts\n    \
          IdentityFile ~/.ssh/{FOLDER}/{name}\n    IdentitiesOnly yes\n",
         link.share,
@@ -739,19 +784,184 @@ pub fn cli(args: &[&str]) -> io::Result<()> {
             let link = join(code)?;
             crate::print!("Paired with {}. SSH alias: {}", link.computer, link.alias);
         }
-        #[cfg(unix)]
+        #[cfg(windows)]
+        ["admit", dir, new] => {
+            let keys = keys_file()?;
+            drop_temporary(&keys)?;
+            admit(&keys, &program()?, Path::new(dir), key(new)?)?;
+        }
         ["enroll", dir] => {
             use std::io::BufRead;
             let mut request = String::new();
             io::stdin().lock().take(512).read_line(&mut request)?;
-            let host_key = host_key(Path::new("/etc/ssh"))?;
+            let host_key = host_key()?;
             let dir = Path::new(dir);
-            let answer = enroll(&ssh_folder()?, &program()?, dir, &host_key, &request)?;
+            let answer = enroll(&keys_file()?, &program()?, dir, &host_key, &request)?;
             crate::print!("{answer}");
         }
         _ => return Err(crate::invalid()),
     }
     Ok(())
+}
+
+#[cfg(windows)]
+mod windows {
+    //! OpenSSH for Windows keeps the keys of administrators in one file that
+    //! only they can open, and starts commands with cmd.
+    use super::{NO_SSH, NOT_ALLOWED, err, key, quoted, server_folder, server_port, ssh_folder};
+    use std::{
+        fs,
+        io::{self, Write},
+        os::windows::{ffi::OsStrExt, process::CommandExt},
+        path::{Path, PathBuf},
+        process::Command,
+        ptr::{null, null_mut},
+    };
+    const ADMINISTRATORS: &str = "S-1-5-32-544";
+    const SYSTEM: &str = "S-1-5-18";
+    const SHARED: &str = "administrators_authorized_keys";
+
+    fn hidden(program: &str) -> Command {
+        let mut command = Command::new(program);
+        command.creation_flags(0x08000000);
+        command
+    }
+    /// The file that the SSH server reads for this account. The group is listed
+    /// for an administrator even while Windows withholds its rights.
+    pub fn keys_file() -> io::Result<PathBuf> {
+        let config = fs::read_to_string(server_folder().join("sshd_config")).unwrap_or_default();
+        let shared = config
+            .lines()
+            .any(|l| !l.trim_start().starts_with('#') && l.contains(SHARED));
+        if shared {
+            let out = hidden("whoami")
+                .args(["/groups", "/fo", "csv", "/nh"])
+                .output()?;
+            if String::from_utf8_lossy(&out.stdout).contains(&format!("\"{ADMINISTRATORS}\"")) {
+                return Ok(server_folder().join(SHARED));
+            }
+        }
+        Ok(ssh_folder()?.join("authorized_keys"))
+    }
+    /// Only administrators can read the key file, so ask the server itself.
+    pub fn host_key() -> io::Result<String> {
+        let number = server_port(&server_folder()).to_string();
+        let out = hidden("ssh-keyscan")
+            .args(["-T", "3", "-t", "ed25519", "-p", &number, "127.0.0.1"])
+            .output()
+            .map_err(|_| err(NO_SSH))?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        let found = text
+            .lines()
+            .find_map(|l| l.split_once(" ssh-ed25519 ").map(|(_, k)| k.trim()));
+        Ok(key(found.ok_or_else(|| err(NO_SSH))?)?.into())
+    }
+    pub fn check_shell() -> io::Result<()> {
+        let out = hidden("reg")
+            .args(["query", r"HKLM\SOFTWARE\OpenSSH", "/v", "DefaultShell"])
+            .output()?;
+        let text = String::from_utf8_lossy(&out.stdout).to_lowercase();
+        if out.status.success() && !text.trim_end().ends_with("cmd.exe") {
+            return Err(err(
+                "The SSH server uses another shell than cmd.exe. Remove DefaultShell from HKLM\\SOFTWARE\\OpenSSH, or pair by hand.",
+            ));
+        }
+        Ok(())
+    }
+    /// Replaces the keys. The shared file must be closed to other accounts, and
+    /// is so before it holds anything.
+    pub fn replace_keys(path: &Path, content: &[u8]) -> io::Result<()> {
+        if !path.ends_with(SHARED) {
+            return super::replace(path, content);
+        }
+        let folder = path.parent().ok_or_else(crate::invalid)?;
+        let mut next = tempfile::NamedTempFile::new_in(folder)?;
+        let done = hidden("icacls")
+            .arg(next.path())
+            .args(["/inheritance:r", "/grant:r"])
+            .args([format!("*{SYSTEM}:F"), format!("*{ADMINISTRATORS}:F")])
+            .output()?;
+        if !done.status.success() {
+            return Err(err(NOT_ALLOWED));
+        }
+        next.write_all(content)?;
+        next.as_file().sync_all()?;
+        next.persist(path).map_err(|e| e.error)?;
+        Ok(())
+    }
+
+    #[repr(C)]
+    struct Execute {
+        size: u32,
+        mask: u32,
+        window: *mut (),
+        verb: *const u16,
+        file: *const u16,
+        parameters: *const u16,
+        directory: *const u16,
+        show: i32,
+        instance: *mut (),
+        list: *mut (),
+        class: *const u16,
+        class_key: *mut (),
+        hot_key: u32,
+        icon: *mut (),
+        process: *mut (),
+    }
+    #[link(name = "shell32")]
+    unsafe extern "system" {
+        fn ShellExecuteExW(info: *mut Execute) -> i32;
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn WaitForSingleObject(handle: *mut (), milliseconds: u32) -> u32;
+        fn GetExitCodeProcess(handle: *mut (), code: *mut u32) -> i32;
+        fn CloseHandle(handle: *mut ()) -> i32;
+    }
+    fn wide(text: &std::ffi::OsStr) -> Vec<u16> {
+        text.encode_wide().chain([0]).collect()
+    }
+    /// Runs `pair admit` after Windows asked the user. The key is public.
+    pub fn admit_elevated(dir: &Path, key: &str) -> io::Result<()> {
+        quoted(dir)?;
+        let program = wide(super::program()?.as_os_str());
+        let verb = wide("runas".as_ref());
+        let line = wide(format!("pair admit \"{}\" {key}", dir.display()).as_ref());
+        let mut info = Execute {
+            size: size_of::<Execute>() as u32,
+            // Keep the process handle and return only when the prompt is done.
+            mask: 0x40 | 0x100,
+            window: null_mut(),
+            verb: verb.as_ptr(),
+            file: program.as_ptr(),
+            parameters: line.as_ptr(),
+            directory: null(),
+            show: 0,
+            instance: null_mut(),
+            list: null_mut(),
+            class: null(),
+            class_key: null_mut(),
+            hot_key: 0,
+            icon: null_mut(),
+            process: null_mut(),
+        };
+        let mut code = 1;
+        // SAFETY: the strings end in zero and outlive the call. The handle is
+        // valid after success and closed once.
+        unsafe {
+            if ShellExecuteExW(&mut info) == 0 || info.process.is_null() {
+                return Err(err(NOT_ALLOWED));
+            }
+            WaitForSingleObject(info.process, 30_000);
+            GetExitCodeProcess(info.process, &mut code);
+            CloseHandle(info.process);
+        }
+        if code == 0 {
+            Ok(())
+        } else {
+            Err(err(NOT_ALLOWED))
+        }
+    }
 }
 
 #[cfg(test)]
@@ -774,6 +984,12 @@ mod tests {
         assert_eq!(Code::parse(" me@10.0.0.5/\nk7qf 29xm4tra ").unwrap(), code);
         let other = Code::parse("me@studio.local:2200/OIL0-0000-0000").unwrap();
         assert_eq!(other.text(), "me@studio.local:2200/0110-0000-0000");
+        // Windows account names can hold spaces and other scripts.
+        for user in ["Marie Curie", "小明"] {
+            let text = format!("{user}@10.0.0.5/K7QF-29XM-4TRA");
+            let code = Code::parse(&format!(" {text}\n")).unwrap();
+            assert_eq!((code.user.as_str(), code.text()), (user, text));
+        }
         for bad in [
             "",
             "K7QF-29XM-4TRA",
@@ -785,6 +1001,9 @@ mod tests {
             "me@-x/K7QF-29XM-4TRA",
             "a;b@10.0.0.5/K7QF-29XM-4TRA",
             "me@a%h/K7QF-29XM-4TRA",
+            "me\\you@10.0.0.5/K7QF-29XM-4TRA",
+            "%h@10.0.0.5/K7QF-29XM-4TRA",
+            "@10.0.0.5/K7QF-29XM-4TRA",
             "a\"b@10.0.0.5/K7QF-29XM-4TRA",
         ] {
             assert!(Code::parse(bad).is_err(), "{bad}");
@@ -837,7 +1056,6 @@ mod tests {
         let found = String::from_utf8_lossy(&out.stdout).into_owned();
         assert!(found.contains(&base64(&public(&pair))), "{out:?}");
     }
-    #[cfg(unix)]
     #[test]
     fn a_code_opens_one_share_once() {
         let t = tempfile::tempdir().unwrap();
@@ -847,15 +1065,18 @@ mod tests {
         fs::write(dir.join("share-office.conf"), "ipp 8631\n").unwrap();
         let keys = ssh.join("authorized_keys");
         fs::write(&keys, "ssh-rsa OLD me").unwrap();
-        let program = Path::new("/opt/Port Ripple/portripple");
+        #[cfg(unix)]
+        let (program, mark) = (Path::new("/opt/Port Ripple/portripple"), "'");
+        #[cfg(windows)]
+        let (program, mark) = (Path::new(r"C:\Port Ripple\portripple.exe"), r#"\""#);
         let secret = "K7QF29XM4TRA";
         let peer = base64(&public(&temporary("peer")));
         let request = format!("{HELLO} 1 laptop {peer}\n");
-        let run = |request: &str| enroll(&ssh, program, &dir, HOST, request);
+        let run = |request: &str| enroll(&keys, program, &dir, HOST, request);
 
         assert!(run(&request).is_err(), "no open code");
-        open(&ssh, program, &dir, "office", secret).unwrap();
-        open(&ssh, program, &dir, "office", secret).unwrap();
+        open(&keys, program, &dir, "office", secret).unwrap();
+        open(&keys, program, &dir, "office", secret).unwrap();
         let text = fs::read_to_string(&keys).unwrap();
         assert_eq!(text.matches("pair enroll").count(), 1);
         assert!(run("PortRipple-pair 1 a\"b x\n").is_err());
@@ -864,7 +1085,8 @@ mod tests {
         assert_eq!(
             fs::read_to_string(&keys).unwrap(),
             format!(
-                "ssh-rsa OLD me\nrestrict,command=\"'/opt/Port Ripple/portripple' serve '{}' office\" ssh-ed25519 {peer} PortRipple:office:laptop\n",
+                "ssh-rsa OLD me\nrestrict,command=\"{mark}{}{mark} serve {mark}{}{mark} office\" ssh-ed25519 {peer} PortRipple:office:laptop\n",
+                program.display(),
                 dir.display()
             )
         );
@@ -879,13 +1101,13 @@ mod tests {
         let changed = answer.replace(" ipp ", " fido ");
         assert!(checked(secret, HOST, &request, &changed).is_err());
 
-        open(&ssh, program, &dir, "office", secret).unwrap();
+        open(&keys, program, &dir, "office", secret).unwrap();
         fs::write(dir.join(OPEN), format!("1 office {secret}\n")).unwrap();
         assert!(run(&request).is_err(), "expired code");
         assert!(!fs::read_to_string(&keys).unwrap().contains("enroll"));
-        assert!(open(&ssh, Path::new("/a'b"), &dir, "office", secret).is_err());
+        let bad = if cfg!(windows) { r"C:\%a%" } else { "/a'b" };
+        assert!(open(&keys, Path::new(bad), &dir, "office", secret).is_err());
     }
-    #[cfg(unix)]
     #[test]
     fn finds_the_server_port() {
         let t = tempfile::tempdir().unwrap();

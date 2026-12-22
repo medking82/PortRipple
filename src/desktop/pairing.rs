@@ -49,6 +49,7 @@ fn explain(e: &io::Error, l: usize) -> String {
     match text.as_str() {
         pair::WRONG_CODE => lang::P_WRONG[l].into(),
         pair::NO_SSH => lang::P_OFF[l].into(),
+        pair::NOT_ALLOWED => lang::P_DENIED[l].into(),
         pair::UNREACHABLE => lang::P_FAR[l].into(),
         _ => crate::printable(&text),
     }

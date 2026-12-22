@@ -46,7 +46,7 @@ YubiKey 一直插在 Mac 上，Linux 的浏览器会看到一个虚拟密钥。�
 
 ![在添加共享中选择文件夹和读写权限](docs/guide/zh-CN/add.webp)
 
-**2. 配对另一台电脑。** 在「配对电脑」选择共享项目，点击「生成配对码」。到另一台电脑的「使用别台」输入这个短码。配对码只能使用一次，10 分钟后失效。共享的电脑需要开启 SSH 服务：macOS 打开「远程登录」，Linux 安装 openssh-server。由 Windows 共享时，需要[手动设置 SSH](#手动配对)。
+**2. 配对另一台电脑。** 在「配对电脑」选择共享项目，点击「生成配对码」。到另一台电脑的「使用别台」输入这个短码。配对码只能使用一次，10 分钟后失效。共享的电脑需要开启 SSH 服务：macOS 打开「远程登录」，Linux 安装 openssh-server，Windows 在「设置 → 系统 → 可选功能」添加「OpenSSH 服务器」并启动服务。由 Windows 共享并用短码配对，需要 0.4.3。
 
 ![配对电脑页面显示的配对码](docs/guide/zh-CN/pair.webp)
 
@@ -134,7 +134,7 @@ portripple shares "$D"
 
 ## 配对
 
-两台电脑都是 0.4.0 或以上时，应用和命令行都可以用短码配对。共享的一方须为 macOS 或 Linux：
+两台电脑都是 0.4.0 或以上时，应用和命令行都可以用短码配对。由 Windows 共享时，Windows 需要 0.4.3；如果 Windows 账号名含空格或非英文字母，另一台也需要 0.4.3：
 
 ```sh
 portripple pair invite printer                       # on the computer that shares
@@ -144,6 +144,8 @@ portripple pair join me@192.168.1.20/K7QF-29XM-4TRA  # on the computer that uses
 短码包含地址和 60 位随机数。两台电脑用它生成一把临时 SSH 密钥，OpenSSH 只允许这把密钥做一件事：交换长期使用的公钥和共享名称。回复中带有 SSH 主机密钥的证明，所以局域网里的其他机器无法冒充共享的电脑。短码只能使用一次，10 分钟后失效。在此期间拿到短码的人都能配对这一项共享，请不要公开。
 
 共享的电脑会在 `~/.ssh/authorized_keys` 增加一行受限的公钥。另一台会在 `~/.ssh/portripple` 存放密钥、固定的主机密钥和 `printer-studio` 这样的别名，并在 `~/.ssh/config` 增加一行 `Include`。要停止某台电脑的访问，删除它对应的那一行即可。
+
+如果 Windows 账号是管理员，OpenSSH 读取的是 `C:\ProgramData\ssh\administrators_authorized_keys`。生成配对码时 Windows 会请求授权，配对电脑触发的命令也会以管理员权限运行。用标准账号共享可以避免这两点。SSH 服务须使用默认的 shell `cmd.exe`。
 
 ### 手动配对
 
