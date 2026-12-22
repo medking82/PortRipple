@@ -1,108 +1,69 @@
-![PortRipple](docs/guide/hero.svg)
+![Stop moving USB devices between computers. Every computer shares its own devices and uses the ones on the others.](docs/guide/en/hero.svg)
 
-# PortRipple · USB sharing over LAN
+# PortRipple
 
 [English](README.md) · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [MIT](LICENSE) · [Security](SECURITY.md)
 
-Share a security key, a print service or a selected USB/IP device with several trusted computers on a LAN. The server chooses what to expose. Each client connects with its own OpenSSH key. New installations have no shares.
+If you work on macOS, Linux and Windows, you probably move the same security key or drive from one computer to the next all day. It is a nuisance, and every move wears the ports. With PortRipple each device stays where it is and your other computers use it over the local network.
 
-[Download PortRipple](https://github.com/medking82/PortRipple/releases/latest)
+**[Download PortRipple](https://github.com/medking82/PortRipple/releases/latest)**
 
-## Connect computers on your LAN
+## Every computer can share and use
 
-macOS, Linux and Windows can each serve devices, connect to other servers, or do both. Device support varies by platform. Windows remains experimental. Verify the SSH host fingerprint and restrict each client key to one share.
+There is one app and no fixed server. A computer can share its own devices and use devices from other computers at the same time. Here the Mac shares its security key with a Linux PC and uses the drive of that PC.
 
-![Connect computers on your LAN](docs/guide/pair.svg)
+![The Mac shares a security key and uses a drive. The Linux PC shares the drive and uses the security key.](docs/guide/en/both.svg)
 
-<details>
-<summary>Choose a service to share</summary>
+## Sign in with a security key in another computer
 
-Use a dedicated IPP endpoint for one printer. USB/IP requires separate drivers and allows one importer at a time.
+Leave the YubiKey in the Mac. The browser on Linux sees a virtual key. When the website asks, touch the real one. Several computers can stay connected, and the key answers one request at a time.
 
-![Choose a service to share](docs/guide/en/add.webp)
+![Sign in on Linux, then touch the key on the Mac](docs/guide/en/key.svg)
 
-</details>
+## Share a drive and keep its files safe
 
-<details>
-<summary>Pair a client</summary>
+Share the whole drive for reading, and one folder for new files. No share lets another computer change or delete what is already there. Open the files in PortRipple or mount them in the file manager.
 
-Give each client a separate SSH key for each share. Configure its alias after checking the server fingerprint.
+![archive opens the whole drive for reading. drop also accepts new files. Neither can change or delete files.](docs/guide/en/folder.svg)
 
-![Pair a client](docs/guide/en/guide.webp)
+## Print, or use another USB device
 
-</details>
+Several computers can use one printer through a print service (IPP). Other USB devices, such as a scanner, work through USB/IP. That needs separate drivers, and one computer uses the device at a time.
 
-## Use a security key from Ubuntu
+## Each computer gets only what you allow
 
-In this example a YubiKey stays plugged into the Mac. Ubuntu presents a virtual HID device to the browser. Touch the physical key when prompted.
+A new installation shares nothing. You choose each share, and each computer needs its own SSH key for each share. The connection uses OpenSSH on your own network. There is no cloud relay and no account.
 
-![Use a security key from Ubuntu](docs/guide/auth.svg)
+![One SSH key opens one share. A computer without a key gets no access.](docs/guide/en/pair.svg)
 
-## Share a drive with two permission levels
+## Get started
 
-Keep the volume mounted on the server. Use `archive` for read-only access to the drive and `drop` for a folder that accepts new files. Neither grant permits overwrite or deletion.
+**1. Choose what to share.** On the computer that has the device, open **Add share**. Pick a print service, a USB device or a folder. Security keys have a switch under **Devices**.
 
-![Share a drive with two permission levels](docs/guide/perm.svg)
+![Add share with a folder and read and write access](docs/guide/en/add.webp)
 
-<details>
-<summary>Set folder permissions</summary>
+**2. Pair the other computer.** Create an SSH key on it, check the fingerprint of the host, and allow that key to open one share. [Pairing](#pairing) has the exact lines.
 
-Choose Storage, select the folder and set access. Create the second share separately.
+**3. Use it.** On the other computer, open **Connections → New connection** and enter the SSH alias. For a folder, choose **Browse** or **Mount**.
 
-![Set folder permissions](docs/guide/en/storage.webp)
+![Files of a shared folder in Connections](docs/guide/en/open.webp)
 
-</details>
+**Shared** lists everything this computer offers. You can pause or remove a share there.
 
-<details>
-<summary>Browse from a client</summary>
+![Two folders and a printer under Shared](docs/guide/en/shared.webp)
 
-Open Connections → New connection → Storage. Enter the paired SSH alias and choose **Browse** to stay in PortRipple or **Mount** to use the file manager.
+## What works on each system
 
-![Browse from a client](docs/guide/en/browse.webp)
-
-</details>
-
-### Mount a network volume · 0.3.3
-
-Finder uses `mount_webdav` on macOS. Ubuntu GNOME Files needs `gio` and the GVfs DAV backend. Windows File Explorer needs the WebClient service enabled and a free drive letter (experimental).
-
-![Mount a network volume](docs/guide/mount.svg)
-
-Folder listings are kept for 2 seconds, and large files are read in parts of up to 8 MB. Both computers need 0.3.6 for reading in parts. File names are sent as Unicode, so the code page of a Windows computer does not change them. Linux names that are not Unicode, such as old GBK or Shift-JIS names, are counted in PortRipple but cannot be opened.
-
-Only copy new, non-empty files to a writable volume. Use PortRipple to upload empty files. Existing files cannot be edited, overwritten or deleted. Keep your source copy until you have checked the transfer.
-
-Each volume uses WebDAV on the client’s loopback interface. SSH carries the files across the LAN. Eject or disconnect the network volume when finished. On macOS a mounted share returns at the next login and after a crash, and waits for its server if the server is offline. Ejecting it in Finder stops it until the next login. `portripple storage unmount ALIAS` stops it for good.
-
-## Check for updates
-
-PortRipple asks GitHub for a new version when it starts and once a day. A blue version number in the sidebar means one is available. Nothing is downloaded until you select it, and Appearance has a switch to turn the check off. Windows Setup and AppImage installations update in place. The macOS package and the Ubuntu `.deb` open the system installer.
-
-PortRipple verifies the Ed25519 signature on the GitHub Releases manifest, then checks the downloaded package against its SHA-256 hash.
-
-![Check for updates](docs/guide/upd.svg)
-
-<details>
-<summary>Open Appearance and check for updates</summary>
-
-Select Check for updates. Confirm the download and restart the app after installation.
-
-![Open Appearance and check for updates](docs/guide/en/appearance.webp)
-
-</details>
-
-This is an early release. The Rust application uses operating system drivers and OpenSSH. A single executable handles both roles. The server runs one process per authenticated SSH session. There is no public discovery service or cloud relay.
-
-| Capability | macOS | Ubuntu | Windows |
+|  | macOS | Linux | Windows |
 | --- | --- | --- | --- |
-| Inventory, share management, IPP client and server | Rust GUI and CLI | Rust GUI and CLI | Rust GUI and CLI |
-| Physical FIDO server | Tested with a YubiKey | Requires HID access | Requires HID access, unverified |
-| Virtual FIDO for browsers | No | Linux UHID | No |
-| Raw CTAPHID client for integrations | Yes | Yes | Yes |
-| USB/IP filtering and tunnel | Requires separate drivers | Requires separate drivers | Requires separate drivers |
-| Network volumes | Finder | GNOME Files | File Explorer (experimental) |
+| Share and use printers | Yes | Yes | Yes |
+| Share and browse folders | Yes | Yes | Yes |
+| Mount folders in the file manager | Finder | GNOME Files | File Explorer, experimental |
+| Share a security key | Yes, tested with a YubiKey | Needs access to the HID device | Not tested |
+| Use a shared key in the browser | No | Yes | No |
+| Other USB devices | Separate drivers | Separate drivers | Separate drivers |
 
-Windows support is experimental. Building the executable does not verify device drivers or Windows SSH policy. The Windows executable has been tested under Wine. Native Acrylic rendering still needs a Windows hardware check.
+Downloads are for macOS on Apple silicon, Ubuntu 26.04 x64 and Windows x64. This is an early release and Windows support is experimental. The Windows build is tested on a physical Windows 11 PC.
 
 ## Desktop
 
@@ -116,7 +77,11 @@ Desktop uses macOS window blur with Liquid Glass where available, Windows Acryli
 
 [Downloads](https://github.com/medking82/PortRipple/releases/latest) include macOS Apple Silicon, Ubuntu 26.04 x64 and Windows x64. On Ubuntu, download PortRipple-x86_64.AppImage, run `chmod +x PortRipple-x86_64.AppImage` and launch it. The AppImage needs FUSE and does not install drivers. Closing the window minimizes it. Use Appearance → Quit app to exit the console.
 
-From 0.1.1, choose Appearance → Check for updates and confirm the download. The app uses system curl, verifies the Ed25519 signature on update.bin and the SHA-256 digest of the selected package. The installer opens on macOS, Windows and Debian package installs. A writable AppImage replaces itself on disk. Restart after updating. Restart separate background clients when idle. Version 0.1.0 needs a one-time manual upgrade. The packages do not have publisher signatures.
+PortRipple asks GitHub for a new version when it starts and once a day. A blue version number in the sidebar means one is available. Nothing is downloaded until you select it, and Appearance has a switch to turn the check off. Windows Setup and AppImage installations update in place. The macOS package and the Ubuntu `.deb` open the system installer.
+
+PortRipple verifies the Ed25519 signature on the GitHub Releases manifest, then checks the downloaded package against its SHA-256 hash.
+
+Restart PortRipple after an update, and restart separate background clients when they are idle. Version 0.1.0 needs one manual upgrade. The packages do not have publisher signatures.
 
 ## Build
 
@@ -253,7 +218,7 @@ On Windows, JSON output holds only ASCII and other output follows the console co
 
 ## Storage sharing
 
-Keep the volume mounted on the server. In Add share → Storage choose a folder and read-only or read/write access. Click RO or RW under Shared to change access. Pair one restricted SSH alias per grant using the existing forced command. On the client choose Connections → New connection → Storage. Optional shortcuts go in `~/.portripple/storage-hosts`, one alias per line.
+Keep the volume mounted on the server. In Add share → Storage choose a folder and read-only or read/write access. Click the Read only or Read & write button under Shared to change access. Pair one restricted SSH alias per grant using the existing forced command. On the client choose Connections → New connection → Storage. Optional shortcuts go in `~/.portripple/storage-hosts`, one alias per line.
 
 ```sh
 portripple storage share archive ro "/media/usb"
@@ -269,6 +234,16 @@ portripple storage get drop report.pdf ./copy.pdf
 ```
 
 Use separate aliases for the read-only volume and the writable folder. The latter accepts new files and folders only. Applications that rename or replace files on save may fail. Windows servers require hard links for uploads.
+
+### Mount a network volume
+
+Finder uses `mount_webdav` on macOS. Ubuntu GNOME Files needs `gio` and the GVfs DAV backend. Windows File Explorer needs the WebClient service enabled and a free drive letter (experimental).
+
+Folder listings are kept for 2 seconds, and large files are read in parts of up to 8 MB. Both computers need 0.3.6 for reading in parts. File names are sent as Unicode, so the code page of a Windows computer does not change them. Linux names that are not Unicode, such as old GBK or Shift-JIS names, are counted in PortRipple but cannot be opened.
+
+Only copy new, non-empty files to a writable volume. Use PortRipple to upload empty files. Existing files cannot be edited, overwritten or deleted. Keep your source copy until you have checked the transfer.
+
+Each volume uses WebDAV on the client’s loopback interface. SSH carries the files across the LAN. Eject or disconnect the network volume when finished. On macOS a mounted share returns at the next login and after a crash, and waits for its server if the server is offline. Ejecting it in Finder stops it until the next login. `portripple storage unmount ALIAS` stops it for good.
 
 ### Reconnect a USB drive on Linux
 

@@ -99,7 +99,7 @@ impl Files {
             &[("raw", 0), ("harbour.jpg", 4_812_330), ("notes.txt", 812)]
         };
         self.active = true;
-        self.host = "archive".into();
+        self.host = "drop".into();
         self.path = "photos/2026".into();
         self.list = Some(Listing {
             capacity: None,

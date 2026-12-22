@@ -1,95 +1,75 @@
-![PortRipple](docs/guide/hero.svg)
+![不用再來回插拔 USB。每台電腦都能共享自己的裝置，也能使用別台的裝置。](docs/guide/zh-TW/hero.svg)
 
-# PortRipple · 區域網路 USB 共享
+# PortRipple
 
-[English](README.md) · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md) · [日本語](README.ja.md) · [한국어](README.ko.md)
+[English](README.md) · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [MIT](LICENSE)
 
-透過 SSH 將安全金鑰、IPP 印表機或 USB/IP 裝置分享給多部電腦。預設不分享任何裝置。
+同時使用 macOS、Linux 和 Windows 時，常要把同一支安全金鑰或隨身碟在幾台電腦之間換來換去。這樣很麻煩，反覆插拔也會磨損連接埠。有了 PortRipple，裝置插著不動，其他電腦經由區域網路就能使用。
 
-[下載 PortRipple](https://github.com/medking82/PortRipple/releases/latest)
+**[下載 PortRipple](https://github.com/medking82/PortRipple/releases/latest)**
 
-## 連接區域網路內的電腦
+## 每台都能共享，也能使用
 
-macOS、Linux 和 Windows 都能當伺服器或用戶端，也可同時擔任兩種角色。各平台支援的裝置有別，Windows 仍為實驗版本。請核對 SSH 主機指紋，將每把用戶端金鑰限制在單一共享項目。
+所有電腦都用同一個應用程式，不分固定的主機。一台電腦可以共享自己的裝置，同時使用別台的裝置。下圖的 Mac 把安全金鑰共享給 Linux 電腦，也在使用那台電腦的磁碟。
 
-![連接區域網路內的電腦](docs/guide/pair.svg)
+![Mac 共享安全金鑰並使用磁碟，Linux 電腦共享磁碟並使用安全金鑰](docs/guide/zh-TW/both.svg)
 
-<details>
-<summary>選擇要共享的服務</summary>
+## 用插在別台電腦上的安全金鑰登入
 
-為單一印表機指定專用的 IPP 連接埠。USB/IP 需另裝驅動程式，同一裝置一次只能由一部電腦接管。
+YubiKey 一直插在 Mac 上，Linux 的瀏覽器會看到一支虛擬金鑰。網站要求驗證時，觸碰實體金鑰即可。多台電腦可以同時保持連線，金鑰一次處理一個要求。
 
-![選擇要共享的服務](docs/guide/en/add.webp)
+![在 Linux 上登入，再觸碰 Mac 上的金鑰](docs/guide/zh-TW/key.svg)
 
-</details>
+## 共享磁碟，原有檔案不會被動到
 
-<details>
-<summary>配對用戶端</summary>
+整個磁碟只開放讀取，另外指定一個資料夾接收新檔案。任何共享都不能修改或刪除既有檔案。檔案可以在 PortRipple 裡開啟，也可以掛載到檔案管理員。
 
-每部電腦為各個共享項目建立獨立的 SSH 金鑰，核對伺服器指紋後設定別名。
+![archive 可讀取整個磁碟，drop 還能加入新檔案，兩者都不能修改或刪除](docs/guide/zh-TW/folder.svg)
 
-![配對用戶端](docs/guide/en/guide.webp)
+## 列印，或使用其他 USB 裝置
 
-</details>
+多台電腦可以透過列印服務（IPP）共用一台印表機。掃描器等其他 USB 裝置使用 USB/IP，需要另外安裝驅動程式，同一時間只能由一台電腦使用。
 
-## 在 Ubuntu 使用 Mac 的安全金鑰
+## 每台電腦只能用你允許的項目
 
-將 YubiKey 留在 Mac 上。Ubuntu 透過虛擬 HID 裝置讓瀏覽器進行驗證。出現提示時觸碰實體金鑰。
+剛安裝時不共享任何裝置。要共享什麼由你逐項選擇，每台電腦的每個共享項目都要有自己的 SSH 金鑰。連線使用 OpenSSH，只走你的區域網路，不經雲端，也不用註冊帳號。
 
-![在 Ubuntu 使用 Mac 的安全金鑰](docs/guide/auth.svg)
+![一把 SSH 金鑰只能開啟一個共享項目，沒有金鑰就無法存取](docs/guide/zh-TW/pair.svg)
 
-## 整個磁碟唯讀，指定資料夾可寫入
+## 開始使用
 
-磁碟保持掛載在伺服器上。透過 `archive` 唯讀存取整個磁碟，透過 `drop` 在指定位置新增檔案與資料夾。兩者皆無法覆寫或刪除既有內容。
+**1. 選擇要共享的項目。** 在接著裝置的電腦上打開「新增共享」，選擇列印服務、USB 裝置或資料夾。安全金鑰的開關在「本機裝置」。
 
-![整個磁碟唯讀，指定資料夾可寫入](docs/guide/perm.svg)
+![在新增共享中選擇資料夾與讀寫權限](docs/guide/zh-TW/add.webp)
 
-<details>
-<summary>在伺服器設定資料夾權限</summary>
+**2. 配對另一台電腦。** 在另一台電腦建立 SSH 金鑰，核對主機指紋，並限定這把金鑰只能開啟一個共享項目。完整設定請看[配對說明](README.md#pairing)（英文）。
 
-選取儲存共享、資料夾及存取權限，儲存後再建立第二個共享項目。
+**3. 開始使用。** 在另一台電腦打開「遠端連線」，新增連線並輸入 SSH 別名。資料夾可以選擇「瀏覽」或「掛載」。
 
-![在伺服器設定資料夾權限](docs/guide/en/storage.webp)
+![在遠端連線中查看共享資料夾的檔案](docs/guide/zh-TW/open.webp)
 
-</details>
+「已共享」會列出這台電腦提供的所有項目，也可以在這裡暫停或移除。
 
-<details>
-<summary>從用戶端瀏覽檔案</summary>
+![已共享頁面列出兩個資料夾和一台印表機](docs/guide/zh-TW/shared.webp)
 
-在「遠端連線」新增儲存共享連線，輸入已配對的 SSH 別名。按「瀏覽」在應用程式內查看檔案，或按「掛載」在系統檔案管理員開啟。
+## 各系統支援的功能
 
-![從用戶端瀏覽檔案](docs/guide/en/browse.webp)
+|  | macOS | Linux | Windows |
+| --- | --- | --- | --- |
+| 共享和使用印表機 | 支援 | 支援 | 支援 |
+| 共享和瀏覽資料夾 | 支援 | 支援 | 支援 |
+| 掛載到檔案管理員 | Finder | GNOME 檔案 | 檔案總管，實驗功能 |
+| 共享安全金鑰 | 支援，已用 YubiKey 測試 | 需要 HID 裝置權限 | 尚未測試 |
+| 在瀏覽器使用共享的金鑰 | 不支援 | 支援 | 不支援 |
+| 其他 USB 裝置 | 需另裝驅動程式 | 需另裝驅動程式 | 需另裝驅動程式 |
 
-</details>
+提供 Apple 晶片 Mac、Ubuntu 26.04 x64 和 Windows x64 版本。目前仍是早期版本，Windows 支援屬於實驗性質，已在實體 Windows 11 電腦上測試。
 
-### 在檔案管理員掛載網路磁碟 · 0.3.3
-
-macOS Finder 使用 `mount_webdav`。Ubuntu 的 GNOME 檔案管理員需要 `gio` 和 GVfs DAV 後端。Windows 檔案總管需要啟用 WebClient 服務並保留可用的磁碟機代號，這項功能仍在測試中。
-
-![在檔案管理員掛載網路磁碟](docs/guide/mount.svg)
-
-讀寫卷只允許複製新的非空檔案。空檔案請透過應用程式上傳。無法就地編輯、覆寫或刪除既有檔案。請先確認傳輸結果再處理來源檔案。
-
-WebDAV 僅在用戶端本機執行，檔案經由 SSH 在區域網路傳輸。使用完畢後，請退出網路磁碟或中斷網路磁碟機連線。在 macOS 上，掛載過的共享會在下次登入和程序當機後自動恢復；伺服器離線時會等它上線。在 Finder 中退出只會停到下次登入，`portripple storage unmount 別名` 才會徹底停止。
-
-## 檢查更新
+## 安裝與更新
 
 啟動時與之後每天會自動檢查新版本，側欄出現藍色版本號即表示可更新。確認前不會下載，也可在「外觀」關閉自動檢查。Windows 安裝版與 AppImage 會原地更新，macOS 與 `.deb` 會開啟系統安裝程式。
 
 PortRipple 從 GitHub Releases 取得更新清單，驗證 Ed25519 簽章後，再用 SHA-256 核對下載的安裝檔。
-
-![檢查更新](docs/guide/upd.svg)
-
-<details>
-<summary>從外觀頁面檢查更新</summary>
-
-按下檢查更新，確認下載，安裝完成後重新啟動應用程式。
-
-![從外觀頁面檢查更新](docs/guide/en/appearance.webp)
-
-</details>
-
-macOS arm64 · Ubuntu 26.04 x64 · Windows x64
 
 ```sh
 chmod +x PortRipple-x86_64.AppImage
@@ -100,7 +80,7 @@ chmod +x PortRipple-x86_64.AppImage
 
 瀏覽器使用遠端安全金鑰需要 Linux UHID。USB/IP 需要另行安裝驅動程式。Windows 仍在測試中。
 
-關閉視窗會最小化。從 0.1.1 起，可在「外觀 → 檢查更新」確認下載。驗證簽章後開啟安裝程式或替換 AppImage。請重新啟動應用程式。
+關閉視窗會最小化。更新後請重新啟動應用程式。
 
 Ubuntu 的「外觀 → 即時背景」可透出後方視窗。即時磨砂與折射需啟用 Blur my Shell（已測試第 78 版）。僅在應用程式規則未使用且為預設值時設定 PortRipple 專用規則，切換至其他背景後會還原。若沒有該擴充功能或已有其他規則，則只啟用透明效果。
 
@@ -141,7 +121,7 @@ portripple client @lab 18631
 
 ## 儲存共享
 
-磁碟保持掛載於伺服器。在「新增共享 → 儲存共享」選擇目錄和權限，按「已共享」中的 RO 或 RW 調整權限。每個共享分別配對受限的 SSH 金鑰與別名，沿用強制命令。用戶端在遠端連線中新增儲存共享。常用別名可寫入 `~/.portripple/storage-hosts`，每行一個。
+磁碟保持掛載於伺服器。在「新增共享 → 儲存共享」選擇目錄和權限，按「已共享」中的「唯讀」或「讀寫」按鈕調整權限。每個共享分別配對受限的 SSH 金鑰與別名，沿用強制命令。用戶端在遠端連線中新增儲存共享。常用別名可寫入 `~/.portripple/storage-hosts`，每行一個。
 
 ```sh
 portripple storage share archive ro "/media/usb"
@@ -157,6 +137,14 @@ portripple storage get drop report.pdf ./copy.pdf
 ```
 
 整個磁碟唯讀與可寫入資料夾分別使用獨立的別名。可寫入資料夾僅允許新增檔案和資料夾。需要重新命名或取代原檔的應用程式可能無法儲存。Windows 伺服器的檔案系統須支援硬連結才能接收上傳。
+
+### 在檔案管理員掛載網路磁碟
+
+macOS Finder 使用 `mount_webdav`。Ubuntu 的 GNOME 檔案管理員需要 `gio` 和 GVfs DAV 後端。Windows 檔案總管需要啟用 WebClient 服務並保留可用的磁碟機代號，這項功能仍在測試中。
+
+讀寫卷只允許複製新的非空檔案。空檔案請透過應用程式上傳。無法就地編輯、覆寫或刪除既有檔案。請先確認傳輸結果再處理來源檔案。
+
+WebDAV 僅在用戶端本機執行，檔案經由 SSH 在區域網路傳輸。使用完畢後，請退出網路磁碟或中斷網路磁碟機連線。在 macOS 上，掛載過的共享會在下次登入和程序當機後自動恢復；伺服器離線時會等它上線。在 Finder 中退出只會停到下次登入，`portripple storage unmount 別名` 才會徹底停止。
 
 ### 在 Linux 伺服器重新插入隨身碟
 

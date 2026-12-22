@@ -1265,7 +1265,12 @@ impl Console {
             self.page = match std::env::var("YS_VIEW").as_deref() {
                 Ok("storage") => {
                     self.files.name = "drop".into();
-                    self.files.root = "/Volumes/USB/PortRipple".into();
+                    self.files.root = if cfg!(target_os = "macos") {
+                        "/Volumes/USB/PortRipple"
+                    } else {
+                        "/media/usb/PortRipple"
+                    }
+                    .into();
                     self.files.rw = true;
                     self.files.active = true;
                     Page::Add

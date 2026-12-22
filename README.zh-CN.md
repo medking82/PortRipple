@@ -1,103 +1,83 @@
-![PortRipple](docs/guide/hero.svg)
+![不用再来回插拔 USB。每台电脑都能共享自己的设备，也能使用别台的设备。](docs/guide/zh-CN/hero.svg)
 
-# PortRipple · USB 局域网共享
+# PortRipple
 
-[English](README.md) · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md) · [日本語](README.ja.md) · [한국어](README.ko.md)
+[English](README.md) · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [MIT](LICENSE)
 
-支持多台服务器和客户端同时工作。默认不开放任何设备。服务器管理员选择设备，并为每台客户端单独配置 SSH 公钥。使用 Rust 编写，采用 MIT 许可。
+同时使用 macOS、Linux 和 Windows 时，常要把同一个安全密钥或 U 盘在几台电脑之间换来换去。这样很麻烦，反复插拔也会磨损接口。有了 PortRipple，设备插着不动，其他电脑通过局域网就能使用。
 
-[下载 PortRipple](https://github.com/medking82/PortRipple/releases/latest)
+**[下载 PortRipple](https://github.com/medking82/PortRipple/releases/latest)**
 
-## 连接局域网内的电脑
+## 每台都能共享，也能使用
 
-macOS、Linux 和 Windows 都能当服务器或客户端，也能同时承担两种角色。设备支持因平台而异，Windows 仍属实验性支持。请核对 SSH 主机指纹，并将每把客户端密钥限定到一个共享。
+所有电脑都用同一个应用，不分固定的主机。一台电脑可以共享自己的设备，同时使用别台的设备。下图的 Mac 把安全密钥共享给 Linux 电脑，也在使用那台电脑的磁盘。
 
-![连接局域网内的电脑](docs/guide/pair.svg)
+![Mac 共享安全密钥并使用磁盘，Linux 电脑共享磁盘并使用安全密钥](docs/guide/zh-CN/both.svg)
 
-<details>
-<summary>选择要共享的服务</summary>
+## 用插在别台电脑上的安全密钥登录
 
-打印机使用单独的 IPP 服务端口。USB/IP 需要另装驱动，同一设备一次只允许一台客户端接管。
+YubiKey 一直插在 Mac 上，Linux 的浏览器会看到一个虚拟密钥。网站要求验证时，触摸实体密钥即可。多台电脑可以同时保持连接，密钥一次处理一个请求。
 
-![选择要共享的服务](docs/guide/en/add.webp)
+![在 Linux 上登录，再触摸 Mac 上的密钥](docs/guide/zh-CN/key.svg)
 
-</details>
+## 共享磁盘，原有文件不会被动到
 
-<details>
-<summary>配对客户端</summary>
+整个磁盘只开放读取，另外指定一个文件夹接收新文件。任何共享都不能修改或删除已有文件。文件可以在 PortRipple 里打开，也可以挂载到文件管理器。
 
-每台客户端为每个共享单独生成 SSH 密钥，确认服务器指纹后配置连接别名。
+![archive 可读取整个磁盘，drop 还能添加新文件，两者都不能修改或删除](docs/guide/zh-CN/folder.svg)
 
-![配对客户端](docs/guide/en/guide.webp)
+## 打印，或使用其他 USB 设备
 
-</details>
+多台电脑可以通过打印服务（IPP）共用一台打印机。扫描仪等其他 USB 设备使用 USB/IP，需要另外安装驱动，同一时间只能由一台电脑使用。
 
-## 在 Ubuntu 上使用 Mac 的安全密钥
+## 每台电脑只能用你允许的项目
 
-YubiKey 留在 Mac 上。Ubuntu 通过虚拟 HID 设备向浏览器提供验证，收到提示时触摸实体钥匙。
+刚安装时不共享任何设备。要共享什么由你逐项选择，每台电脑的每个共享项目都要有自己的 SSH 密钥。连接使用 OpenSSH，只走你的局域网，不经云端，也不用注册账号。
 
-![在 Ubuntu 上使用 Mac 的安全密钥](docs/guide/auth.svg)
+![一把 SSH 密钥只能打开一个共享项目，没有密钥就无法访问](docs/guide/zh-CN/pair.svg)
 
-## 整盘只读，指定目录可写
+## 开始使用
 
-让服务器保持挂载。用 `archive` 只读访问整盘，用 `drop` 在指定目录新建文件和文件夹。两个入口都不能覆盖或删除已有内容。
+**1. 选择要共享的项目。** 在接着设备的电脑上打开「添加共享」，选择打印服务、USB 设备或文件夹。安全密钥的开关在「本机设备」。
 
-![整盘只读，指定目录可写](docs/guide/perm.svg)
+![在添加共享中选择文件夹和读写权限](docs/guide/zh-CN/add.webp)
 
-<details>
-<summary>在服务器上设置目录权限</summary>
+**2. 配对另一台电脑。** 在另一台电脑创建 SSH 密钥，核对主机指纹，并限定这把密钥只能打开一个共享项目。完整设置见[配对说明](README.md#pairing)（英文）。
 
-选择「存储共享」，选好目录和访问权限后点击「共享目录」。第二个入口单独创建。
+**3. 开始使用。** 在另一台电脑打开「远程连接」，新建连接并输入 SSH 别名。文件夹可以选择「浏览」或「挂载」。
 
-![在服务器上设置目录权限](docs/guide/en/storage.webp)
+![在远程连接中查看共享文件夹的文件](docs/guide/zh-CN/open.webp)
 
-</details>
+「已共享」会列出这台电脑提供的所有项目，也可以在这里暂停或移除。
 
-<details>
-<summary>在客户端浏览文件</summary>
+![已共享页面列出两个文件夹和一台打印机](docs/guide/zh-CN/shared.webp)
 
-打开「远程连接 → 新建连接 → 存储共享」，输入已配对的 SSH 别名。点击「浏览」在应用内查看文件，或点击「挂载」在系统文件管理器中打开。
+## 各系统支持的功能
 
-![在客户端浏览文件](docs/guide/en/browse.webp)
+|  | macOS | Linux | Windows |
+| --- | --- | --- | --- |
+| 共享和使用打印机 | 支持 | 支持 | 支持 |
+| 共享和浏览文件夹 | 支持 | 支持 | 支持 |
+| 挂载到文件管理器 | Finder | GNOME 文件 | 文件资源管理器，实验功能 |
+| 共享安全密钥 | 支持，已用 YubiKey 测试 | 需要 HID 设备权限 | 尚未测试 |
+| 在浏览器使用共享的密钥 | 不支持 | 支持 | 不支持 |
+| 其他 USB 设备 | 需另装驱动 | 需另装驱动 | 需另装驱动 |
 
-</details>
+提供 Apple 芯片 Mac、Ubuntu 26.04 x64 和 Windows x64 版本。目前仍是早期版本，Windows 支持属于实验性质，已在实体 Windows 11 电脑上测试。
 
-### 在文件管理器中挂载网络卷 · 0.3.3
-
-macOS 访达使用 `mount_webdav`。Ubuntu 的 GNOME 文件管理器需要 `gio` 和 GVfs DAV 后端。Windows 文件资源管理器需要启用 WebClient 服务并留出可用盘符，此功能仍在试验中。
-
-![在文件管理器中挂载网络卷](docs/guide/mount.svg)
-
-读写卷只允许复制新的非空文件。空文件请通过应用内上传。不能原位编辑、覆盖或删除已有文件。请在核对传输结果后再处理源文件。
-
-WebDAV 只在客户端本机运行，文件经 SSH 在局域网内传输。用完后在文件管理器中推出网络卷或断开网络驱动器。在 macOS 上，挂载过的共享会在下次登录和进程崩溃后自动恢复；服务器离线时会等它上线。在访达中推出只停到下次登录，`portripple storage unmount 别名` 才会彻底停止。
-
-## 检查在线更新
+## 安装与更新
 
 启动时和之后每天会自动检查新版本，侧栏出现蓝色版本号即表示可更新。确认前不会下载，也可在「外观」关闭自动检查。Windows 安装版和 AppImage 会原地更新，macOS 和 `.deb` 会打开系统安装器。
 
 PortRipple 从 GitHub Releases 获取更新清单，验证 Ed25519 签名，再用 SHA-256 校验下载的安装包。
 
-![检查在线更新](docs/guide/upd.svg)
-
-<details>
-<summary>在外观页检查更新</summary>
-
-点击「检查更新」，确认下载，安装完成后重新启动应用。
-
-![在外观页检查更新](docs/guide/en/appearance.webp)
-
-</details>
-
-## 安装与更新
-
 [下载](https://github.com/medking82/PortRipple/releases/latest)适用于 Apple 芯片 Mac、Ubuntu 26.04 x64 和 Windows x64 的版本。Ubuntu 可下载 PortRipple-x86_64.AppImage，运行 `chmod +x PortRipple-x86_64.AppImage` 后双击启动。需要 FUSE，不包含虚拟设备驱动。
 
-关闭窗口会最小化。要退出控制台，请选择「外观 → 退出应用」。0.1.0 需要先手动升级一次。从 0.1.1 起可在「外观 → 检查更新」确认下载。程序通过系统 curl 下载，核验 Ed25519 签名和 SHA-256 后打开系统安装器，或替换可写的 AppImage。更新后重启应用，独立后台客户端应在空闲时重启。安装包未做发行者签名。
+关闭窗口会最小化。要退出控制台，请选择「外观 → 退出应用」。0.1.0 需要先手动升级一次。更新后重启应用，独立后台客户端应在空闲时重启。安装包未做发行者签名。
 
 ## 桌面应用
 
-macOS、Ubuntu 和 Windows 使用同一套 Rust 界面。支持简体中文、繁体中文、英文、日文和韩文。默认命令为 `portripple`，新版会识别旧配置。已有 SSH 配对可继续使用。
+macOS、Ubuntu 和 Windows 使用同一套 Rust 界面。界面支持 16 种语言。默认命令为 `portripple`，新版会识别旧配置。已有 SSH 配对可继续使用。
 
 在「外观」中切换内置光影和桌面背景，选择磨砂玻璃或液态玻璃，并调整不透明度。macOS 使用系统窗口模糊和可用的原生液态玻璃，Windows 使用 Acrylic。Ubuntu 的「桌面背景」只显示壁纸。「实时背景」可以透出窗口后方的内容。实时磨砂和液态折射需启用 Blur my Shell（已测试第 78 版）。仅当应用规则空闲且为默认设置时，PortRipple 才会设置只包含自身的白名单并选择动态效果。切回内置光影或桌面背景会还原默认规则。扩展不可用或已有其他规则时仅启用透明。应用无需录屏。无法载入时回退到内置背景。内嵌字体子集使用 [SIL OFL](src/desktop/fonts/OFL.txt) 授权。
 
@@ -124,7 +104,7 @@ portripple unshare "$D" scanner
 - [安全密钥](README.md#security-keys)支持多台客户端待机，实际操作串行。网页注册和登录使用 Linux UHID。Mac 和 Windows 目前没有浏览器虚拟 FIDO 驱动。不要同时发起多次验证。
 - [打印服务](README.md#printers)支持并发访问。授权范围包括端口下全部队列及管理接口，请使用专用服务。
 - [其他 USB 设备](README.md#other-usb-devices)需要配套 USB/IP 后端和客户端驱动。每台设备同时只允许一台客户端独占。设备描述变化时需重新授权。
-- Windows 仍在试验阶段。已通过 Wine 测试，原生桌面效果仍需真机验证。请先阅读[安全说明](SECURITY.md)。
+- Windows 仍在试验阶段。已在实体 Windows 11 电脑上测试。请先阅读[安全说明](SECURITY.md)。
 
 ## 多服务器调度
 
@@ -169,7 +149,7 @@ portripple client @lab 18631
 
 ## 存储共享
 
-U 盘保持挂载在服务端。在「添加共享 → 存储共享」选择目录和读写权限，点击「已共享」中的 RO 或 RW 可调整权限。为各共享分别配对受限 SSH 密钥和别名，使用现有强制命令。客户端打开「远程连接 → 新建连接 → 存储共享」。可把常用别名写入 `~/.portripple/storage-hosts`，每行一个。
+U 盘保持挂载在服务端。在「添加共享 → 存储共享」选择目录和读写权限，点击「已共享」中的「只读」或「读写」按钮可调整权限。为各共享分别配对受限 SSH 密钥和别名，使用现有强制命令。客户端打开「远程连接 → 新建连接 → 存储共享」。可把常用别名写入 `~/.portripple/storage-hosts`，每行一个。
 
 ```sh
 portripple storage share archive ro "/media/usb"
@@ -185,6 +165,14 @@ portripple storage get drop report.pdf ./copy.pdf
 ```
 
 整盘只读和可写目录分别使用独立的别名。可写目录只允许新建文件和文件夹。需要重命名或替换原文件的应用可能无法保存。Windows 服务器的文件系统需支持硬链接才能接收上传。
+
+### 在文件管理器中挂载网络卷
+
+macOS 访达使用 `mount_webdav`。Ubuntu 的 GNOME 文件管理器需要 `gio` 和 GVfs DAV 后端。Windows 文件资源管理器需要启用 WebClient 服务并留出可用盘符，此功能仍在试验中。
+
+读写卷只允许复制新的非空文件。空文件请通过应用内上传。不能原位编辑、覆盖或删除已有文件。请在核对传输结果后再处理源文件。
+
+WebDAV 只在客户端本机运行，文件经 SSH 在局域网内传输。用完后在文件管理器中推出网络卷或断开网络驱动器。在 macOS 上，挂载过的共享会在下次登录和进程崩溃后自动恢复；服务器离线时会等它上线。在访达中推出只停到下次登录，`portripple storage unmount 别名` 才会彻底停止。
 
 ### 在 Linux 服务器上重新插入 U 盘
 
