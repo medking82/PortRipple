@@ -1,4 +1,4 @@
-![不用再來回插拔 USB。每台電腦都能共享自己的裝置，也能使用別台的裝置。](docs/guide/zh-TW/hero.svg)
+![不用再來回插拔 USB。macOS、Linux、Windows 互相共享裝置。](docs/guide/zh-TW/hero.webp)
 
 # PortRipple
 
@@ -13,6 +13,10 @@
 所有電腦都用同一個應用程式，不分固定的主機。一台電腦可以共享自己的裝置，同時使用別台的裝置。下圖的 Mac 把安全金鑰共享給 Linux 電腦，也在使用那台電腦的磁碟。
 
 ![Mac 共享安全金鑰並使用磁碟，Linux 電腦共享磁碟並使用安全金鑰](docs/guide/zh-TW/both.svg)
+
+「首頁」同時顯示兩邊：這台電腦共享了什麼，又在使用別台的什麼。
+
+![首頁左側是三個共享項目，右側是正在使用的安全金鑰和資料夾](docs/guide/zh-TW/home.webp)
 
 ## 用插在別台電腦上的安全金鑰登入
 
@@ -42,11 +46,13 @@ YubiKey 一直插在 Mac 上，Linux 的瀏覽器會看到一支虛擬金鑰。�
 
 ![在新增共享中選擇資料夾與讀寫權限](docs/guide/zh-TW/add.webp)
 
-**2. 配對另一台電腦。** 在另一台電腦建立 SSH 金鑰，核對主機指紋，並限定這把金鑰只能開啟一個共享項目。完整設定請看[配對說明](README.md#pairing)（英文）。
+**2. 配對另一台電腦。** 在「配對電腦」選擇共享項目，按「產生配對碼」。到另一台電腦的「使用別台」輸入這個短碼。配對碼只能使用一次，10 分鐘後失效。共享的電腦需要開啟 SSH 服務：macOS 開啟「遠端登入」，Linux 安裝 openssh-server。由 Windows 共享時，需要[手動設定 SSH](README.md#pairing)（英文）。
 
-**3. 開始使用。** 在另一台電腦打開「遠端連線」，新增連線並輸入 SSH 別名。資料夾可以選擇「瀏覽」或「掛載」。
+![配對電腦頁面顯示的配對碼](docs/guide/zh-TW/pair.webp)
 
-![在遠端連線中查看共享資料夾的檔案](docs/guide/zh-TW/open.webp)
+**3. 開始使用。** 配對成功後會直接開啟。之後可以在「其他電腦」找到它。資料夾可以選擇「瀏覽」或「掛載」。
+
+![在其他電腦中查看共享資料夾的檔案](docs/guide/zh-TW/open.webp)
 
 「已共享」會列出這台電腦提供的所有項目，也可以在這裡暫停或移除。
 
@@ -88,7 +94,7 @@ Ubuntu 的「外觀 → 即時背景」可透出後方視窗。即時磨砂與�
 
 ## 多伺服器與 UPS
 
-Mac 和 Ubuntu 可同時提供及使用服務。所有端點升級至 0.1.5 後，可在遠端連線依優先順序輸入最多八個已配對的 SSH 別名，以半形逗號分隔。只選擇獲授權且可互換的裝置。列印範例為 `portripple client printer-a,printer-b 18631`。新連線會切換至可用端點，不會重送中斷的工作。USB/IP 需重新掛接，Linux 安全金鑰須分別註冊並重新驗證。
+Mac 和 Ubuntu 可同時提供及使用服務。所有端點升級至 0.1.5 後，可在「其他電腦」依優先順序輸入最多八個已配對的 SSH 別名，以半形逗號分隔。只選擇獲授權且可互換的裝置。列印範例為 `portripple client printer-a,printer-b 18631`。新連線會切換至可用端點，不會重送中斷的工作。USB/IP 需重新掛接，Linux 安全金鑰須分別註冊並重新驗證。
 
 若一台 UPS 同時供電給 Mac 和 PC，資料線只接 Mac。使用 [NUT](https://networkupstools.org/docs/man/macosx-ups.html) 提供狀態，讓 Windows 或 Ubuntu 以 netclient 模式監控實際供電的 UPS。確認網路也有備援電力。UPS 不加入切換群組。
 
@@ -121,7 +127,7 @@ portripple client @lab 18631
 
 ## 儲存共享
 
-磁碟保持掛載於伺服器。在「新增共享 → 儲存共享」選擇目錄和權限，按「已共享」中的「唯讀」或「讀寫」按鈕調整權限。每個共享分別配對受限的 SSH 金鑰與別名，沿用強制命令。用戶端在遠端連線中新增儲存共享。常用別名可寫入 `~/.portripple/storage-hosts`，每行一個。
+磁碟保持掛載於伺服器。在「新增共享 → 資料夾」選擇目錄和權限，按「已共享」中的「唯讀」或「讀寫」按鈕調整權限。每個共享分別配對受限的 SSH 金鑰與別名，沿用強制命令。用戶端在「其他電腦」新增連線並選擇資料夾。常用別名可寫入 `~/.portripple/storage-hosts`，每行一個。
 
 ```sh
 portripple storage share archive ro "/media/usb"

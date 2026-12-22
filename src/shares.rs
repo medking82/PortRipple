@@ -21,7 +21,7 @@ pub fn inventory() -> io::Result<()> {
     }
     fido::devices()
 }
-fn check_name(name: &str) -> io::Result<()> {
+pub(crate) fn check_name(name: &str) -> io::Result<()> {
     if name.is_empty()
         || name.len() > 48
         || !name

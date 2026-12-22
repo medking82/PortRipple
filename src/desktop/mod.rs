@@ -7,6 +7,7 @@ use appearance::Finish;
 mod glass;
 #[cfg(target_os = "linux")]
 mod gnome;
+mod home;
 mod lang;
 mod live;
 #[cfg(target_os = "linux")]
@@ -14,6 +15,7 @@ mod tray;
 use lang::{Lang, NAMES};
 pub(crate) mod model;
 mod paint;
+mod pairing;
 use crate::shares;
 use eframe::egui::*;
 use model::{Kind, Row, Tunnel};
@@ -27,6 +29,7 @@ use std::{
 
 #[derive(Clone, Copy, PartialEq)]
 enum Page {
+    Home,
     Local,
     Shared,
     Add,
@@ -60,6 +63,8 @@ struct Console {
     brand: TextureHandle,
     quitting: bool,
     files: files::Files,
+    pairing: pairing::Pairing,
+    home: home::Home,
     glyphs: glyphs::Glyphs,
     update: update::Update,
     #[cfg(target_os = "macos")]
@@ -109,6 +114,8 @@ impl Console {
             brand: brand_texture(ctx),
             quitting: false,
             files: files::Files::default(),
+            pairing: pairing::Pairing::default(),
+            home: home::Home::default(),
             glyphs: glyphs::Glyphs::new(ctx, lang.0),
             update: update::Update::default(),
             #[cfg(target_os = "macos")]
@@ -128,7 +135,7 @@ impl Console {
             reopen: false,
             dir,
             wall: glass::Glass::new(ctx),
-            page: Page::Local,
+            page: Page::Home,
             local: vec![],
             shared: vec![],
             removing: None,
@@ -148,9 +155,6 @@ impl Console {
             scan: None,
             worker: None,
         };
-        if !app.live.remote.is_empty() {
-            app.page = Page::Client;
-        }
         app.refresh();
         app
     }
@@ -182,7 +186,7 @@ impl Console {
         self.page = page;
         self.adding_link = false;
         self.error.clear();
-        if matches!(page, Page::Local | Page::Shared) {
+        if matches!(page, Page::Home | Page::Local | Page::Shared) {
             self.refresh()
         }
     }
@@ -244,17 +248,17 @@ impl Console {
         } else {
             // Tighter rows keep the last item clear of the language picker.
             let step = if side.height() < 600. { 44. } else { 49. };
-            let client = 184. + step * 3.;
+            let client = 218. + step * 2.;
             for (title, top) in [
-                (lang::SERVER[self.lang.0], 103.),
+                (lang::SERVER[self.lang.0], 137.),
                 (lang::CLIENT[self.lang.0], client - 37.),
             ] {
-                label(&p, x + 23., y + top, title, 13., MUTED)
+                label(&p, x + 23., y + top, title, 14., MUTED)
             }
             for (i, (page, title, dy)) in [
-                (Page::Local, lang::LOCAL[self.lang.0], 140.),
-                (Page::Shared, lang::SHARED[self.lang.0], 140. + step),
-                (Page::Add, lang::ADD[self.lang.0], 140. + step * 2.),
+                (Page::Home, lang::HOME[self.lang.0], 98.),
+                (Page::Local, lang::LOCAL[self.lang.0], 174.),
+                (Page::Shared, lang::SHARED[self.lang.0], 174. + step),
                 (Page::Client, lang::REMOTE[self.lang.0], client),
                 (Page::Guide, lang::GUIDE[self.lang.0], client + step),
                 (
@@ -269,7 +273,12 @@ impl Console {
                 let cy = y + dy;
                 let rect = r(x + 12., cy - 21., side.width() - 24., 42.);
                 let resp = hit(ui, rect, ("page", i), title);
-                let active = *page == self.page;
+                let shown = if self.page == Page::Add {
+                    Page::Shared
+                } else {
+                    self.page
+                };
+                let active = *page == shown;
                 if active {
                     self.wall.pane(&p, ui.max_rect(), rect, 21, 215)
                 } else if resp.hovered() {
@@ -302,11 +311,14 @@ impl Console {
                         }
                         p.circle_filled(c + vec2(-6., 0.), 3.5, col);
                     }
-                    Page::Add => {
-                        p.circle_stroke(c, 9., stroke);
-                        line(vec2(0., -5.), vec2(0., 5.));
-                        line(vec2(-5., 0.), vec2(5., 0.));
+                    Page::Home => {
+                        line(vec2(-9., 0.), vec2(0., -8.));
+                        line(vec2(0., -8.), vec2(9., 0.));
+                        line(vec2(-6.5, -1.), vec2(-6.5, 8.));
+                        line(vec2(6.5, -1.), vec2(6.5, 8.));
+                        line(vec2(-6.5, 8.), vec2(6.5, 8.));
                     }
+                    Page::Add => {}
                     Page::Client => {
                         outline(-4., -3., 13., 10., 2);
                         outline(4., 4., 13., 10., 2);
@@ -320,12 +332,23 @@ impl Console {
                         }
                     }
                     Page::Guide => {
-                        p.circle_stroke(c, 9., stroke);
-                        line(vec2(0., -1.), vec2(0., 5.));
-                        p.circle_filled(c + vec2(0., -5.), 1.3, col);
+                        // Two linked rings.
+                        p.circle_stroke(c + vec2(-4., 0.), 6., stroke);
+                        p.circle_stroke(c + vec2(4., 0.), 6., stroke);
                     }
                 }
-                label(&p, x + 56., cy, title, 16., col);
+                // The count and the status dot need the end of the row.
+                let end = match page {
+                    Page::Shared => 98.,
+                    Page::Client => 84.,
+                    _ => 76.,
+                };
+                let room = side.width() - end;
+                let font = FontId::new(16., FontFamily::Name("display".into()));
+                let wide = p.layout_no_wrap((*title).into(), font, col).size().x;
+                // Shrink a little before cutting. Smaller sizes use the thin font.
+                let size = (16. * room / wide).clamp(14., 16.);
+                home::line(&p, x + 56., cy, title, size, room, col);
                 if *page == Page::Client && !self.live.remote.is_empty() {
                     let ok = self.live.remote.iter().any(|k| k.2);
                     p.circle_filled(
@@ -414,7 +437,7 @@ impl Console {
     }
     fn list(&mut self, ui: &mut Ui, area: Rect) {
         let local = self.page == Page::Local;
-        let rows = if local { &self.local } else { &self.shared };
+        let count = if local { &self.local } else { &self.shared }.len();
         let p = ui.painter().clone();
         let x = area.left();
         let y = area.top();
@@ -423,8 +446,8 @@ impl Console {
         } else {
             lang::GRANTED[self.lang.0]
         }
-        .replace("{}", &rows.len().to_string());
-        label(&p, x, y, &desc, 14., MUTED);
+        .replace("{}", &count.to_string());
+        label(&p, x, y, &desc, 15., MUTED);
         let count = self
             .live
             .clients
@@ -435,8 +458,8 @@ impl Console {
         p.text(
             pos2(area.right(), y),
             Align2::RIGHT_CENTER,
-            format!("{} · {count}", lang::CLIENTS[self.lang.0]),
-            FontId::proportional(14.),
+            format!("{}: {count}", lang::CLIENTS[self.lang.0]),
+            FontId::proportional(15.),
             if count > 0 { rgb(0x087444) } else { MUTED },
         );
         if button(
@@ -448,6 +471,20 @@ impl Console {
             self.refresh();
             return;
         }
+        // Also with an empty list, where a folder or printer can still be added.
+        if button(
+            ui,
+            r(x, area.bottom() - 35., 126., 38.),
+            lang::PLUS[self.lang.0],
+            true,
+        ) {
+            self.navigate(Page::Add);
+            return;
+        }
+        let path = self.dir.display().to_string();
+        let at = r(x + 138., area.bottom() - 35., 120., 38.);
+        self.copy_button(ui, at, lang::COPY[self.lang.0], path);
+        let rows = if local { &self.local } else { &self.shared };
         let mut storage = None;
         let mut change = None;
         let mut toggle = None;
@@ -550,7 +587,7 @@ impl Console {
                                 let clip = r(left, cy - 44., end - left - 134., 57.);
                                 let text = p.with_clip_rect(clip.intersect(p.clip_rect()));
                                 label(&text, left, cy - 29., &row.title, 17., INK);
-                                label(&text, left, cy - 6., detail, 13., MUTED);
+                                label(&text, left, cy - 6., detail, 14., MUTED);
                                 ui.interact(clip, ui.scope_id().with(("path", i)), Sense::hover())
                                     .on_hover_text(format!("{}\n{}", row.title, row.detail));
                                 let status = p.with_clip_rect(
@@ -558,7 +595,7 @@ impl Console {
                                         .intersect(p.clip_rect()),
                                 );
                                 status.circle_filled(pos2(left + 4., cy + 26.), 4., color);
-                                label(&status, left + 16., cy + 26., state, 13., color);
+                                label(&status, left + 16., cy + 26., state, 14., color);
                                 ui.push_id(&row.title, |ui| {
                                     if online
                                         && button(
@@ -610,18 +647,18 @@ impl Console {
                                     if damaged {
                                         lang::DAMAGED[self.lang.0].into()
                                     } else {
-                                        row.detail.clone()
+                                        home::describe(row, self.lang.0)
                                     }
                                 },
                                 |set| {
                                     format!(
-                                        "{}  ·  {}",
-                                        row.detail,
+                                        "{}    {}",
+                                        home::describe(row, self.lang.0),
                                         set.iter().cloned().collect::<Vec<_>>().join(", ")
                                     )
                                 },
                             );
-                            label(&clipped, x + 64., cy + 14., &detail, 13., MUTED);
+                            label(&clipped, x + 64., cy + 14., &detail, 14., MUTED);
                             ui.interact(
                                 text_rect,
                                 ui.scope_id().with(("device", i)),
@@ -642,7 +679,7 @@ impl Console {
                             } else if row.spec.is_empty() {
                                 let print = row.kind == Kind::Printer;
                                 let t = if row.kind == Kind::Drive {
-                                    lang::FILES[self.lang.0]
+                                    lang::FILES_CREATE[self.lang.0]
                                 } else if print {
                                     lang::IPP[self.lang.0]
                                 } else {
@@ -708,7 +745,7 @@ impl Console {
                     .show(ui.ctx(), |ui| {
                         let (a, _) = ui.allocate_exact_size(vec2(400., 164.), Sense::hover());
                         let p = ui.painter().clone();
-                        let title = format!("{} · {}", lang::REMOVE[l], row.title);
+                        let title = format!("{}: {}", lang::REMOVE[l], row.title);
                         label(
                             &p.with_clip_rect(a),
                             a.left(),
@@ -779,17 +816,6 @@ impl Console {
             self.mode(usb);
             self.navigate(Page::Add)
         }
-        if button(
-            ui,
-            r(x, area.bottom() - 35., 126., 38.),
-            lang::PLUS[self.lang.0],
-            true,
-        ) {
-            self.navigate(Page::Add)
-        }
-        let path = self.dir.display().to_string();
-        let at = r(x + 138., area.bottom() - 35., 120., 38.);
-        self.copy_button(ui, at, lang::COPY[self.lang.0], path);
     }
     /// Copies `value` and says so on the button for a moment.
     fn copy_button(&mut self, ui: &mut Ui, at: Rect, title: &str, value: String) {
@@ -872,14 +898,14 @@ impl Console {
         let l = self.lang.0;
         // The security key client exists on Linux only.
         let mut kinds = vec![if client {
-            "IPP / USB/IP"
+            lang::LINK_USB[l]
         } else {
             lang::PRINTER[l]
         }];
         if !client {
-            kinds.push("USB/IP");
+            kinds.push(lang::USB_DEVICE[l]);
         } else if cfg!(target_os = "linux") {
-            kinds.push("FIDO2");
+            kinds.push(lang::SECURITY_KEY[l]);
         }
         kinds.push(lang::FILES[l]);
         let storage = kinds.len() - 1;
@@ -1011,180 +1037,29 @@ impl Console {
             }
             return;
         }
-        let count = self.live.remote.iter().filter(|k| k.2).count();
-        if !self.live.remote.is_empty() {
-            label(
-                &p,
-                x,
-                y,
-                &format!("{} · {count}", lang::REMOTE_KEYS[l]),
-                14.,
-                MUTED,
-            );
+        let bottom = area.bottom() - 35.;
+        if button(ui, r(x, bottom, 176., 38.), lang::PAIR_IN[l], true) {
+            self.pairing = pairing::Pairing::joining();
+            self.navigate(Page::Guide);
+            return;
         }
-        let empty = self.live.remote.is_empty() && self.tunnels.is_empty();
-        let add = if empty {
+        let add = r(x + 188., bottom, 162., 38.);
+        if button(ui, add, lang::NEW_LINK[l], false) {
+            self.adding_link = true;
+            self.error.clear();
+            return;
+        }
+        if !self.use_rows(ui, r(x, y - 12., area.width(), area.height() - 42.), true) {
             let c = area.center();
             glyph(&p, c - vec2(0., 62.), Kind::Usb);
             p.text(
                 c,
                 Align2::CENTER_CENTER,
-                lang::NO_LINKS[l],
+                lang::NO_THEIRS[l],
                 FontId::proportional(18.),
                 INK,
             );
-            Rect::from_center_size(c + vec2(0., 52.), vec2(174., 38.))
-        } else {
-            r(x, area.bottom() - 35., 174., 38.)
-        };
-        if button(ui, add, lang::NEW_LINK[l], true) {
-            self.adding_link = true;
-            self.error.clear();
-            return;
         }
-        let mut stop = None;
-        ui.scope_builder(
-            UiBuilder::new().max_rect(r(x, y + 24., area.width(), area.height() - 78.)),
-            |ui| {
-                ScrollArea::vertical()
-                    .id_salt("connections")
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        let mut row = |kind,
-                                       title: &str,
-                                       detail: &str,
-                                       online: Option<bool>,
-                                       index: usize| {
-                            let (rect, response) = ui.allocate_exact_size(
-                                vec2(ui.available_width(), 73.),
-                                Sense::hover(),
-                            );
-                            if !ui.is_rect_visible(rect) {
-                                return;
-                            }
-                            let p = ui.painter().clone();
-                            let cy = rect.center().y;
-                            let end = rect.right() - 8.;
-                            if index > 0 {
-                                p.line_segment(
-                                    [pos2(x + 64., rect.top()), pos2(end, rect.top())],
-                                    Stroke::new(1., rgb(0xdce6ef)),
-                                );
-                            }
-                            glyph(&p, pos2(x + 24., cy), kind);
-                            let clipped = p.with_clip_rect(
-                                r(x + 62., cy - 26., end - x - 194., 54.).intersect(p.clip_rect()),
-                            );
-                            label(&clipped, x + 64., cy - 10., title, 17., INK);
-                            label(&clipped, x + 64., cy + 14., detail, 13., MUTED);
-                            response.on_hover_text(format!("{title}\n{detail}"));
-                            if let Some(ok) = online {
-                                let color = if ok { rgb(0x087444) } else { MUTED };
-                                let text = if ok {
-                                    lang::CONNECTED[l]
-                                } else {
-                                    lang::OFFLINE[l]
-                                };
-                                let bounds = p.text(
-                                    pos2(end, cy),
-                                    Align2::RIGHT_CENTER,
-                                    text,
-                                    FontId::proportional(14.),
-                                    color,
-                                );
-                                p.circle_filled(pos2(bounds.left() - 10., cy), 4., color);
-                            } else {
-                                ui.push_id(index, |ui| {
-                                    if button(
-                                        ui,
-                                        r(end - 82., cy - 16., 82., 32.),
-                                        lang::STOP[l],
-                                        false,
-                                    ) {
-                                        stop = Some(index - self.live.remote.len())
-                                    }
-                                });
-                            }
-                        };
-                        for (i, (host, id, online)) in self.live.remote.iter().enumerate() {
-                            let name = if id.starts_with("1050:") {
-                                "YubiKey"
-                            } else {
-                                "FIDO2"
-                            };
-                            row(
-                                Kind::Key,
-                                name,
-                                &format!("{host}    FIDO2    {id}"),
-                                Some(*online),
-                                i,
-                            );
-                        }
-                        for (i, t) in self.tunnels.iter().enumerate() {
-                            row(
-                                if t.endpoint.starts_with("FIDO2") {
-                                    Kind::Key
-                                } else {
-                                    Kind::Usb
-                                },
-                                &t.label,
-                                &t.endpoint,
-                                None,
-                                i + self.live.remote.len(),
-                            );
-                        }
-                    });
-            },
-        );
-        if let Some(i) = stop {
-            self.tunnels.remove(i);
-        }
-    }
-    fn guide(&mut self, ui: &mut Ui, a: Rect) {
-        let l = self.lang.0;
-        let p = ui.painter().clone();
-        let left = a.left() + 46.;
-        let mut top = a.top() + 14.;
-        for (i, (title, body)) in [
-            (lang::SELECT[l], lang::SELECTTIP[l]),
-            (lang::AUTHORIZE[l], lang::AUTHORTIP[l]),
-            (lang::CONNECT[l], lang::CONNECTTIP[l]),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let text = p.layout(
-                body.into(),
-                FontId::proportional(15.),
-                MUTED,
-                (a.right() - left).min(560.),
-            );
-            let next = top + 19. + text.size().y + 44.;
-            let c = pos2(a.left() + 15., top);
-            if i < 2 {
-                p.line_segment(
-                    [c + vec2(0., 21.), pos2(c.x, next - 21.)],
-                    Stroke::new(2., rgb(0xa9c4e2)),
-                );
-            }
-            p.circle(c, 15., PAPER, Stroke::new(1.5, BLUE));
-            p.text(
-                c,
-                Align2::CENTER_CENTER,
-                i + 1,
-                FontId::new(15., FontFamily::Name("display".into())),
-                BLUE,
-            );
-            label(&p, left, top, title, 18., INK);
-            p.galley(pos2(left, top + 19.), text, MUTED);
-            top = next;
-        }
-        self.copy_button(
-            ui,
-            r(left, top - 12., 214., 38.),
-            lang::COPYGUIDE[l],
-            "https://github.com/medking82/PortRipple#pairing".into(),
-        );
     }
 }
 impl eframe::App for Console {
@@ -1287,7 +1162,7 @@ impl Console {
                 }
                 Ok("picker") => {
                     self.choosing_language = true;
-                    Page::Local
+                    Page::Home
                 }
                 Ok("shared") => Page::Shared,
                 Ok("remove") => {
@@ -1308,8 +1183,18 @@ impl Console {
                     self.update.demo();
                     Page::Appearance
                 }
-                Ok("guide") => Page::Guide,
-                _ => Page::Local,
+                Ok(view @ ("pair" | "join")) => {
+                    self.pairing.demo(view == "join");
+                    Page::Guide
+                }
+                Ok("local") => Page::Local,
+                _ => {
+                    self.home.demo();
+                    self.live.remote = vec![("yubikey-Studio".into(), "1050:0407".into(), true)];
+                    self.live.clients =
+                        [("archive".to_owned(), ["192.168.1.24".to_owned()].into())].into();
+                    Page::Home
+                }
             };
             #[cfg(target_os = "linux")]
             let ready = self.wall_job.is_none();
@@ -1354,6 +1239,7 @@ impl Console {
         self.wall.pane(&p, box_, paper, 30, 216);
         let a = paper.shrink2(vec2(31., 28.));
         let title = match self.page {
+            Page::Home => lang::HOME[self.lang.0],
             Page::Local => lang::LOCAL[self.lang.0],
             Page::Shared => lang::SHARED[self.lang.0],
             Page::Add => lang::ADD[self.lang.0],
@@ -1367,11 +1253,12 @@ impl Console {
             a.max - vec2(0., if self.error.is_empty() { 0. } else { 62. }),
         );
         match self.page {
+            Page::Home => self.home(ui, body),
             Page::Local | Page::Shared => self.list(ui, body),
             Page::Client => self.connections(ui, body),
             Page::Add => self.form(ui, body),
             Page::Appearance => self.appearance(ui, body),
-            Page::Guide => self.guide(ui, body),
+            Page::Guide => self.pairing(ui, body),
         }
         if !self.error.is_empty() {
             let red = rgb(0x9d1c31);
@@ -1520,7 +1407,11 @@ mod tests {
         let mut app = Console::new(&Context::default(), dir.clone());
         app.lang = Lang(2);
         frame(&mut app, vec![]);
-        click(&mut app, 98., 256.);
+        click(&mut app, 98., 192.);
+        assert!(app.page == Page::Local);
+        app.navigate(Page::Shared);
+        frame(&mut app, vec![]);
+        click(&mut app, 354., 627.);
         assert!(app.page == Page::Add);
         frame(&mut app, vec![]);
         click(&mut app, 502., 178.);
@@ -1539,18 +1430,18 @@ mod tests {
         frame(&mut app, vec![]);
         click(&mut app, 907., 161.);
         assert!(model::grants(&dir).unwrap().is_empty());
-        click(&mut app, 78., 350.);
+        click(&mut app, 78., 334.);
         assert!(app.page == Page::Client);
         app.live.remote = vec![("lab".into(), "1050:0406".into(), true)];
         frame(&mut app, vec![]);
-        click(&mut app, 355., 625.);
+        click(&mut app, 540., 625.);
         assert!(app.adding_link);
         frame(&mut app, vec![]);
         click(&mut app, 860., 65.);
         assert!(!app.adding_link);
-        click(&mut app, 77., 398.);
+        click(&mut app, 77., 383.);
         assert!(app.page == Page::Guide);
-        click(&mut app, 85., 442.);
+        click(&mut app, 85., 432.);
         assert!(app.page == Page::Appearance);
         #[cfg(target_os = "linux")]
         {
@@ -1567,6 +1458,7 @@ mod tests {
         for i in 0..NAMES.len() {
             app.lang = Lang(i);
             for page in [
+                Page::Home,
                 Page::Local,
                 Page::Shared,
                 Page::Add,

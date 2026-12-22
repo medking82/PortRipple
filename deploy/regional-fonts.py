@@ -1,8 +1,8 @@
-"""Builds the Traditional Chinese and Japanese forms of the bundled fonts.
+"""Adds new characters of the interface text to the bundled fonts.
 
 Regular.otf and Bold.otf hold the Simplified Chinese forms. TC-*.otf and JP-*.otf
 hold only the characters that are drawn differently there. Run it again after
-adding characters to the bundled fonts:
+changing the interface text:
 
     uv run --no-project --with fonttools python deploy/regional-fonts.py [Noto CJK folder]
 """
@@ -14,7 +14,17 @@ from fontTools.ttLib import TTCollection, TTFont
 
 source = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else "/usr/share/fonts/opentype/noto")
 fonts = pathlib.Path(__file__).resolve().parent.parent / "src/desktop/fonts"
+texts = "".join(f.read_text() for f in (fonts.parent / "lang").glob("*.txt"))
 for weight in ("Regular", "Bold"):
+    font = TTCollection(source / f"NotoSansCJK-{weight}.ttc").fonts[2]
+    chars = set(TTFont(fonts / f"{weight}.otf").getBestCmap())
+    chars |= {ord(c) for c in texts if ord(c) > 0x2000 and ord(c) in font.getBestCmap()}
+    subsetter = Subsetter(Options(layout_features=[], name_IDs=[], notdef_outline=False, hinting=False))
+    subsetter.populate(unicodes=chars)
+    subsetter.subset(font)
+    for i, text in {1: f"SwitchUI{weight}", 2: weight, 6: f"SwitchUI-{weight}"}.items():
+        font["name"].setName(text, i, 3, 1, 0x409)
+    font.save(fonts / f"{weight}.otf")
     bundled = set(TTFont(fonts / f"{weight}.otf").getBestCmap())
     simplified = TTCollection(source / f"NotoSansCJK-{weight}.ttc").fonts[2].getBestCmap()
     for region, face in (("JP", 0), ("TC", 3)):
@@ -37,7 +47,6 @@ for weight in ("Regular", "Bold"):
         print(out.name, len(chars), "characters,", out.stat().st_size, "bytes")
 
 # Linux may have no font for these scripts. The files cover the interface text.
-texts = "".join(f.read_text() for f in (fonts.parent / "lang").glob("*.txt"))
 for script, file, first, last in (
     ("Thai", "SansThai", 0x0E00, 0x0E7F),
     ("Devanagari", "SansDevanagari", 0x0900, 0x097F),

@@ -32,6 +32,7 @@ use std::{
     thread,
     time::Duration,
 };
+mod pair;
 mod profile;
 #[cfg(target_os = "linux")]
 fn endpoint(hid: bool) -> &'static Path {
@@ -50,6 +51,8 @@ fn invalid() -> io::Error {
     io::Error::other(
         "PortRipple: LAN device sharing
 Agent (desktop build): status | doctor | devices --json | pools | pool NAME HOSTS | configure NAME fido VID PID | configure NAME ipp PORT | configure NAME usbip PORT BUS_ID | revoke NAME | install | rollback | update\n  Changes preview by default. Add --apply to commit. Use --json for automation.\n  mcp [--allow-write] | client @POOL PORT | key-auto @POOL [SOCKET] (Linux)
+Pairing:
+  pair invite SHARE (on the computer that shares) | pair join CODE (on the other one)
 Storage:
   storage mount SSH_ALIAS (macOS: kept across logins) | storage unmount SSH_ALIAS (macOS)
   storage remember NAME (Linux)
@@ -291,6 +294,7 @@ fn run(args: &[&str]) -> io::Result<()> {
         #[cfg(all(feature = "desktop", target_os = "macos"))]
         ["storage", "unmount", host] => mount::stop(host),
         ["storage", rest @ ..] => storage::cli(rest),
+        ["pair", rest @ ..] => pair::cli(rest),
         #[cfg(feature = "desktop")]
         ["mcp"] => agent::serve(false),
         #[cfg(feature = "desktop")]

@@ -1,0 +1,899 @@
+//! Pairs two computers with one short code. The sharing computer shows it and
+//! the other one takes it. The code works once and for ten minutes.
+//!
+//! Both computers derive the same temporary SSH key from the code. OpenSSH lets
+//! that key start `pair enroll` only, which exchanges the lasting public key for
+//! the name of the share and a proof. The proof shows that the answer and the
+//! SSH host key come from a computer that knows the code.
+use crate::{alias, port, shares};
+use ed25519_compact::{KeyPair, Seed};
+use sha2::{Digest, Sha256};
+use std::{
+    fs,
+    io::{self, Read, Write},
+    net::{TcpStream, ToSocketAddrs},
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    time::{Duration, SystemTime},
+};
+
+const HELLO: &str = "PortRipple-pair";
+/// Every Ed25519 public key starts like this in OpenSSH's encoding.
+const ED25519: &str = "AAAAC3NzaC1lZDI1NTE5AAAAI";
+const FOLDER: &str = "portripple";
+/// The open code and the name of the computer that used it, in the profile.
+const OPEN: &str = "pair.code";
+const DONE: &str = "pair.done";
+#[cfg(unix)]
+const TEMPORARY: &str = "PortRipple:pairing";
+const MINUTES: u64 = 10;
+
+pub const WRONG_CODE: &str = "This code is wrong, used or expired. Get a new one.";
+pub const NO_SSH: &str = "The SSH server of this computer is off. On macOS turn on Remote Login. On Linux install openssh-server.";
+#[cfg(windows)]
+pub const BY_HAND: &str =
+    "On Windows, add the SSH key of the other computer by hand. See the README.";
+
+pub const UNREACHABLE: &str =
+    "Cannot reach the other computer. Check that both are on the same network.";
+
+fn err(text: &str) -> io::Error {
+    io::Error::other(text)
+}
+fn key(text: &str) -> io::Result<&str> {
+    let plain = |b: u8| b.is_ascii_alphanumeric() || b == b'+' || b == b'/';
+    if text.len() == 68 && text.starts_with(ED25519) && text.bytes().all(plain) {
+        Ok(text)
+    } else {
+        Err(err(WRONG_CODE))
+    }
+}
+fn word(text: &str) -> io::Result<&str> {
+    match alias(text) {
+        Ok(text) if text.len() <= 64 && !text.starts_with('.') => Ok(text),
+        _ => Err(err(WRONG_CODE)),
+    }
+}
+fn fields<const N: usize>(text: &str) -> io::Result<[String; N]> {
+    let mut words = text.split_whitespace();
+    if words.next() != Some(HELLO) || words.next() != Some("1") {
+        return Err(err(WRONG_CODE));
+    }
+    let rest: Vec<String> = words.map(str::to_owned).collect();
+    rest.try_into().map_err(|_| err(WRONG_CODE))
+}
+fn random<const N: usize>() -> io::Result<[u8; N]> {
+    let mut bytes = [0; N];
+    getrandom::fill(&mut bytes).map_err(|_| err("OS randomness unavailable"))?;
+    Ok(bytes)
+}
+fn hash(parts: &[&[u8]]) -> [u8; 32] {
+    let mut sum = Sha256::new();
+    for part in parts {
+        sum.update(part);
+    }
+    sum.finalize().into()
+}
+/// HMAC-SHA-256.
+fn hmac(key: &[u8; 32], text: &[u8]) -> [u8; 32] {
+    let pad = |with: u8| {
+        let mut block = [with; 64];
+        for (b, k) in block.iter_mut().zip(key) {
+            *b ^= k;
+        }
+        block
+    };
+    hash(&[&pad(0x5c), &hash(&[&pad(0x36), text])])
+}
+fn base64(bytes: &[u8]) -> String {
+    const ABC: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for part in bytes.chunks(3) {
+        let n = part.iter().fold(0u32, |n, b| n << 8 | u32::from(*b)) << (8 * (3 - part.len()));
+        for i in 0..4 {
+            let digit = ABC[(n >> (18 - 6 * i) & 63) as usize];
+            out.push(if i <= part.len() { digit as char } else { '=' });
+        }
+    }
+    out
+}
+/// A field of the SSH wire format.
+fn put(out: &mut Vec<u8>, field: &[u8]) {
+    out.extend((field.len() as u32).to_be_bytes());
+    out.extend(field);
+}
+fn public(pair: &KeyPair) -> Vec<u8> {
+    let mut out = vec![];
+    put(&mut out, b"ssh-ed25519");
+    put(&mut out, &*pair.pk);
+    out
+}
+/// The private key file that OpenSSH reads.
+fn private_key(pair: &KeyPair) -> String {
+    let mut inner = vec![0; 8];
+    put(&mut inner, b"ssh-ed25519");
+    put(&mut inner, &*pair.pk);
+    put(&mut inner, &*pair.sk);
+    put(&mut inner, b"PortRipple");
+    inner.extend((1u8..).take(inner.len().next_multiple_of(8) - inner.len()));
+    let mut out = b"openssh-key-v1\0".to_vec();
+    put(&mut out, b"none");
+    put(&mut out, b"none");
+    put(&mut out, b"");
+    out.extend(1u32.to_be_bytes());
+    put(&mut out, &public(pair));
+    put(&mut out, &inner);
+    let mut text = "-----BEGIN OPENSSH PRIVATE KEY-----\n".to_owned();
+    for line in base64(&out).as_bytes().chunks(70) {
+        text.extend(line.iter().map(|b| *b as char));
+        text.push('\n');
+    }
+    text + "-----END OPENSSH PRIVATE KEY-----\n"
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Kind {
+    Printer,
+    Usb,
+    Key,
+    Folder,
+}
+impl Kind {
+    fn parse(text: &str) -> io::Result<Self> {
+        Ok(match text {
+            "ipp" => Self::Printer,
+            "usbip" => Self::Usb,
+            "fido" => Self::Key,
+            "storage" => Self::Folder,
+            _ => return Err(err(WRONG_CODE)),
+        })
+    }
+    fn name(self) -> &'static str {
+        match self {
+            Self::Printer => "ipp",
+            Self::Usb => "usbip",
+            Self::Key => "fido",
+            Self::Folder => "storage",
+        }
+    }
+}
+
+/// `me@192.168.1.20/K7QF-29XM-4TRA`: where to connect, and 60 random bits.
+#[derive(Clone, PartialEq, Debug)]
+struct Code {
+    user: String,
+    host: String,
+    port: u16,
+    secret: String,
+}
+impl Code {
+    /// No I, L, O or U, which are easy to read as something else.
+    const ABC: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+    fn parse(text: &str) -> io::Result<Self> {
+        let text: String = text.split_whitespace().collect();
+        let split = || {
+            let (place, secret) = text.rsplit_once('/')?;
+            let (user, host) = place.split_once('@')?;
+            let (host, number) = host.split_once(':').unwrap_or((host, "22"));
+            Some((user, host, port(number).ok()?, secret))
+        };
+        let (user, host, number, secret) = split().ok_or_else(|| err(WRONG_CODE))?;
+        let secret: String = secret
+            .chars()
+            .filter(|c| *c != '-')
+            .map(|c| match c.to_ascii_uppercase() {
+                'O' => '0',
+                'I' | 'L' => '1',
+                c => c,
+            })
+            .collect();
+        if secret.len() != 12 || !secret.bytes().all(|b| Self::ABC.contains(&b)) {
+            return Err(err(WRONG_CODE));
+        }
+        Ok(Self {
+            user: word(user)?.into(),
+            host: word(host)?.into(),
+            port: number,
+            secret,
+        })
+    }
+    fn text(&self) -> String {
+        let (s, port) = (
+            &self.secret,
+            match self.port {
+                22 => String::new(),
+                n => format!(":{n}"),
+            },
+        );
+        format!(
+            "{}@{}{port}/{}-{}-{}",
+            self.user,
+            self.host,
+            &s[..4],
+            &s[4..8],
+            &s[8..]
+        )
+    }
+}
+fn temporary(secret: &str) -> KeyPair {
+    KeyPair::from_seed(Seed::new(hash(&[b"PortRipple key\0", secret.as_bytes()])))
+}
+fn proof(secret: &str, host_key: &str, request: &str, answer: &str) -> String {
+    let key = hash(&[b"PortRipple proof\0", secret.as_bytes()]);
+    // None of the fields can hold a line break.
+    let text = format!("{host_key}\n{}\n{answer}", request.trim_end());
+    base64(&hmac(&key, text.as_bytes()))
+}
+
+fn computer() -> String {
+    #[cfg(unix)]
+    let name = {
+        let mut buffer = [0u8; 256];
+        // SAFETY: the buffer is writable for its length less the final zero.
+        unsafe { libc::gethostname(buffer.as_mut_ptr().cast(), buffer.len() - 1) };
+        let end = buffer.iter().position(|b| *b == 0).unwrap_or(0);
+        String::from_utf8_lossy(&buffer[..end]).into_owned()
+    };
+    #[cfg(windows)]
+    let name = std::env::var("COMPUTERNAME").unwrap_or_default();
+    let name: String = name
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
+        .take(40)
+        .collect();
+    let name = name.trim_matches('-');
+    if name.is_empty() { "computer" } else { name }.to_owned()
+}
+fn ssh_folder() -> io::Result<PathBuf> {
+    let home = std::env::home_dir().filter(|h| h.is_absolute());
+    Ok(home
+        .ok_or_else(|| err("Missing home directory"))?
+        .join(".ssh"))
+}
+#[cfg_attr(windows, allow(clippy::needless_pass_by_ref_mut))]
+fn private(options: &mut fs::OpenOptions) -> &mut fs::OpenOptions {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options
+}
+/// Replaces a file as a whole, so a failure leaves the old one.
+fn replace(path: &Path, content: &[u8]) -> io::Result<()> {
+    // Follow a link, as dotfile managers use them.
+    let path = path.canonicalize().unwrap_or_else(|_| path.to_owned());
+    let folder = path.parent().ok_or_else(crate::invalid)?;
+    let mut next = tempfile::NamedTempFile::new_in(folder)?;
+    next.write_all(content)?;
+    if let Ok(meta) = path.metadata() {
+        next.as_file().set_permissions(meta.permissions())?;
+    }
+    next.as_file().sync_all()?;
+    next.persist(path).map_err(|e| e.error)?;
+    Ok(())
+}
+
+/// The first port of the SSH server. Distributions put changes in `.d` files.
+#[cfg(unix)]
+fn server_port(etc: &Path) -> u16 {
+    let mut files: Vec<PathBuf> = fs::read_dir(etc.join("sshd_config.d"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|f| f.path())
+        .filter(|f| f.extension().is_some_and(|e| e == "conf"))
+        .collect();
+    files.sort();
+    files.push(etc.join("sshd_config"));
+    files
+        .iter()
+        .filter_map(|f| fs::read_to_string(f).ok())
+        .find_map(|text| {
+            text.lines().find_map(|line| {
+                let mut words = line.split_whitespace();
+                let name = words.next()?;
+                name.eq_ignore_ascii_case("port")
+                    .then(|| port(words.next()?).ok())?
+            })
+        })
+        .unwrap_or(22)
+}
+/// The program that OpenSSH starts. An AppImage runs from a temporary mount, so
+/// use the file itself.
+#[cfg(unix)]
+fn program() -> io::Result<PathBuf> {
+    let path = match std::env::var_os("APPIMAGE") {
+        Some(image) if cfg!(target_os = "linux") => PathBuf::from(image),
+        _ => std::env::current_exe()?,
+    };
+    if path
+        .components()
+        .any(|c| c.as_os_str() == "AppTranslocation")
+    {
+        return Err(err("Move PortRipple to Applications and open it again."));
+    }
+    Ok(path)
+}
+#[cfg(unix)]
+fn quoted(path: &Path) -> io::Result<&str> {
+    match path.to_str() {
+        Some(p) if p.starts_with('/') && !p.contains(['\'', '"', '\\', '\n', '\r']) => Ok(p),
+        _ => Err(err(
+            "The path of PortRipple or its settings has a quote in it.",
+        )),
+    }
+}
+
+#[cfg(unix)]
+fn host_key(etc: &Path) -> io::Result<String> {
+    let text = fs::read_to_string(etc.join("ssh_host_ed25519_key.pub"));
+    let text = text.map_err(|_| err(NO_SSH))?;
+    Ok(key(text.split_whitespace().nth(1).unwrap_or_default())?.into())
+}
+fn now() -> u64 {
+    let since = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
+    since.map_or(u64::MAX, |t| t.as_secs())
+}
+/// Makes the code that lets another computer use this share.
+pub fn invite(dir: &Path, share: &str) -> io::Result<String> {
+    kind_of(dir, share)?;
+    #[cfg(windows)]
+    {
+        let _ = (now(), random::<12>()?, Code::text, OPEN);
+        Err(err(BY_HAND))
+    }
+    #[cfg(unix)]
+    {
+        let etc = Path::new("/etc/ssh");
+        host_key(etc)?;
+        let number = server_port(etc);
+        let local = ([127, 0, 0, 1], number).into();
+        TcpStream::connect_timeout(&local, Duration::from_secs(2)).map_err(|_| err(NO_SSH))?;
+        let user = ["USER", "LOGNAME"]
+            .iter()
+            .find_map(|name| std::env::var(name).ok())
+            .unwrap_or_default();
+        // This selects the network interface of the LAN. It sends nothing.
+        let socket = std::net::UdpSocket::bind(("0.0.0.0", 0))?;
+        let host = match socket.connect(("192.0.2.1", 9)) {
+            Ok(()) => socket.local_addr()?.ip().to_string(),
+            Err(_) => format!("{}.local", computer()),
+        };
+        let digit = |b: &u8| Code::ABC[usize::from(b % 32)] as char;
+        let code = Code {
+            user,
+            host,
+            port: number,
+            secret: random::<12>()?.iter().map(digit).collect(),
+        };
+        if Code::parse(&code.text()).is_err() {
+            return Err(err("This account name cannot be used for pairing."));
+        }
+        open(&ssh_folder()?, &program()?, dir, share, &code.secret)?;
+        Ok(code.text())
+    }
+}
+fn kind_of(dir: &Path, share: &str) -> io::Result<Kind> {
+    let spec = shares::load(shares::path(dir, share)?)?;
+    let spec = spec.strip_prefix("paused ").unwrap_or(&spec);
+    Kind::parse(spec.split_whitespace().next().unwrap_or_default())
+}
+#[cfg(unix)]
+fn open(ssh: &Path, program: &Path, dir: &Path, share: &str, secret: &str) -> io::Result<()> {
+    close_in(ssh, dir)?;
+    let deadline = now() + MINUTES * 60;
+    replace(
+        &dir.join(OPEN),
+        format!("{deadline} {share} {secret}\n").as_bytes(),
+    )?;
+    let command = format!("'{}' pair enroll '{}'", quoted(program)?, quoted(dir)?);
+    let key = base64(&public(&temporary(secret)));
+    add_key(ssh, &command, &key, TEMPORARY)
+}
+/// Ends the open code. Without its file, the temporary key is useless even if
+/// its line stays in `authorized_keys`.
+#[cfg(unix)]
+fn close_in(ssh: &Path, dir: &Path) -> io::Result<()> {
+    for name in [OPEN, DONE] {
+        match fs::remove_file(dir.join(name)) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
+    }
+    let path = ssh.join("authorized_keys");
+    let Ok(old) = fs::read(&path) else {
+        return Ok(());
+    };
+    let ours = |line: &&[u8]| line.trim_ascii_end().ends_with(TEMPORARY.as_bytes());
+    if old.split(|b| *b == b'\n').any(|line| ours(&line)) {
+        let kept: Vec<&[u8]> = old.split(|b| *b == b'\n').filter(|l| !ours(l)).collect();
+        replace(&path, &kept.join(&b'\n'))?;
+    }
+    Ok(())
+}
+#[cfg(all(unix, feature = "desktop"))]
+pub fn close(dir: &Path) -> io::Result<()> {
+    close_in(&ssh_folder()?, dir)
+}
+#[cfg(all(windows, feature = "desktop"))]
+pub fn close(_: &Path) -> io::Result<()> {
+    Ok(())
+}
+/// The computer that used the code, once.
+#[cfg(feature = "desktop")]
+pub fn finished(dir: &Path) -> Option<String> {
+    let name = fs::read_to_string(dir.join(DONE)).ok()?;
+    let _ = fs::remove_file(dir.join(DONE));
+    word(name.trim()).ok().map(str::to_owned)
+}
+/// Answers a computer that signed in with the temporary key.
+#[cfg(unix)]
+fn enroll(
+    ssh: &Path,
+    program: &Path,
+    dir: &Path,
+    host_key: &str,
+    request: &str,
+) -> io::Result<String> {
+    let [peer, peer_key] = fields(request)?;
+    word(&peer)?;
+    key(&peer_key)?;
+    // Only one connection can take the file, so the code works once.
+    let taken = dir.join(format!("pair.{}", std::process::id()));
+    fs::rename(dir.join(OPEN), &taken).map_err(|_| err(WRONG_CODE))?;
+    let state = fs::read_to_string(&taken);
+    close_in(ssh, dir)?;
+    fs::remove_file(taken)?;
+    let state = state?;
+    let words: Vec<&str> = state.split_whitespace().collect();
+    let [deadline, share, secret] = words[..] else {
+        return Err(err(WRONG_CODE));
+    };
+    if deadline.parse::<u64>().map_err(|_| err(WRONG_CODE))? < now() {
+        return Err(err(WRONG_CODE));
+    }
+    let kind = kind_of(dir, share)?.name();
+    let command = format!("'{}' serve '{}' {share}", quoted(program)?, quoted(dir)?);
+    add_key(
+        ssh,
+        &command,
+        &peer_key,
+        &format!("PortRipple:{share}:{peer}"),
+    )?;
+    replace(&dir.join(DONE), peer.as_bytes())?;
+    let answer = format!("{HELLO} 1 {share} {kind} {}", computer());
+    Ok(format!(
+        "{answer} {}",
+        proof(secret, host_key, request, &answer)
+    ))
+}
+#[cfg(unix)]
+fn add_key(ssh: &Path, command: &str, key: &str, comment: &str) -> io::Result<()> {
+    crate::private_dir(ssh)?;
+    let path = ssh.join("authorized_keys");
+    let old = match fs::read(&path) {
+        Ok(old) => old,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => vec![],
+        Err(e) => return Err(e),
+    };
+    // OpenSSH uses the first line with a key. A second one would be ignored.
+    if old.windows(key.len()).any(|w| w == key.as_bytes()) {
+        return Err(err("authorized_keys already has this key."));
+    }
+    let mut file = private(fs::OpenOptions::new().append(true).create(true)).open(path)?;
+    let gap = if old.is_empty() || old.ends_with(b"\n") {
+        ""
+    } else {
+        "\n"
+    };
+    // One write, so another program cannot add its line in the middle.
+    let line = format!("{gap}restrict,command=\"{command}\" ssh-ed25519 {key} {comment}\n");
+    file.write_all(line.as_bytes())?;
+    file.sync_all()
+}
+
+/// A share of another computer that this one is paired with.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Link {
+    pub alias: String,
+    pub share: String,
+    pub computer: String,
+    pub kind: Kind,
+    /// Where a printer or USB device appears on this computer.
+    pub port: u16,
+}
+fn reachable(host: &str, port: u16) -> bool {
+    (host, port)
+        .to_socket_addrs()
+        .into_iter()
+        .flatten()
+        .any(|to| TcpStream::connect_timeout(&to, Duration::from_secs(3)).is_ok())
+}
+/// Takes a code and prepares this computer to use the share.
+pub fn join(code: &str) -> io::Result<Link> {
+    let code = Code::parse(code)?;
+    if !reachable(&code.host, code.port) {
+        return Err(err(UNREACHABLE));
+    }
+    let ssh = ssh_folder()?;
+    let folder = ssh.join(FOLDER);
+    crate::private_dir(&folder)?;
+    let lasting = KeyPair::from_seed(Seed::new(random()?));
+    let request = format!("{HELLO} 1 {} {}\n", computer(), base64(&public(&lasting)));
+    let (host_key, answer) = ask(&folder, &code, &request)?;
+    let [share, kind, peer] = checked(&code.secret, &host_key, &request, &answer)?;
+    // The name survives a new address. The host key is checked either way.
+    let name = format!("{peer}.local");
+    let host = if reachable(&name, code.port) {
+        &name
+    } else {
+        &code.host
+    };
+    let link = Link {
+        alias: String::new(),
+        share,
+        kind: Kind::parse(&kind)?,
+        computer: peer,
+        port: 0,
+    };
+    save(&ssh, &code, host, &host_key, &lasting, link)
+}
+/// Sends the request over SSH. Returns the host key it met and the answer.
+fn ask(folder: &Path, code: &Code, request: &str) -> io::Result<(String, String)> {
+    let temp = tempfile::tempdir_in(folder)?;
+    let (identity, known) = (temp.path().join("key"), temp.path().join("host"));
+    let text = private_key(&temporary(&code.secret));
+    private(fs::OpenOptions::new().write(true).create_new(true))
+        .open(&identity)?
+        .write_all(text.as_bytes())?;
+    let option = |name: &str, path: &Path| {
+        let path = path.to_str().ok_or_else(crate::invalid)?;
+        let path = if cfg!(windows) {
+            path.replace('\\', "/")
+        } else {
+            path.to_owned()
+        };
+        Ok::<_, io::Error>(format!("-o{name}=\"{}\"", path.replace('%', "%%")))
+    };
+    let mut command = Command::new("ssh");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x08000000);
+    }
+    let mut child = command
+        .args(["-T", "-F", "none", "-oBatchMode=yes", "-oConnectTimeout=8"])
+        // The proof decides whether this new host key is the right one.
+        .args([
+            "-oStrictHostKeyChecking=accept-new",
+            "-oHostKeyAlias=portripple",
+        ])
+        .args(["-oHostKeyAlgorithms=ssh-ed25519", "-oHashKnownHosts=no"])
+        .args(["-oIdentitiesOnly=yes", "-oIdentityAgent=none"])
+        .args(["-oPreferredAuthentications=publickey"])
+        .args(["-oServerAliveInterval=5", "-oServerAliveCountMax=2"])
+        .arg(option("UserKnownHostsFile", &known)?)
+        .arg(option("IdentityFile", &identity)?)
+        .args(["-l", &code.user, "-p", &code.port.to_string(), &code.host])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    // A refused key closes the pipe early. The exit status tells about that.
+    let _ = child
+        .stdin
+        .take()
+        .map(|mut i| i.write_all(request.as_bytes()));
+    let mut answer = String::new();
+    let output = child.stdout.take().ok_or_else(crate::invalid)?;
+    let read = output.take(1024).read_to_string(&mut answer);
+    let out = child.wait_with_output()?;
+    if !out.status.success() {
+        let text = String::from_utf8_lossy(&out.stderr);
+        // SSH ignores a key file that others can read, and then reports a denial.
+        let ignored = text.contains("UNPROTECTED PRIVATE KEY");
+        let denied = text.contains("Permission denied") || text.contains(WRONG_CODE);
+        return Err(if denied && !ignored {
+            err(WRONG_CODE)
+        } else {
+            err(text.trim())
+        });
+    }
+    read?;
+    let known = fs::read_to_string(known)?;
+    let mut words = known.split_whitespace();
+    match (words.next(), words.next(), words.next()) {
+        (Some("portripple"), Some("ssh-ed25519"), Some(found)) => Ok((key(found)?.into(), answer)),
+        _ => Err(err("The SSH server has no Ed25519 host key.")),
+    }
+}
+/// The answer, if it comes from a computer that knows the code.
+fn checked(secret: &str, host_key: &str, request: &str, answer: &str) -> io::Result<[String; 3]> {
+    let [share, kind, peer, sent] = fields(answer)?;
+    let text = format!("{HELLO} 1 {share} {kind} {peer}");
+    if sent != proof(secret, host_key, request, &text) {
+        return Err(err(
+            "The other computer could not prove that it made this code.",
+        ));
+    }
+    shares::check_name(&share)?;
+    word(&peer)?;
+    Ok([share, kind, peer])
+}
+fn save(
+    ssh: &Path,
+    code: &Code,
+    host: &str,
+    host_key: &str,
+    lasting: &KeyPair,
+    mut link: Link,
+) -> io::Result<Link> {
+    let folder = ssh.join(FOLDER);
+    crate::private_dir(&folder)?;
+    let mut base = format!("{}-{}", link.share, link.computer.to_lowercase());
+    base.truncate(45);
+    let known = |name: &str| folder.join(format!("{name}.known_hosts"));
+    let line = |name: &str| format!("{name} ssh-ed25519 {host_key}\n");
+    // Another computer with the same name gets its own entry.
+    let name = (1..100)
+        .map(|n| {
+            if n == 1 {
+                base.clone()
+            } else {
+                format!("{base}-{n}")
+            }
+        })
+        .find(|name| match fs::read_to_string(known(name)) {
+            Ok(old) => old == line(name),
+            Err(e) => e.kind() == io::ErrorKind::NotFound,
+        })
+        .ok_or_else(crate::invalid)?;
+    let paired = links_in(ssh);
+    link.port = match paired.iter().find(|l| l.alias == name) {
+        Some(old) => old.port,
+        None => {
+            let first = if link.kind == Kind::Usb { 13240 } else { 18631 };
+            (first..first + 200)
+                .find(|n| paired.iter().all(|l| l.port != *n))
+                .ok_or_else(crate::invalid)?
+        }
+    };
+    replace(&folder.join(&name), private_key(lasting).as_bytes())?;
+    replace(&known(&name), line(&name).as_bytes())?;
+    let config = format!(
+        "# PortRipple {} {} {} {}\n\
+         Host {name}\n    HostName {host}\n    Port {}\n    User {}\n    HostKeyAlias {name}\n    \
+         HostKeyAlgorithms ssh-ed25519\n    UserKnownHostsFile ~/.ssh/{FOLDER}/{name}.known_hosts\n    \
+         IdentityFile ~/.ssh/{FOLDER}/{name}\n    IdentitiesOnly yes\n",
+        link.share,
+        link.kind.name(),
+        link.computer,
+        link.port,
+        code.port,
+        code.user,
+    );
+    replace(&folder.join(format!("{name}.conf")), config.as_bytes())?;
+    include(ssh)?;
+    link.alias = name;
+    Ok(link)
+}
+/// `Include` must be above the first `Host`, or it would belong to that host.
+fn include(ssh: &Path) -> io::Result<()> {
+    let line = format!("Include {FOLDER}/*.conf");
+    let path = ssh.join("config");
+    let old = match fs::read(&path) {
+        Ok(old) => old,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => vec![],
+        Err(e) => return Err(e),
+    };
+    if old
+        .split(|b| *b == b'\n')
+        .any(|l| l.trim_ascii() == line.as_bytes())
+    {
+        return Ok(());
+    }
+    let mut text = format!("{line}\n\n").into_bytes();
+    text.extend(&old);
+    replace(&path, &text)
+}
+fn links_in(ssh: &Path) -> Vec<Link> {
+    let mut links: Vec<Link> = fs::read_dir(ssh.join(FOLDER))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|file| {
+            let name = file.file_name();
+            let name = name.to_str()?.strip_suffix(".conf")?;
+            alias(name).ok()?;
+            let text = fs::read_to_string(file.path()).ok()?;
+            let head = text.lines().next()?.strip_prefix("# PortRipple ")?;
+            let mut words = head.split(' ');
+            Some(Link {
+                alias: name.into(),
+                share: words.next()?.into(),
+                kind: Kind::parse(words.next()?).ok()?,
+                computer: words.next()?.into(),
+                port: port(words.next()?).ok()?,
+            })
+        })
+        .collect();
+    links.sort_by(|a, b| a.alias.cmp(&b.alias));
+    links
+}
+#[cfg(feature = "desktop")]
+pub fn links() -> Vec<Link> {
+    ssh_folder().map(|ssh| links_in(&ssh)).unwrap_or_default()
+}
+
+pub fn cli(args: &[&str]) -> io::Result<()> {
+    match args {
+        ["invite", share] => {
+            crate::print!("{}", invite(&crate::profile::default_dir()?, share)?);
+            crate::eprint!("This code works once and for {MINUTES} minutes.");
+        }
+        ["join", code] => {
+            let link = join(code)?;
+            crate::print!("Paired with {}. SSH alias: {}", link.computer, link.alias);
+        }
+        #[cfg(unix)]
+        ["enroll", dir] => {
+            use std::io::BufRead;
+            let mut request = String::new();
+            io::stdin().lock().take(512).read_line(&mut request)?;
+            let host_key = host_key(Path::new("/etc/ssh"))?;
+            let dir = Path::new(dir);
+            let answer = enroll(&ssh_folder()?, &program()?, dir, &host_key, &request)?;
+            crate::print!("{answer}");
+        }
+        _ => return Err(crate::invalid()),
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const HOST: &str = "AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+    fn link(kind: Kind) -> Link {
+        Link {
+            alias: String::new(),
+            share: "office".into(),
+            computer: "Studio".into(),
+            kind,
+            port: 0,
+        }
+    }
+    #[test]
+    fn codes_reject_anything_else() {
+        let code = Code::parse("me@10.0.0.5/K7QF-29XM-4TRA").unwrap();
+        assert_eq!(code.text(), "me@10.0.0.5/K7QF-29XM-4TRA");
+        assert_eq!(Code::parse(" me@10.0.0.5/\nk7qf 29xm4tra ").unwrap(), code);
+        let other = Code::parse("me@studio.local:2200/OIL0-0000-0000").unwrap();
+        assert_eq!(other.text(), "me@studio.local:2200/0110-0000-0000");
+        for bad in [
+            "",
+            "K7QF-29XM-4TRA",
+            "me@10.0.0.5/K7QF-29XM-4TR",
+            "me@10.0.0.5/K7QF-29XM-4TRAA",
+            "me@10.0.0.5/K7QF-29XM-4TRU",
+            "me@10.0.0.5:0/K7QF-29XM-4TRA",
+            "-oProxyCommand=x@10.0.0.5/K7QF-29XM-4TRA",
+            "me@-x/K7QF-29XM-4TRA",
+            "a;b@10.0.0.5/K7QF-29XM-4TRA",
+            "me@a%h/K7QF-29XM-4TRA",
+            "a\"b@10.0.0.5/K7QF-29XM-4TRA",
+        ] {
+            assert!(Code::parse(bad).is_err(), "{bad}");
+        }
+    }
+    #[test]
+    fn standard_encodings() {
+        for (text, out) in [("", ""), ("f", "Zg=="), ("fo", "Zm8="), ("foo", "Zm9v")] {
+            assert_eq!(base64(text.as_bytes()), out);
+        }
+        // RFC 4231, test case 1. Zeros fill the short key to the block size.
+        let mut key = [0; 32];
+        key[..20].fill(0x0b);
+        let mac = hmac(&key, b"Hi There");
+        assert_eq!(mac[..4], [0xb0, 0x34, 0x4c, 0x61]);
+        assert_eq!(mac[28..], [0x2e, 0x32, 0xcf, 0xf7]);
+        assert!(super::key(&base64(&public(&temporary("x")))).is_ok());
+    }
+    #[test]
+    fn saving_keeps_the_ssh_config() {
+        let t = tempfile::tempdir().unwrap();
+        let ssh = t.path();
+        fs::write(ssh.join("config"), "Host other\n    User me").unwrap();
+        let code = Code::parse("me@10.0.0.5/K7QF-29XM-4TRA").unwrap();
+        let pair = temporary("a");
+        let add = |host_key: &str, kind| {
+            save(ssh, &code, "10.0.0.5", host_key, &pair, link(kind)).unwrap()
+        };
+        let first = add(HOST, Kind::Printer);
+        assert_eq!((first.alias.as_str(), first.port), ("office-studio", 18631));
+        // Pairing again keeps the entry.
+        assert_eq!(add(HOST, Kind::Printer), first);
+        assert_eq!(
+            fs::read_to_string(ssh.join("config")).unwrap(),
+            "Include portripple/*.conf\n\nHost other\n    User me"
+        );
+        // Another computer with the same name does not replace it.
+        let second = add(&HOST.replace("AAAAAAAA", "BBBBBBBB"), Kind::Printer);
+        assert_eq!(
+            (second.alias.as_str(), second.port),
+            ("office-studio-2", 18632)
+        );
+        assert_eq!(links_in(ssh), [first, second]);
+        // OpenSSH can read the key.
+        let out = Command::new("ssh-keygen")
+            .args(["-y", "-P", "", "-f"])
+            .arg(ssh.join("portripple/office-studio"))
+            .output()
+            .unwrap();
+        let found = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert!(found.contains(&base64(&public(&pair))), "{out:?}");
+    }
+    #[cfg(unix)]
+    #[test]
+    fn a_code_opens_one_share_once() {
+        let t = tempfile::tempdir().unwrap();
+        let (ssh, dir) = (t.path().join("ssh"), t.path().join("profile"));
+        crate::private_dir(&ssh).unwrap();
+        crate::private_dir(&dir).unwrap();
+        fs::write(dir.join("share-office.conf"), "ipp 8631\n").unwrap();
+        let keys = ssh.join("authorized_keys");
+        fs::write(&keys, "ssh-rsa OLD me").unwrap();
+        let program = Path::new("/opt/Port Ripple/portripple");
+        let secret = "K7QF29XM4TRA";
+        let peer = base64(&public(&temporary("peer")));
+        let request = format!("{HELLO} 1 laptop {peer}\n");
+        let run = |request: &str| enroll(&ssh, program, &dir, HOST, request);
+
+        assert!(run(&request).is_err(), "no open code");
+        open(&ssh, program, &dir, "office", secret).unwrap();
+        open(&ssh, program, &dir, "office", secret).unwrap();
+        let text = fs::read_to_string(&keys).unwrap();
+        assert_eq!(text.matches("pair enroll").count(), 1);
+        assert!(run("PortRipple-pair 1 a\"b x\n").is_err());
+        let answer = run(&request).unwrap();
+        assert!(run(&request).is_err(), "used code");
+        assert_eq!(
+            fs::read_to_string(&keys).unwrap(),
+            format!(
+                "ssh-rsa OLD me\nrestrict,command=\"'/opt/Port Ripple/portripple' serve '{}' office\" ssh-ed25519 {peer} PortRipple:office:laptop\n",
+                dir.display()
+            )
+        );
+        assert_eq!(fs::read_to_string(dir.join(DONE)).unwrap(), "laptop");
+
+        // Only the computer that knows the code can answer, with its own key.
+        let good = checked(secret, HOST, &request, &answer).unwrap();
+        assert_eq!(good[..2], ["office", "ipp"]);
+        let fake = HOST.replace("AAAAAAAA", "BBBBBBBB");
+        assert!(checked(secret, &fake, &request, &answer).is_err());
+        assert!(checked("K7QF29XM4TRB", HOST, &request, &answer).is_err());
+        let changed = answer.replace(" ipp ", " fido ");
+        assert!(checked(secret, HOST, &request, &changed).is_err());
+
+        open(&ssh, program, &dir, "office", secret).unwrap();
+        fs::write(dir.join(OPEN), format!("1 office {secret}\n")).unwrap();
+        assert!(run(&request).is_err(), "expired code");
+        assert!(!fs::read_to_string(&keys).unwrap().contains("enroll"));
+        assert!(open(&ssh, Path::new("/a'b"), &dir, "office", secret).is_err());
+    }
+    #[cfg(unix)]
+    #[test]
+    fn finds_the_server_port() {
+        let t = tempfile::tempdir().unwrap();
+        assert_eq!(server_port(t.path()), 22);
+        fs::write(t.path().join("sshd_config"), "#Port 22\nPort 2200\n").unwrap();
+        assert_eq!(server_port(t.path()), 2200);
+        fs::create_dir(t.path().join("sshd_config.d")).unwrap();
+        fs::write(t.path().join("sshd_config.d/a.conf"), "port 2300\n").unwrap();
+        assert_eq!(server_port(t.path()), 2300);
+    }
+}

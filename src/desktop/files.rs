@@ -117,6 +117,10 @@ impl Files {
             unreadable: names as u32 * 2,
         });
     }
+    pub(super) fn open(&mut self, ctx: &Context, host: &str) {
+        self.host = host.into();
+        self.start(ctx, String::new(), None);
+    }
     fn start(
         &mut self,
         ctx: &Context,
@@ -439,7 +443,7 @@ impl Console {
                             INK,
                         );
                         if !e.folder {
-                            label(p, rect.right() - 201., cy, &size(e.bytes), 13., MUTED);
+                            label(p, rect.right() - 201., cy, &size(e.bytes), 14., MUTED);
                         }
                         label(
                             p,

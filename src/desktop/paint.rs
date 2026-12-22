@@ -1,7 +1,7 @@
 use super::model::Kind;
 use eframe::egui::*;
 pub const INK: Color32 = Color32::from_rgb(21, 39, 68);
-pub const MUTED: Color32 = Color32::from_rgb(74, 94, 123);
+pub const MUTED: Color32 = Color32::from_rgb(56, 75, 104);
 pub const BLUE: Color32 = Color32::from_rgb(0, 100, 231);
 pub const PAPER: Color32 = Color32::WHITE;
 pub fn rgb(v: u32) -> Color32 {

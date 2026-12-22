@@ -2,19 +2,26 @@
 # /// script
 # dependencies = ["fonttools", "uharfbuzz"]
 # ///
-"""Draws the pictures of the README files: docs/guide/<language>/*.svg.
+"""Draws the diagrams of the README files: docs/guide/<language>/*.svg.
 
 Teal is the computer that holds the device. Blue is a computer that uses it.
 You work on the left and the device is on the right. Where a computer does both,
 the device has the colour.
 Text becomes outlines, so every viewer sees the right glyphs for the language.
-Needs Noto Sans CJK. Run it from any folder: deploy/pictures.py [SOCIAL_DIR]
+Needs Noto Sans CJK. Run it from any folder: deploy/pictures.py [DIR]
+
+With DIR it also writes hero-<language>.svg and social-<language>.svg there. They
+hold a bitmap, so render them with a browser at twice their size and save them
+as docs/guide/<language>/hero.webp and assets/social/<language>.png.
 """
+import base64
 import pathlib
 import sys
 
 import uharfbuzz as hb
 
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+NIGHT = "#060f30"
 FONTS = "/usr/share/fonts/opentype/noto/NotoSansCJK-%s.ttc"
 FACE = {"ja": 0, "ko": 1, "zh-CN": 2, "zh-TW": 3, "en": 0}
 INK, PAPER, WHITE = "#0d1f4a", "#eef3fb", "#ffffff"
@@ -24,12 +31,11 @@ GOLD, RED, MUTED = "#ffbf47", "#c8324a", "#53648c"
 
 TEXT = {
     "en": {
-        "hero": ["Stop moving USB", "devices between", "computers."],
-        "what": ["Every computer shares its own devices", "and uses the ones on the others."],
+        "hero": ["Plug in once.", "Use it everywhere."],
+        "what": "Share USB devices across macOS, Linux and Windows.",
         "role": ["Shares", "Uses"],
         "name": ["Mac", "Linux PC"],
         "swap": ["Security key", "Drive"],
-        "where": "macOS, Linux and Windows. No cloud, no account.",
         "key": ["Sign in on Linux", "Touch the key on the Mac"],
         "signin": "Sign in",
         "can": ["Open and copy", "Add new files", "Change or delete"],
@@ -40,11 +46,10 @@ TEXT = {
     },
     "zh-CN": {
         "hero": ["不用再来回", "插拔 USB"],
-        "what": ["每台电脑都能共享自己的设备，", "也能使用别台的设备。"],
+        "what": "macOS、Linux、Windows 互相共享设备",
         "role": ["共享", "使用"],
         "name": ["Mac", "Linux 电脑"],
         "swap": ["安全密钥", "磁盘"],
-        "where": "macOS、Linux、Windows，不经云端，无需账号",
         "key": ["在 Linux 上登录", "触摸 Mac 上的密钥"],
         "signin": "登录",
         "can": ["打开和复制", "添加新文件", "修改或删除"],
@@ -55,11 +60,10 @@ TEXT = {
     },
     "zh-TW": {
         "hero": ["不用再來回", "插拔 USB"],
-        "what": ["每台電腦都能共享自己的裝置，", "也能使用別台的裝置。"],
+        "what": "macOS、Linux、Windows 互相共享裝置",
         "role": ["共享", "使用"],
         "name": ["Mac", "Linux 電腦"],
         "swap": ["安全金鑰", "磁碟"],
-        "where": "macOS、Linux、Windows，不經雲端，免註冊帳號",
         "key": ["在 Linux 上登入", "觸碰 Mac 上的金鑰"],
         "signin": "登入",
         "can": ["開啟和複製", "加入新檔案", "修改或刪除"],
@@ -70,11 +74,10 @@ TEXT = {
     },
     "ja": {
         "hero": ["USB の抜き差しは", "もう要らない。"],
-        "what": ["どのパソコンも機器を共有でき、", "ほかのパソコンの機器も使えます。"],
+        "what": "macOS、Linux、Windows で機器を共有し合う",
         "role": ["共有", "利用"],
         "name": ["Mac", "Linux PC"],
         "swap": ["セキュリティキー", "ドライブ"],
-        "where": "macOS、Linux、Windows 対応。クラウドもアカウントも不要。",
         "key": ["Linux でサインイン", "Mac のキーにタッチ"],
         "signin": "サインイン",
         "can": ["開く・コピー", "新規ファイルの追加", "変更・削除"],
@@ -85,11 +88,10 @@ TEXT = {
     },
     "ko": {
         "hero": ["USB를 옮겨 꽂는", "일은 이제 그만."],
-        "what": ["모든 컴퓨터가 장치를 공유하고", "다른 컴퓨터의 장치도 씁니다."],
+        "what": "macOS, Linux, Windows가 서로 장치를 공유합니다",
         "role": ["공유", "사용"],
         "name": ["Mac", "Linux PC"],
         "swap": ["보안 키", "드라이브"],
-        "where": "macOS, Linux, Windows 지원. 클라우드도 계정도 필요 없습니다.",
         "key": ["Linux에서 로그인", "Mac의 보안 키 터치"],
         "signin": "로그인",
         "can": ["열기와 복사", "새 파일 추가", "변경 또는 삭제"],
@@ -250,55 +252,29 @@ class Picture:
         self.line(f"M{x - 8} {y - 8}L{x + 8} {y + 8}M{x + 8} {y - 8}L{x - 8} {y + 8}", color, 6)
 
 
-def hero(language, width=1200, height=560, corner=24):
-    """Three computers. Each holds one device and shows the other two."""
+def hero(language, width=1200, height=520, corner=24):
+    """The product symbol, one headline and one line of text."""
     t = TEXT[language]
-    p = Picture(language, width, height, BLUE, corner)
-    p.add(f'<clipPath id="edge"><rect width="{width}" height="{height}" rx="{corner}"/></clipPath><g clip-path="url(#edge)">')
-    middle, right = height / 2, width - 305
-    # Ripples start at the three devices and cross each other.
-    ports = ((right - 72, middle - 118, GOLD), (right + 222, middle + 2, TEAL), (right - 72, middle + 186, "#aebaff"))
-    for x, y, color in ports:
-        for step in range(6):
-            p.circle(x, y, 52 + step * 46, "none", f'stroke="{color}" stroke-width="{5 - step * 0.6:.1f}" opacity="{0.85 - step * 0.14:.2f}"')
-    p.end()
-
-    def key_icon(x, y):
-        p.security_key(x - 35, y, 0.58)
-
-    def drive_icon(x, y):
-        p.drive(x, y, 0.62)
-
-    def printer_icon(x, y):
-        p.printer(x, y, 0.62)
-
-    scale = 0.78
-    for x, y, icons in (
-        (right - 178, middle - 158, (drive_icon, printer_icon)),
-        (right + 110, middle - 20, (key_icon, printer_icon)),
-        (right - 178, middle + 146, (key_icon, drive_icon)),
-    ):
-        p.monitor(x, y, scale, WHITE, "#b7c2ff")
-        for side, icon in zip((-39, 39), icons):
-            icon(x + side, y - 6)
-    # The device in each port.
-    p.security_key(ports[0][0] - 14, ports[0][1], 0.92)
-    p.drive(ports[1][0] + 8, ports[1][1], 1.02)
-    p.printer(ports[2][0] + 34, ports[2][1], 1.1, "#7284e8", "#c9d1ff")
-
+    p = Picture(language, width, height, NIGHT, corner)
+    symbol = base64.b64encode((ROOT / "assets/symbol-large.webp").read_bytes()).decode()
+    size = height * 0.86
+    left, top = width - size - 52, (height - size) / 2
+    p.add(
+        f'<radialGradient id="glow" gradientUnits="userSpaceOnUse" cx="{left + size / 2}" cy="{height / 2}" r="{width * 0.62}">'
+        '<stop offset="0" stop-color="#1b3a9c"/><stop offset=".45" stop-color="#0c1f5c"/><stop offset="1" stop-color="#060f30"/></radialGradient>'
+        f'<rect width="{width}" height="{height}" rx="{corner}" fill="url(#glow)"/>'
+        f'<image x="{left}" y="{top}" width="{size}" height="{size}" href="data:image/webp;base64,{symbol}"/>'
+    )
     lines = t["hero"]
-    size = 72 if len(lines) == 3 else 92
-    fit = 500 + (width - 1200)
+    room = left - 72 - 40
     # One size for the whole headline.
-    widest = max(sum(q.x_advance for _, q in p.shape(line, "Black")) / 1000 for line in lines)
-    size = min(size, fit / widest)
-    top = middle - (len(lines) * size * 1.22 + 150) / 2 + size * 0.85
+    widest = max(sum(q.x_advance for _, q in p.shape(line, "Bold")) / 1000 for line in lines)
+    size = min(92, room / widest)
+    step = size * 1.22
+    first = height / 2 - (step * (len(lines) - 1) + 74) / 2 + size * 0.36
     for n, line in enumerate(lines):
-        p.text(64, top + n * size * 1.22, line, size, WHITE, "Black")
-    y = top + (len(lines) - 1) * size * 1.22 + 66
-    for n, line in enumerate(t["what"]):
-        p.text(66, y + n * 40, line, 29, "#b9fff3", "Bold", fit=500)
-    p.text(66, y + 40 + 52, t["where"], 23, WHITE, "Medium", fit=500)
+        p.text(72, first + n * step, line, size, WHITE, "Bold")
+    p.text(74, first + (len(lines) - 1) * step + 74, t["what"], 27, "#a9bdf5", "Regular", fit=room)
     return p
 
 
@@ -408,15 +384,16 @@ def pair(language):
 
 
 def main():
-    guide = pathlib.Path(__file__).resolve().parent.parent / "docs" / "guide"
+    guide = ROOT / "docs" / "guide"
     for language, t in TEXT.items():
-        hero(language).save(guide / language / "hero.svg", "PortRipple. " + " ".join(t["hero"]))
         both(language).save(guide / language / "both.svg", f"{t['name'][0]}: {t['role'][0]} {t['swap'][0]}, {t['role'][1]} {t['swap'][1]}")
         key(language).save(guide / language / "key.svg", ". ".join(t["key"]))
         folder(language).save(guide / language / "folder.svg", f"archive: {t['archive']}. drop: {t['drop']}")
         pair(language).save(guide / language / "pair.svg", ". ".join(t["pair"]))
         if len(sys.argv) > 1:
-            hero(language, 1280, 640, 0).save(pathlib.Path(sys.argv[1]) / f"social-{language}.svg", "PortRipple")
+            out = pathlib.Path(sys.argv[1])
+            hero(language).save(out / f"hero-{language}.svg", "PortRipple")
+            hero(language, 1280, 640, 0).save(out / f"social-{language}.svg", "PortRipple")
 
 
 main()

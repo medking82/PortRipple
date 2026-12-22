@@ -46,6 +46,17 @@ pub fn start(host: &str) -> io::Result<()> {
 fn record(host: &str) -> io::Result<std::path::PathBuf> {
     Ok(crate::profile::default_dir()?.join(format!("mount-{host}.url")))
 }
+/// Whether a worker serves this share now.
+#[cfg(not(target_os = "macos"))]
+pub fn active(dir: &std::path::Path, host: &str) -> bool {
+    dir.join(format!("mount-{host}.url")).is_file()
+        && std::fs::File::open(dir.join(format!("mount-{host}.lock")))
+            .is_ok_and(|f| matches!(f.try_lock_shared(), Err(std::fs::TryLockError::WouldBlock)))
+}
+#[cfg(target_os = "macos")]
+pub fn active(_: &std::path::Path, host: &str) -> bool {
+    native::find(host).is_ok_and(|volume| volume.is_some())
+}
 /// Shows the volume a running worker already serves, so mounting twice does
 /// not add a second volume. False when a new worker should start.
 #[cfg(not(target_os = "macos"))]

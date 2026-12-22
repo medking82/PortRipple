@@ -198,6 +198,8 @@ pub fn devices(grants: &[Row]) -> io::Result<Vec<Row>> {
     Ok(rows)
 }
 pub struct Tunnel {
+    /// What the user entered. `label` changes to the host that answers.
+    pub host: String,
     pub label: String,
     pub endpoint: String,
     proc: Child,
@@ -249,6 +251,7 @@ impl Tunnel {
         Ok(Self {
             status,
             last,
+            host: host.to_string(),
             label: host.to_string(),
             endpoint,
             proc,

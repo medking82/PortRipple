@@ -1,4 +1,4 @@
-![Stop moving USB devices between computers. Every computer shares its own devices and uses the ones on the others.](docs/guide/en/hero.svg)
+![Plug in once. Use it everywhere. PortRipple shares USB devices across macOS, Linux and Windows.](docs/guide/en/hero.webp)
 
 # PortRipple
 
@@ -13,6 +13,10 @@ If you work on macOS, Linux and Windows, you probably move the same security key
 There is one app and no fixed server. A computer can share its own devices and use devices from other computers at the same time. Here the Mac shares its security key with a Linux PC and uses the drive of that PC.
 
 ![The Mac shares a security key and uses a drive. The Linux PC shares the drive and uses the security key.](docs/guide/en/both.svg)
+
+**Home** shows both sides: what this computer shares and what it uses from others.
+
+![Home with three shares on the left and a security key and a folder in use on the right](docs/guide/en/home.webp)
 
 ## Sign in with a security key in another computer
 
@@ -42,11 +46,13 @@ A new installation shares nothing. You choose each share, and each computer need
 
 ![Add share with a folder and read and write access](docs/guide/en/add.webp)
 
-**2. Pair the other computer.** Create an SSH key on it, check the fingerprint of the host, and allow that key to open one share. [Pairing](#pairing) has the exact lines.
+**2. Pair the other computer.** Under **Pair computers**, choose the share and press **Create code**. Type the short code on the other computer, under **Use another computer**. The code works once and expires in 10 minutes. The sharing computer needs its SSH server on: Remote Login on macOS, openssh-server on Linux. If Windows is the sharing side, [set up SSH by hand](#pairing).
 
-**3. Use it.** On the other computer, open **Connections → New connection** and enter the SSH alias. For a folder, choose **Browse** or **Mount**.
+![A pairing code under Pair computers](docs/guide/en/pair.webp)
 
-![Files of a shared folder in Connections](docs/guide/en/open.webp)
+**3. Use it.** The share opens as soon as the code is accepted. Later, find it under **Other computers**. For a folder, choose **Browse** or **Mount**.
+
+![Files of a shared folder in Other computers](docs/guide/en/open.webp)
 
 **Shared** lists everything this computer offers. You can pause or remove a share there.
 
@@ -120,6 +126,19 @@ portripple shares "$D"
 Choose only the lines you need. The Mac console shows local hardware, switches for FIDO devices and controls to add IPP or USB/IP endpoints. A share name is 1–48 lowercase ASCII letters, digits or hyphens. A second grant cannot overwrite an existing name. The profile alone grants no network access.
 
 ## Pairing
+
+From 0.4.0 on both computers, the app and the CLI pair with a short code. The sharing side must be macOS or Linux:
+
+```sh
+portripple pair invite printer                       # on the computer that shares
+portripple pair join me@192.168.1.20/K7QF-29XM-4TRA  # on the computer that uses it
+```
+
+The code holds the address and 60 random bits. Both computers derive a temporary SSH key from it, and OpenSSH lets that key do one thing: exchange the lasting public key for the name of the share. The answer carries a proof over the SSH host key, so another machine on the network cannot take the place of the sharing computer. The code works once and for 10 minutes. Anyone who has it in that time can pair with this one share, so do not post it in public.
+
+The sharing computer gets one restricted line in `~/.ssh/authorized_keys`. The other one gets a key, a pinned host key and an alias such as `printer-studio` in `~/.ssh/portripple`, and one `Include` line in `~/.ssh/config`. Delete the line of a computer to end its access.
+
+### Pairing by hand
 
 Use one dedicated, unprivileged server account, a unique client key per client and share, and a verified host fingerprint. Restrict each public key in the server account's authorized_keys to a fixed command. Replace paths and the key. Never grant a shell, forwarding, or access to the profile directory. Check that your OpenSSH server enforces the restriction before connecting hardware.
 
