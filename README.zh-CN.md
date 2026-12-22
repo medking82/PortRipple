@@ -19,7 +19,7 @@ macOS、Linux 和 Windows 都能当服务器或客户端，也能同时承担两
 
 打印机使用单独的 IPP 服务端口。USB/IP 需要另装驱动，同一设备一次只允许一台客户端接管。
 
-![选择要共享的服务](docs/guide/en/add.png)
+![选择要共享的服务](docs/guide/en/add.webp)
 
 </details>
 
@@ -28,7 +28,7 @@ macOS、Linux 和 Windows 都能当服务器或客户端，也能同时承担两
 
 每台客户端为每个共享单独生成 SSH 密钥，确认服务器指纹后配置连接别名。
 
-![配对客户端](docs/guide/en/guide.png)
+![配对客户端](docs/guide/en/guide.webp)
 
 </details>
 
@@ -49,7 +49,7 @@ YubiKey 留在 Mac 上。Ubuntu 通过虚拟 HID 设备向浏览器提供验证�
 
 选择「存储共享」，选好目录和访问权限后点击「共享目录」。第二个入口单独创建。
 
-![在服务器上设置目录权限](docs/guide/en/storage.png)
+![在服务器上设置目录权限](docs/guide/en/storage.webp)
 
 </details>
 
@@ -58,7 +58,7 @@ YubiKey 留在 Mac 上。Ubuntu 通过虚拟 HID 设备向浏览器提供验证�
 
 打开「远程连接 → 新建连接 → 存储共享」，输入已配对的 SSH 别名。点击「浏览」在应用内查看文件，或点击「挂载」在系统文件管理器中打开。
 
-![在客户端浏览文件](docs/guide/en/browse.png)
+![在客户端浏览文件](docs/guide/en/browse.webp)
 
 </details>
 
@@ -83,7 +83,7 @@ PortRipple 从 GitHub Releases 获取更新清单，验证 Ed25519 签名，再�
 
 点击「检查更新」，确认下载，安装完成后重新启动应用。
 
-![在外观页检查更新](docs/guide/en/appearance.png)
+![在外观页检查更新](docs/guide/en/appearance.webp)
 
 </details>
 
@@ -160,6 +160,8 @@ portripple client @lab 18631
 ```
 
 新增配置命令默认预览，核对后加 `--apply`。旧命令 `share` 和 `unshare` 仍立即生效。调度池只填已配对且可互换的设备别名，下次启动生效。`key-auto` 需要 Linux HID 套接字。禁止导出已挂载的磁盘。
+
+界面支持 16 种语言，中文和日文按所选语言使用各自的字形。暂不支持阿拉伯文等从右到左的文字。文件名以 Unicode 传输，不受 Windows 代码页影响。在 Windows 上，JSON 输出只含 ASCII，其他输出跟随控制台代码页。
 
 `mcp` 使用标准输入输出，十个 `portripple_` 工具默认只读或仅预览。仅在可信本地 Agent 上启用 `mcp --allow-write`，用户同意后才传 `confirm: true`。SSH 配对、驱动安装、PIN 输入和触摸由本机用户完成。
 

@@ -1,6 +1,6 @@
 [package]
 name = "portripple"
-version = "0.3.5"
+version = "0.3.6"
 edition = "2024"
 rust-version = "1.95"
 license = "MIT"
@@ -12,7 +12,7 @@ path="src/main.rs"
 [features]
 default = ["desktop"]
 visual-tests = ["desktop","dep:image"]
-desktop = ["dep:dav-server","dep:bytes","dep:hyper","dep:hyper-util","dep:getrandom","dep:rfd","dep:rmcp","dep:tokio","dep:futures-lite","dep:notify","dep:ksni","dep:ed25519-compact","dep:eframe", "dep:sys-locale","dep:window-vibrancy","dep:image","dep:url"]
+desktop = ["dep:dav-server","dep:bytes","dep:hyper","dep:hyper-util","dep:getrandom","dep:rfd","dep:tokio","dep:futures-lite","dep:notify","dep:ksni","dep:ed25519-compact","dep:eframe", "dep:sys-locale","dep:miniz_oxide","dep:epaint_default_fonts","dep:window-vibrancy","dep:image","dep:url"]
 [dependencies]
 dav-server={version="=0.11.0",default-features=false,optional=true}
 bytes={version="1",optional=true}
@@ -21,7 +21,6 @@ hyper-util={version="0.1",features=["tokio"],optional=true}
 getrandom={version="0.4",optional=true}
 rfd = {version="0.15",optional=true}
 serde = {version="1",features=["derive"]}
-rmcp = {version="=3.13.0", default-features=false, features=["server","transport-io"],optional=true}
 tokio = {version="1", features=["rt-multi-thread","time","net","sync"],optional=true}
 serde_json = {version="1"}
 futures-lite={version="2.6",optional=true}
@@ -29,8 +28,10 @@ notify={version="8.2",optional=true}
 ed25519-compact = {version="2.2", default-features=false,features=["std"],optional=true}
 sha2 = {version="0.10"}
 tempfile = {version="3.27"}
-eframe = { version="=0.38.0", optional=true, default-features=false, features=["glow","default_fonts","clipboard","accesskit","wayland","x11"] }
+eframe = { version="=0.38.0", optional=true, default-features=false, features=["glow","clipboard","accesskit","wayland","x11"] }
 image = { version="0.25", optional=true, default-features=false, features=["png","jpeg","webp"] }
+miniz_oxide = { version="0.8", optional=true }
+epaint_default_fonts = { version="0.38", optional=true }
 sys-locale = { version="0.3.2", optional=true }
 serde_cbor = "0.11"
 hidapi = {version="2.6.7", default-features=false, features=["linux-native-basic-udev","macos-shared-device","windows-native"]}
@@ -41,6 +42,16 @@ cap-fs-ext = "4.0.3"
 ksni={version="0.3.9",features=["blocking"],optional=true}
 [profile.release]
 strip = true
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+# Hashing runs over every transferred byte.
+[profile.release.package.sha2]
+opt-level = 3
+[build-dependencies]
+epaint_default_fonts = { version="0.38", features=["monochrome_emoji_fonts"] }
+miniz_oxide = "0.8"
 
 [target.'cfg(target_os="macos")'.dependencies]
 objc2 = "0.6.5"

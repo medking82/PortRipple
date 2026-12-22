@@ -616,7 +616,7 @@ pub fn run(dir: Option<&Path>) -> io::Result<()> {
         win.makeKeyAndOrderFront(None);
         app.activate();
         #[cfg(debug_assertions)]
-        eprintln!("window {}", win.windowNumber());
+        crate::eprint!("window {}", win.windowNumber());
         app.run();
     }
     Ok(())

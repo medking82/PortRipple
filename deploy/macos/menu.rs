@@ -34,6 +34,32 @@ define_class!(
     }
 );
 
+/// The texts of the main program in the language it saved.
+fn titles(code: &str) -> (&'static str, &'static str) {
+    let texts = match code {
+        "zh-Hans" => include_str!("../../src/desktop/lang/zh-Hans.txt"),
+        "zh-Hant" => include_str!("../../src/desktop/lang/zh-Hant.txt"),
+        "ja" => include_str!("../../src/desktop/lang/ja.txt"),
+        "ko" => include_str!("../../src/desktop/lang/ko.txt"),
+        "es" => include_str!("../../src/desktop/lang/es.txt"),
+        "fr" => include_str!("../../src/desktop/lang/fr.txt"),
+        "de" => include_str!("../../src/desktop/lang/de.txt"),
+        "pt-BR" => include_str!("../../src/desktop/lang/pt-BR.txt"),
+        "ru" => include_str!("../../src/desktop/lang/ru.txt"),
+        "it" => include_str!("../../src/desktop/lang/it.txt"),
+        "id" => include_str!("../../src/desktop/lang/id.txt"),
+        "vi" => include_str!("../../src/desktop/lang/vi.txt"),
+        "th" => include_str!("../../src/desktop/lang/th.txt"),
+        "tr" => include_str!("../../src/desktop/lang/tr.txt"),
+        "hi" => include_str!("../../src/desktop/lang/hi.txt"),
+        _ => include_str!("../../src/desktop/lang/en.txt"),
+    };
+    let find = |key| {
+        let mut lines = texts.lines().filter_map(|line| line.split_once(" = "));
+        lines.find(|(k, _)| *k == key).map_or("PortRipple", |t| t.1)
+    };
+    (find("OPEN"), find("QUIT"))
+}
 fn main() {
     let path = PathBuf::from(std::env::args_os().nth(1).expect("PortRipple.app path"));
     assert!(path.is_absolute() && path.join("Contents/MacOS/portripple").is_file());
@@ -60,13 +86,7 @@ fn main() {
             .ok()
             .and_then(|dir| std::fs::read_to_string(dir.join("language")).ok())
             .unwrap_or_default();
-        let (open, quit) = match code.trim() {
-            "zh-Hans" => ("打开 PortRipple", "退出 PortRipple"),
-            "zh-Hant" => ("開啟 PortRipple", "結束 PortRipple"),
-            "ja" => ("PortRipple を開く", "PortRipple を終了"),
-            "ko" => ("PortRipple 열기", "PortRipple 종료"),
-            _ => ("Open PortRipple", "Quit PortRipple"),
-        };
+        let (open, quit) = titles(code.trim());
         for (title, action) in [(open, sel!(openConsole:)), (quit, sel!(quitConsole:))] {
             let entry = NSMenuItem::new(mt);
             entry.setTitle(&NSString::from_str(title));

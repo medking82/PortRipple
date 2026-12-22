@@ -12,7 +12,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
     fs,
-    io::{self, Read, Write},
+    io::{self, Read, Seek, Write},
     path::{Path, PathBuf},
     process::Stdio,
     sync::{LazyLock, Mutex},
@@ -251,15 +251,28 @@ enum Request {
     Get(String),
     Put(String, u64),
     Mkdir(String),
+    /// Part of a file. Only for endpoints whose listing says `ranges`.
+    Read {
+        path: String,
+        offset: u64,
+        len: u32,
+        /// The version seen by the first read. Another version is refused.
+        stamp: Option<Stamp>,
+    },
     /// Asks the endpoint to confirm it serves more than one request.
     /// Endpoints before 0.3.4 reject it and close.
     Session,
 }
+/// Identifies one version of a file: modification time and inode.
+pub type Stamp = (u64, u64);
 #[derive(Serialize, Deserialize, Debug)]
 pub struct Entry {
     pub name: String,
     pub folder: bool,
     pub bytes: u64,
+    /// Nanoseconds since 1970. Endpoints before 0.3.6 leave it out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modified: Option<u64>,
 }
 #[derive(Serialize, Deserialize, Debug)]
 pub struct Listing {
@@ -267,11 +280,19 @@ pub struct Listing {
     pub capacity: Option<(u64, u64)>,
     pub writable: bool,
     pub entries: Vec<Entry>,
+    /// The endpoint answers `Request::Read`.
+    #[serde(default)]
+    pub ranges: bool,
+    /// Entries left out because their names are not Unicode, such as old GBK
+    /// or Shift-JIS names on a Linux drive.
+    #[serde(default)]
+    pub unreadable: u32,
 }
 #[derive(Serialize, Deserialize, Debug)]
 enum Reply {
     List(Listing),
     Data(u64),
+    Part { size: u64, stamp: Stamp, len: u32 },
     Ready,
     Done,
     Error(String),
@@ -357,6 +378,30 @@ fn child(path: &str) -> io::Result<(&str, &str)> {
     Ok((parent, name))
 }
 
+/// Largest answer to one `Request::Read`.
+pub const MAX_PART: u32 = 8 << 20;
+fn nanos(t: cap_std::time::SystemTime) -> Option<u64> {
+    let t = t.into_std().duration_since(std::time::UNIX_EPOCH).ok()?;
+    t.as_nanos().try_into().ok()
+}
+/// Opens a regular file inside the share without following links.
+fn readable(root: &Root, path: &str) -> io::Result<(cap_std::fs::File, cap_std::fs::Metadata)> {
+    let (parent, name) = child(path)?;
+    let dir = root.folder(parent)?;
+    if !dir.symlink_metadata(name)?.is_file() {
+        return Err(invalid());
+    }
+    let f = dir.open_with(
+        name,
+        OpenOptions::new().read(true).follow(FollowSymlinks::No),
+    )?;
+    let meta = f.metadata()?;
+    if !meta.is_file() || meta.dev() != dir.dir_metadata()?.dev() || meta.nlink() != 1 {
+        return Err(invalid());
+    }
+    Ok((f, meta))
+}
+
 struct Session<'a> {
     base: &'a Path,
     name: &'a str,
@@ -401,9 +446,11 @@ impl Session<'_> {
             Request::List(path) => {
                 let dir = root.folder(&path)?;
                 let mut entries = vec![];
+                let mut unreadable = 0;
                 for entry in dir.entries()? {
                     let entry = entry?;
                     let Ok(name) = entry.file_name().into_string() else {
+                        unreadable += 1;
                         continue;
                     };
                     if component(&name).is_err() {
@@ -422,6 +469,7 @@ impl Session<'_> {
                         name,
                         folder: meta.is_dir(),
                         bytes: meta.len(),
+                        modified: meta.modified().ok().and_then(nanos),
                     });
                 }
                 entries.sort_by(|a, b| b.folder.cmp(&a.folder).then(a.name.cmp(&b.name)));
@@ -440,27 +488,51 @@ impl Session<'_> {
                         capacity: None,
                         writable: rw,
                         entries,
+                        ranges: true,
+                        unreadable,
                     }),
                 )
             }
             Request::Get(path) => {
-                let (parent, name) = child(&path)?;
-                let dir = root.folder(parent)?;
-                if !dir.symlink_metadata(name)?.is_file() {
-                    return Err(invalid());
-                }
-                let mut f = dir.open_with(
-                    name,
-                    OpenOptions::new().read(true).follow(FollowSymlinks::No),
-                )?;
-                let meta = f.metadata()?;
-                if !meta.is_file() || meta.dev() != dir.dir_metadata()?.dev() || meta.nlink() != 1 {
-                    return Err(invalid());
-                }
+                let (mut f, meta) = readable(root, &path)?;
                 *moving = true;
                 send(out, &Reply::Data(meta.len()))?;
                 let hash = transfer(&mut f, out, meta.len())?;
                 if f.metadata()?.modified()? != meta.modified()? {
+                    return Err(err("Source changed during download"));
+                }
+                out.write_all(&hash)?;
+                out.flush()
+            }
+            Request::Read {
+                path,
+                offset,
+                len,
+                stamp,
+            } => {
+                let (mut f, meta) = readable(root, &path)?;
+                let modified = meta.modified()?;
+                let now = (nanos(modified).ok_or_else(invalid)?, meta.ino());
+                if stamp.is_some_and(|s| s != now) {
+                    return Err(err("Source changed during download"));
+                }
+                let len = meta
+                    .len()
+                    .saturating_sub(offset)
+                    .min(len.min(MAX_PART) as u64);
+                f.seek(io::SeekFrom::Start(offset))?;
+                *moving = true;
+                send(
+                    out,
+                    &Reply::Part {
+                        size: meta.len(),
+                        stamp: now,
+                        len: len as u32,
+                    },
+                )?;
+                let hash = transfer(&mut f, out, len)?;
+                let after = f.metadata()?;
+                if after.modified()? != modified || after.len() != meta.len() {
                     return Err(err("Source changed during download"));
                 }
                 out.write_all(&hash)?;
@@ -802,6 +874,70 @@ pub fn remote(host: &str, op: &str, path: &str, local: &Path) -> io::Result<Opti
     if op == "mkdir" {
         return once(host, op, path, local);
     }
+    with(
+        host,
+        |input, out, phase| exchange(input, out, op, path, local, phase),
+        || once(host, op, path, local),
+    )
+}
+/// One part of a remote file.
+#[derive(Debug)]
+pub struct Part {
+    pub size: u64,
+    pub stamp: Stamp,
+    pub data: Vec<u8>,
+}
+pub fn read(
+    host: &str,
+    path: &str,
+    offset: u64,
+    len: u32,
+    stamp: Option<Stamp>,
+) -> io::Result<Part> {
+    with(
+        host,
+        |input, out, phase| part(input, out, path, offset, len, stamp, phase),
+        || Err(io::ErrorKind::Unsupported.into()),
+    )
+}
+fn part(
+    input: &mut impl Read,
+    out: &mut impl Write,
+    path: &str,
+    offset: u64,
+    max: u32,
+    stamp: Option<Stamp>,
+    phase: &mut Phase,
+) -> io::Result<Part> {
+    *phase = Phase::Sent;
+    let request = Request::Read {
+        path: path.into(),
+        offset,
+        len: max,
+        stamp,
+    };
+    send(out, &request)?;
+    let Reply::Part { size, stamp, len } = answer(input, phase)? else {
+        return Err(err("Unexpected storage response"));
+    };
+    if len as u64 != size.saturating_sub(offset).min(max as u64) {
+        return Err(err("Unexpected storage response"));
+    }
+    let mut data = Vec::with_capacity(len as usize);
+    receive(input, &mut data, len as u64)?;
+    Ok(Part { size, stamp, data })
+}
+/// Runs one request on a kept session, or opens one. `legacy` serves
+/// endpoints that answer a single request per connection.
+fn with<T>(
+    host: &str,
+    mut run: impl FnMut(
+        &mut std::process::ChildStdout,
+        &mut std::process::ChildStdin,
+        &mut Phase,
+    ) -> io::Result<T>,
+    legacy: impl Fn() -> io::Result<T>,
+) -> io::Result<T> {
     let mut retry = true;
     loop {
         let reused = take(host);
@@ -809,24 +945,24 @@ pub fn remote(host: &str, op: &str, path: &str, local: &Path) -> io::Result<Opti
         let mut link = match reused {
             Some(link) => link,
             None => {
-                let legacy = pool()
+                let old = pool()
                     .legacy
                     .get(host)
                     .is_some_and(|t| t.elapsed() < LEGACY);
-                if legacy {
-                    return once(host, op, path, local);
+                if old {
+                    return legacy();
                 }
                 match connect(host, true)? {
                     Some(link) => link,
                     None => {
                         pool().legacy.insert(host.to_owned(), Instant::now());
-                        return once(host, op, path, local);
+                        return legacy();
                     }
                 }
             }
         };
         let mut phase = Phase::Idle;
-        let result = exchange(&mut link.input, &mut link.out, op, path, local, &mut phase);
+        let result = run(&mut link.input, &mut link.out, &mut phase);
         match phase {
             _ if result.is_ok() => keep(host, link),
             Phase::Idle | Phase::Refused => keep(host, link),
@@ -858,7 +994,7 @@ pub fn cli(args: &[&str]) -> io::Result<()> {
         _ => return Err(crate::invalid()),
     };
     if let Some(list) = result {
-        println!("{}", serde_json::to_string(&list)?);
+        crate::console::line(&crate::console::json(&serde_json::to_value(&list)?, false));
     }
     Ok(())
 }

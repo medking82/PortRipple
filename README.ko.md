@@ -19,7 +19,7 @@ macOS, Linux, Windows 모두 서버와 클라이언트 역할을 동시에 수�
 
 프린터 한 대에 전용 IPP 포트를 사용합니다. USB/IP는 별도 드라이버가 필요하며 한 번에 한 대만 장치를 가져올 수 있습니다.
 
-![공유할 서비스 선택](docs/guide/en/add.png)
+![공유할 서비스 선택](docs/guide/en/add.webp)
 
 </details>
 
@@ -28,7 +28,7 @@ macOS, Linux, Windows 모두 서버와 클라이언트 역할을 동시에 수�
 
 클라이언트와 공유 항목별로 SSH 키를 만들고 서버 지문을 확인한 뒤 별칭을 설정합니다.
 
-![클라이언트 페어링](docs/guide/en/guide.png)
+![클라이언트 페어링](docs/guide/en/guide.webp)
 
 </details>
 
@@ -49,7 +49,7 @@ YubiKey는 Mac에 꽂아 둡니다. Ubuntu 브라우저는 가상 HID 장치로 
 
 저장소에서 폴더와 권한을 선택합니다. 두 번째 공유 항목은 별도로 만드세요.
 
-![서버에서 폴더 권한 설정](docs/guide/en/storage.png)
+![서버에서 폴더 권한 설정](docs/guide/en/storage.webp)
 
 </details>
 
@@ -58,7 +58,7 @@ YubiKey는 Mac에 꽂아 둡니다. Ubuntu 브라우저는 가상 HID 장치로 
 
 원격 연결에서 저장소 연결을 추가하고 페어링한 SSH 별칭을 입력합니다. 앱에서 파일을 탐색하거나 **마운트**를 선택해 시스템 파일 관리자에서 엽니다.
 
-![클라이언트에서 파일 탐색](docs/guide/en/browse.png)
+![클라이언트에서 파일 탐색](docs/guide/en/browse.webp)
 
 </details>
 
@@ -83,7 +83,7 @@ GitHub Releases에서 업데이트 목록을 받아 Ed25519 서명을 검증합�
 
 업데이트를 확인하고 다운로드를 승인합니다. 설치가 끝나면 앱을 다시 시작하세요.
 
-![모양 설정에서 업데이트 확인](docs/guide/en/appearance.png)
+![모양 설정에서 업데이트 확인](docs/guide/en/appearance.webp)
 
 </details>
 
@@ -132,6 +132,8 @@ portripple client @lab 18631
 ```
 
 새 설정 명령은 미리 본 후 `--apply`로 적용합니다. 기존 `share`와 `unshare`는 즉시 적용됩니다. 풀에는 페어링된 대체 가능한 장치의 별칭만 지정합니다. 다음 실행부터 적용됩니다. `key-auto`는 Linux HID 소켓이 필요합니다. 마운트된 드라이브를 내보내지 마세요.
+
+화면은 16개 언어를 지원하며 중국어와 일본어는 선택한 언어의 글자 모양으로 표시합니다. 아랍어처럼 오른쪽에서 왼쪽으로 쓰는 문자는 아직 지원하지 않습니다. 파일 이름은 Unicode로 전송되어 Windows 코드 페이지의 영향을 받지 않습니다. Windows에서 JSON 출력은 ASCII만 포함하고 다른 출력은 콘솔 코드 페이지를 따릅니다.
 
 `mcp`는 표준 입출력을 사용합니다. `portripple_` 도구 10개는 기본적으로 조회와 미리보기만 지원합니다. 신뢰하는 로컬 에이전트에서만 `mcp --allow-write`를 활성화하고 사용자 승인 후 `confirm: true`를 전달합니다. SSH 페어링, 드라이버 설치, PIN 입력과 터치는 로컬에서 처리합니다.
 

@@ -10,8 +10,25 @@ pub fn rgb(v: u32) -> Color32 {
 pub fn r(x: f32, y: f32, w: f32, h: f32) -> Rect {
     Rect::from_min_size(pos2(x, y), vec2(w, h))
 }
-pub fn fonts(ctx: &Context) {
-    let mut f = FontDefinitions::default();
+/// Languages count as in `lang::Lang`. Chinese and Japanese share code points
+/// but draw many of them differently.
+pub fn fonts(ctx: &Context, lang: usize) {
+    // The same fonts and order as egui's defaults, without its unused
+    // monospace font.
+    let mut f = FontDefinitions::empty();
+    let packed = include_bytes!(concat!(env!("OUT_DIR"), "/ubuntu"));
+    let ubuntu = miniz_oxide::inflate::decompress_to_vec(packed).unwrap_or_default();
+    let icons = FontData::from_static(epaint_default_fonts::EGUI_ICONS).tweak(FontTweak {
+        scale: 0.9,
+        ..Default::default()
+    });
+    f.font_data
+        .insert("ubuntu".into(), FontData::from_owned(ubuntu).into());
+    f.font_data.insert("icons".into(), icons.into());
+    for family in [FontFamily::Proportional, FontFamily::Monospace] {
+        f.families
+            .insert(family, vec!["ubuntu".into(), "icons".into()]);
+    }
     let mut bold = f.families[&FontFamily::Proportional].clone();
     for (name, paths) in [
         (
@@ -52,10 +69,27 @@ pub fn fonts(ctx: &Context) {
         "cjk bold".into(),
         FontData::from_static(include_bytes!("fonts/Bold.otf")).into(),
     );
-    f.families
-        .get_mut(&FontFamily::Proportional)
-        .unwrap()
-        .push("cjk".into());
+    let region: Option<[&'static [u8]; 2]> = match lang {
+        1 => Some([
+            include_bytes!("fonts/TC-Regular.otf"),
+            include_bytes!("fonts/TC-Bold.otf"),
+        ]),
+        3 => Some([
+            include_bytes!("fonts/JP-Regular.otf"),
+            include_bytes!("fonts/JP-Bold.otf"),
+        ]),
+        _ => None,
+    };
+    let text = f.families.get_mut(&FontFamily::Proportional).unwrap();
+    if let Some([regular, heavy]) = region {
+        f.font_data
+            .insert("region".into(), FontData::from_static(regular).into());
+        f.font_data
+            .insert("region bold".into(), FontData::from_static(heavy).into());
+        text.push("region".into());
+        bold.push("region bold".into());
+    }
+    text.push("cjk".into());
     bold.push("cjk bold".into());
     f.families.insert(FontFamily::Name("display".into()), bold);
     ctx.set_fonts(f);
@@ -111,14 +145,27 @@ pub fn press(ui: &mut Ui, rect: Rect, t: &str, primary: bool) -> Response {
         Stroke::new(1., if primary { BLUE } else { rgb(0xd2deef) }),
         StrokeKind::Inside,
     );
-    p.text(
-        rect.center(),
-        Align2::CENTER_CENTER,
-        t,
-        FontId::proportional(14.),
-        if primary { PAPER } else { INK },
-    );
+    fitted(p, rect, t, if primary { PAPER } else { INK });
     resp
+}
+/// The name in front of an input. It stays clear of the input.
+pub fn field_name(p: &Painter, at: Pos2, t: &str, room: f32) {
+    let lay = |size| p.layout_no_wrap(t.to_owned(), FontId::proportional(size), INK);
+    let mut text = lay(15.);
+    if text.size().x > room {
+        text = lay((15. * room / text.size().x).max(9.5));
+    }
+    p.galley(at - vec2(0., text.size().y / 2.), text, INK);
+}
+/// Centred text that gets smaller when a language needs more room.
+pub fn fitted(p: &Painter, rect: Rect, t: &str, c: Color32) {
+    let lay = |size| p.layout_no_wrap(t.to_owned(), FontId::proportional(size), c);
+    let mut text = lay(14.);
+    let room = rect.width() - 14.;
+    if text.size().x > room {
+        text = lay((14. * room / text.size().x).max(9.5));
+    }
+    p.galley(rect.center() - text.size() / 2., text, c);
 }
 /// An action that cannot be undone.
 pub fn danger(ui: &mut Ui, rect: Rect, t: &str) -> bool {
@@ -126,13 +173,7 @@ pub fn danger(ui: &mut Ui, rect: Rect, t: &str) -> bool {
     let bg = if resp.hovered() { 0x9d1c31 } else { 0xbf2a41 };
     let p = ui.painter();
     p.rect_filled(rect, 22, rgb(bg));
-    p.text(
-        rect.center(),
-        Align2::CENTER_CENTER,
-        t,
-        FontId::proportional(14.),
-        PAPER,
-    );
+    fitted(p, rect, t, PAPER);
     resp.clicked()
 }
 /// One choice out of a few. It looks different from `button`, so filled blue
@@ -164,13 +205,7 @@ pub fn segmented(ui: &mut Ui, rect: Rect, options: &[&str], selected: usize) -> 
         } else if resp.hovered() {
             p.rect_filled(pill, 16, Color32::from_white_alpha(120));
         }
-        p.text(
-            part.center(),
-            Align2::CENTER_CENTER,
-            text,
-            FontId::proportional(14.),
-            if on { BLUE } else { INK },
-        );
+        fitted(&p, part, text, if on { BLUE } else { INK });
         if resp.clicked() {
             picked = Some(i);
         }

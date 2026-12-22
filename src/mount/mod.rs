@@ -230,7 +230,7 @@ pub fn worker(host: &str) -> io::Result<()> {
                 io::ErrorKind::AlreadyExists | io::ErrorKind::InvalidInput
             ) =>
         {
-            eprintln!("PortRipple {host}: {e}");
+            crate::eprint!("PortRipple {host}: {e}");
             Ok(())
         }
         result => result,
@@ -259,7 +259,7 @@ fn serve(host: &str) -> io::Result<()> {
             Ok(list) => break list.ok_or_else(crate::invalid)?.writable,
             // At login the network or the server may not be up yet.
             Err(e) if cfg!(target_os = "macos") => {
-                eprintln!("PortRipple {host}: {e}. Retrying in {}s", wait.as_secs());
+                crate::eprint!("PortRipple {host}: {e}. Retrying in {}s", wait.as_secs());
                 std::thread::sleep(wait);
                 wait = (wait * 2).min(Duration::from_secs(300));
             }
@@ -283,6 +283,7 @@ fn serve(host: &str) -> io::Result<()> {
     }
     let mut builder = DavHandler::builder()
         .strip_prefix(&prefix)
+        .read_buf_size(256 << 10)
         .methods(DavMethodSet::from_vec(methods).map_err(io::Error::other)?)
         .filesystem(Box::new(fs::Bridge::new(host.into(), writable)));
     if writable {
@@ -300,7 +301,7 @@ fn serve(host: &str) -> io::Result<()> {
         write!(next, "{volume}")?;
         next.persist(file).map_err(|e| e.error)?;
     }
-    println!("READY");
+    crate::print!("READY");
     loop {
         std::thread::sleep(Duration::from_secs(8));
         if !native::mounted(&volume) {
@@ -361,7 +362,7 @@ async fn connections(
                             .unwrap()
                     };
                     if std::env::var_os("PORTRIPPLE_TRACE_MOUNT").is_some() {
-                        eprintln!("DAV {method} {}", resp.status());
+                        crate::eprint!("DAV {method} {}", resp.status());
                     }
                     Ok::<_, std::convert::Infallible>(resp)
                 }

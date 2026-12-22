@@ -1,6 +1,7 @@
 //! The same immediate-mode Rust UI and device policy run on all three platforms.
 mod appearance;
 pub(crate) mod files;
+mod glyphs;
 pub(crate) mod update;
 use appearance::Finish;
 mod glass;
@@ -59,6 +60,7 @@ struct Console {
     brand: TextureHandle,
     quitting: bool,
     files: files::Files,
+    glyphs: glyphs::Glyphs,
     update: update::Update,
     #[cfg(target_os = "macos")]
     backdrop: Option<objc2::rc::Retained<objc2_app_kit::NSVisualEffectView>>,
@@ -102,11 +104,12 @@ fn brand_texture(ctx: &Context) -> TextureHandle {
 }
 impl Console {
     fn new(ctx: &Context, dir: PathBuf) -> Self {
-        fonts(ctx);
+        let lang = Lang::load(&dir);
         let mut app = Self {
             brand: brand_texture(ctx),
             quitting: false,
             files: files::Files::default(),
+            glyphs: glyphs::Glyphs::new(ctx, lang.0),
             update: update::Update::default(),
             #[cfg(target_os = "macos")]
             backdrop: None,
@@ -117,7 +120,7 @@ impl Console {
             #[cfg(target_os = "linux")]
             wall_job: None,
             choosing_language: false,
-            lang: Lang::load(&dir),
+            lang,
             live: live::Live::new(ctx, &dir),
             #[cfg(target_os = "linux")]
             tray: None,
@@ -199,7 +202,10 @@ impl Console {
         let picker = r(x + 20., base - 73., side.width() - 40., 35.);
         if self.choosing_language {
             for (i, name) in NAMES.iter().enumerate() {
-                let row = r(x + 16., y + 104. + i as f32 * 51., side.width() - 32., 41.);
+                let w = (side.width() - 40.) / 2.;
+                let step = ((picker.top() - y - 96.) / 8.).min(48.);
+                let at = vec2((i % 2) as f32 * (w + 8.), (i / 2) as f32 * step);
+                let row = r(x + 16. + at.x, y + 92. + at.y, w, step - 8.);
                 if button(ui, row, name, self.lang.0 == i) {
                     self.choosing_language = false;
                     if self.lang.0 != i {
@@ -547,7 +553,11 @@ impl Console {
                                         && button(
                                             ui,
                                             r(end - 122., cy - 40., 122., 30.),
-                                            if rw { files::RW[l] } else { files::RO[l] },
+                                            if rw {
+                                                lang::FILES_RW[l]
+                                            } else {
+                                                lang::FILES_RO[l]
+                                            },
                                             false,
                                         )
                                     {
@@ -621,7 +631,7 @@ impl Console {
                             } else if row.spec.is_empty() {
                                 let print = row.kind == Kind::Printer;
                                 let t = if row.kind == Kind::Drive {
-                                    files::FILES[self.lang.0]
+                                    lang::FILES[self.lang.0]
                                 } else if print {
                                     lang::IPP[self.lang.0]
                                 } else {
@@ -901,7 +911,7 @@ impl Console {
         } else if cfg!(target_os = "linux") {
             kinds.push("FIDO2");
         }
-        kinds.push(files::FILES[l]);
+        kinds.push(lang::FILES[l]);
         let storage = kinds.len() - 1;
         let current = if self.files.active {
             storage
@@ -956,7 +966,7 @@ impl Console {
         let mut enter = false;
         for (i, (t, value, hint)) in fields.into_iter().enumerate() {
             let cy = y + 78. + i as f32 * 53.;
-            label(&p, x, cy, t, 15., INK);
+            field_name(&p, pos2(x, cy), t, 120.);
             let resp = ui.put(
                 r(x + 128., cy - 19., area.width() - 130., 38.),
                 TextEdit::singleline(value)
@@ -1231,7 +1241,8 @@ impl eframe::App for Console {
     }
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         self.update_effect(frame);
-        self.render(ui)
+        self.render(ui);
+        self.glyphs.cover(ui.ctx(), self.lang.0);
     }
 }
 impl Console {
@@ -1286,8 +1297,8 @@ impl Console {
                     self.files.active = true;
                     Page::Add
                 }
-                Ok("listing") => {
-                    self.files.demo();
+                Ok(view @ ("listing" | "names")) => {
+                    self.files.demo(view == "names");
                     self.adding_link = true;
                     Page::Client
                 }
@@ -1295,6 +1306,10 @@ impl Console {
                     self.files.active = true;
                     self.adding_link = true;
                     Page::Client
+                }
+                Ok("picker") => {
+                    self.choosing_language = true;
+                    Page::Local
                 }
                 Ok("shared") => Page::Shared,
                 Ok("remove") => {
@@ -1318,7 +1333,7 @@ impl Console {
             let ready = self.wall_job.is_none();
             #[cfg(not(target_os = "linux"))]
             let ready = true;
-            if ready && self.scan.is_none() && ui.ctx().cumulative_pass_nr() >= 3 {
+            if ready && self.scan.is_none() && ui.ctx().cumulative_pass_nr() >= 20 {
                 ui.ctx().request_screenshot(move |im| {
                     let pixels: Vec<u8> = im.pixels().iter().flat_map(|p| p.to_array()).collect();
                     image::save_buffer(
@@ -1422,7 +1437,7 @@ pub fn run(path: Option<&Path>) -> io::Result<()> {
     if path.is_none()
         && let Err(e) = crate::mac_install::reconcile()
     {
-        eprintln!("PortRipple migration: {e}");
+        crate::eprint!("PortRipple migration: {e}");
     }
     #[cfg(target_os = "linux")]
     let listener = if path.is_none() {
@@ -1567,7 +1582,7 @@ mod tests {
         click(&mut app, 350., 296.);
         assert!(!Finish::load(&dir).liquid);
         fs::remove_file(dir.join("appearance")).unwrap();
-        for i in 0..5 {
+        for i in 0..NAMES.len() {
             app.lang = Lang(i);
             for page in [
                 Page::Local,
@@ -1581,12 +1596,15 @@ mod tests {
                 frame(&mut app, vec![]);
             }
         }
-        for i in [0, 1, 2, 3, 4, 0] {
+        for i in (0..NAMES.len()).chain([0]) {
             frame(&mut app, vec![]);
             click(&mut app, 112., 581.);
             frame(&mut app, vec![]);
             assert!(app.choosing_language);
-            click(&mut app, 110., 142. + i as f32 * 51.);
+            let step = 390. / 8.;
+            let step = f32::min(step, 48.);
+            let at = vec2((i % 2) as f32 * 95., (i / 2) as f32 * step);
+            click(&mut app, 80. + at.x, 128. + at.y);
             assert!(!app.choosing_language);
             assert_eq!(app.lang.0, i);
             assert_eq!(Lang::load(&dir).0, i);

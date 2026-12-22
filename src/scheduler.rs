@@ -180,7 +180,7 @@ pub fn key(hosts: &str, socket: &std::path::Path) -> io::Result<()> {
                     continue;
                 }
             }
-            Err(e) => eprintln!("PortRipple: {e}"),
+            Err(e) => crate::eprint!("PortRipple: {e}"),
         }
         thread::sleep(Duration::from_secs(delay));
         delay = (delay * 2).min(10);

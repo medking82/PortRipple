@@ -220,7 +220,7 @@ fn run(
                     let status = r[7];
                     if pause_on_error(&body, status) {
                         std::fs::write(pause, "PIN verification failed")?;
-                        eprintln!("Paused after authenticator PIN error");
+                        crate::eprint!("Paused after authenticator PIN error");
                     }
                 }
                 left = (u16::from_be_bytes([r[5], r[6]]) as usize).saturating_sub(57)
@@ -268,7 +268,7 @@ pub fn serve(vid: u16, pid: u16, dir: &std::path::Path) -> io::Result<()> {
     super::state_dir(dir)?;
     let device = open(vid, pid)?;
     if std::env::var_os("SSH_CONNECTION").is_some() {
-        eprintln!("PortRipple/FIDO {vid:04X}:{pid:04X}");
+        crate::eprint!("PortRipple/FIDO {vid:04X}:{pid:04X}");
     }
     run(
         io::stdout(),
@@ -366,7 +366,7 @@ pub fn devices() -> io::Result<()> {
         .device_list()
         .filter(|i| i.usage_page() == 0xf1d0 && i.usage() == 1)
     {
-        println!("FIDO {:04x} {:04x}", i.vendor_id(), i.product_id());
+        crate::print!("FIDO {:04x} {:04x}", i.vendor_id(), i.product_id());
     }
     Ok(())
 }

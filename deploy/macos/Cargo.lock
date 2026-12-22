@@ -69,7 +69,7 @@ dependencies = [
 
 [[package]]
 name = "portripple-menu"
-version = "0.3.5"
+version = "0.3.6"
 dependencies = [
  "objc2",
  "objc2-app-kit",

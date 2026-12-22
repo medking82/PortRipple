@@ -1,5 +1,6 @@
 #[cfg(feature = "desktop")]
 mod agent;
+mod console;
 #[cfg(feature = "desktop")]
 mod desktop;
 mod fido;
@@ -47,7 +48,7 @@ fn endpoint(hid: bool) -> &'static Path {
 }
 fn invalid() -> io::Error {
     io::Error::other(
-        "PortRipple — LAN device sharing
+        "PortRipple: LAN device sharing
 Agent (desktop build): status | doctor | devices --json | pools | pool NAME HOSTS | configure NAME fido VID PID | configure NAME ipp PORT | configure NAME usbip PORT BUS_ID | revoke NAME | install | rollback | update\n  Changes preview by default. Add --apply to commit. Use --json for automation.\n  mcp [--allow-write] | client @POOL PORT | key-auto @POOL [SOCKET] (Linux)
 Storage:
   storage mount SSH_ALIAS (macOS: kept across logins) | storage unmount SSH_ALIAS (macOS)
@@ -240,7 +241,7 @@ fn route_tcp(socket: TcpStream, pool: &scheduler::Pool, multi: bool) -> io::Resu
         _ => return Err(invalid()),
     };
     let (i, (child, _)) = pool.select(|host| scheduler::ready(host, kind))?;
-    eprintln!("PortRipple/ACTIVE {}", pool.host(i));
+    crate::eprint!("PortRipple/ACTIVE {}", pool.host(i));
     let result = bridge(socket, child);
     if result.is_err() {
         pool.failed(i);
@@ -257,7 +258,7 @@ fn listen(host: &str, p: u16) -> io::Result<()> {
         let socket = match socket {
             Ok(socket) => socket,
             Err(e) => {
-                eprintln!("{e}");
+                crate::eprint!("{e}");
                 thread::sleep(Duration::from_millis(100));
                 continue;
             }
@@ -270,7 +271,7 @@ fn listen(host: &str, p: u16) -> io::Result<()> {
         count.fetch_add(1, Ordering::AcqRel);
         thread::spawn(move || {
             if let Err(e) = route_tcp(socket, &pool, multi) {
-                eprintln!("{e}");
+                crate::eprint!("{e}");
             }
             count.fetch_sub(1, Ordering::AcqRel);
         });
@@ -329,11 +330,11 @@ fn run(args: &[&str]) -> io::Result<()> {
             }
         }
         ["--version"] => {
-            println!("PortRipple {}", env!("CARGO_PKG_VERSION"));
+            crate::print!("PortRipple {}", env!("CARGO_PKG_VERSION"));
             Ok(())
         }
         ["--help"] | ["-h"] => {
-            println!("{}", invalid());
+            crate::print!("{}", invalid());
             Ok(())
         }
         ["client", host, p] => listen(host, port(p)?),
@@ -366,12 +367,29 @@ fn printable(text: &str) -> String {
         })
         .collect()
 }
+/// Like `println!`, for any code page and without stopping on a closed pipe.
+#[macro_export]
+macro_rules! print {
+    ($($arg:tt)*) => { $crate::console::line(&format!($($arg)*)) };
+}
+#[macro_export]
+macro_rules! eprint {
+    ($($arg:tt)*) => { $crate::console::error(&format!($($arg)*)) };
+}
 fn main() -> std::process::ExitCode {
-    let args: Vec<_> = std::env::args().skip(1).collect();
-    match run(&args.iter().map(String::as_str).collect::<Vec<_>>()) {
+    // An argument can hold bytes that are not text.
+    let args: Result<Vec<_>, _> = std::env::args_os()
+        .skip(1)
+        .map(std::ffi::OsString::into_string)
+        .collect();
+    let result = match &args {
+        Ok(args) => run(&args.iter().map(String::as_str).collect::<Vec<_>>()),
+        Err(_) => Err(invalid()),
+    };
+    match result {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("{}", printable(&e.to_string()));
+            crate::eprint!("{}", printable(&e.to_string()));
             std::process::ExitCode::FAILURE
         }
     }

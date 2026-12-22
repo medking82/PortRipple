@@ -4,18 +4,14 @@ use crate::{
     scheduler::Pool,
     sessions, shares,
 };
-use rmcp::{
-    ServerHandler, ServiceExt,
-    model::*,
-    service::{RequestContext, RoleServer},
-};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use std::{
     fs,
-    io::{self, Read},
+    io::{self, BufRead, Read, Write},
     path::{Path, PathBuf},
 };
 const VERSION: &str = env!("CARGO_PKG_VERSION");
+type JsonObject = Map<String, Value>;
 fn bad() -> io::Error {
     io::Error::other("Invalid arguments. See --help or tools/list")
 }
@@ -300,7 +296,7 @@ fn execute(op: &Op, args: &JsonObject, allow: bool) -> io::Result<Value> {
 }
 fn message(e: io::Error) -> String {
     let text = e.to_string();
-    if text.starts_with("PortRipple —") {
+    if text.starts_with("PortRipple: LAN") {
         bad().to_string()
     } else {
         text
@@ -342,68 +338,167 @@ pub fn cli(args: &[&str]) -> io::Result<()> {
     match command(args) {
         Ok(value) => {
             if args.contains(&"--json") {
-                println!("{value}")
+                crate::console::line(&crate::console::json(&value, false))
             } else {
-                println!("{value:#}")
+                crate::console::line(&crate::console::json(&value, true))
             }
             Ok(())
         }
         Err(e) if args.contains(&"--json") => {
-            println!("{}", json!({"error":message(e)}));
+            crate::console::line(&crate::console::json(&json!({"error":message(e)}), false));
             Err(io::Error::other("Agent command failed"))
         }
         Err(e) => Err(e),
     }
 }
-struct Server(bool);
-impl ServerHandler for Server {
-    fn get_info(&self) -> ServerConfig {
-        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
-            .with_server_info(Implementation::new("portripple", VERSION))
+/// Protocol versions with an `initialize` handshake, oldest first.
+const HANDSHAKE: [&str; 4] = ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"];
+/// The version that names itself in every request instead.
+const STATELESS: &str = "2026-07-28";
+const META: &str = "io.modelcontextprotocol/";
+type Failure = (i32, String, Option<Value>);
+struct Server {
+    write: bool,
+    ready: bool,
+}
+impl Server {
+    /// The response to one message, or None for notifications and noise.
+    fn answer(&mut self, line: &[u8]) -> Option<Value> {
+        let mut message: Value = serde_json::from_slice(line).ok()?;
+        let id = message.get("id").filter(|v| v.is_string() || v.is_number());
+        let id = id?.clone();
+        let method = message.get("method")?.as_str()?.to_owned();
+        let params = message["params"].take();
+        Some(match self.request(&method, &params) {
+            Ok(result) => json!({"jsonrpc":"2.0","id":id,"result":result}),
+            Err((code, text, data)) => {
+                let mut error = json!({"code":code,"message":text});
+                if let Some(data) = data {
+                    error["data"] = data;
+                }
+                json!({"jsonrpc":"2.0","id":id,"error":error})
+            }
+        })
     }
-    async fn list_tools(
-        &self,
-        _: Option<PaginatedRequestParams>,
-        _: RequestContext<RoleServer>,
-    ) -> Result<ListToolsResult, ErrorData> {
-        let tools=OPS.iter().map(|op|{
-            let mut props=JsonObject::new();
-            for key in op.2{props.insert((*key).into(),json!({"type":"string","minLength":1,"maxLength":1040}));}
-            if op.3 && self.0 {props.insert("confirm".into(),json!({"type":"boolean","default":false,"description":"Apply only after explicit user approval"}));}
-            let schema=json!({"type":"object","required":op.2,"properties":props,"additionalProperties":false});
-            let preview=if op.3&&!self.0{" (preview only)"}else{""};
-            Tool::new(format!("portripple_{}",op.0),format!("{}{preview}",op.1),schema.as_object().unwrap().clone())
-            .with_annotations(ToolAnnotations::new().read_only(!op.3||!self.0))
-        }).collect();
-        Ok(ListToolsResult::with_all_items(tools))
+    fn request(&mut self, method: &str, params: &Value) -> Result<Value, Failure> {
+        let supported = [&HANDSHAKE[..], &[STATELESS]].concat();
+        let info = json!({"name":"portripple","version":VERSION});
+        let capabilities = json!({"tools":{}});
+        if method == "initialize" {
+            let asked = params["protocolVersion"].as_str().unwrap_or_default();
+            let version = HANDSHAKE.iter().find(|v| **v == asked);
+            self.ready = true;
+            return Ok(json!({
+                "protocolVersion": version.unwrap_or(&HANDSHAKE[3]),
+                "capabilities": capabilities,
+                "serverInfo": info,
+            }));
+        }
+        let meta = |key: &str| &params["_meta"][format!("{META}{key}")];
+        let stateless = match meta("protocolVersion").as_str() {
+            Some(version) if meta("clientCapabilities").is_object() => {
+                if !supported.contains(&version) {
+                    let data = json!({"requested":version,"supported":supported});
+                    let text = "Unsupported protocol version".into();
+                    return Err((-32022, text, Some(data)));
+                }
+                version == STATELESS
+            }
+            _ if self.ready => false,
+            _ => {
+                let text = format!(
+                    "request _meta is missing or has malformed required fields: {META}protocolVersion, {META}clientCapabilities"
+                );
+                return Err((-32602, text, None));
+            }
+        };
+        let mut result = match method {
+            "ping" if !stateless => return Ok(json!({})),
+            "server/discover" if stateless => json!({
+                "supportedVersions": supported,
+                "capabilities": capabilities,
+                "_meta": {format!("{META}serverInfo"): info},
+            }),
+            "tools/list" => json!({"tools":self.tools()}),
+            "tools/call" => self.call(params)?,
+            _ => return Err((-32601, method.into(), None)),
+        };
+        if stateless {
+            result["resultType"] = json!("complete");
+            if method != "tools/call" {
+                result["ttlMs"] = json!(0);
+                result["cacheScope"] = json!("private");
+            }
+        }
+        Ok(result)
     }
-    async fn call_tool(
-        &self,
-        req: CallToolRequestParams,
-        _: RequestContext<RoleServer>,
-    ) -> Result<CallToolResponse, ErrorData> {
+    fn tools(&self) -> Vec<Value> {
+        let tool = |op: &Op| {
+            let mut props = JsonObject::new();
+            for key in op.2 {
+                let text = json!({"type":"string","minLength":1,"maxLength":1040});
+                props.insert((*key).into(), text);
+            }
+            if op.3 && self.write {
+                props.insert("confirm".into(), json!({"type":"boolean","default":false,"description":"Apply only after explicit user approval"}));
+            }
+            let preview = if op.3 && !self.write {
+                " (preview only)"
+            } else {
+                ""
+            };
+            json!({
+                "name": format!("portripple_{}", op.0),
+                "description": format!("{}{preview}", op.1),
+                "inputSchema": {"type":"object","required":op.2,"properties":props,"additionalProperties":false},
+                "annotations": {"readOnlyHint":!op.3 || !self.write},
+            })
+        };
+        OPS.iter().map(tool).collect()
+    }
+    fn call(&self, params: &Value) -> Result<Value, Failure> {
+        let invalid = |detail: &str| {
+            let text = "invalid parameters for tools/call".into();
+            (-32602, text, Some(json!({"detail":detail})))
+        };
+        let name = params["name"]
+            .as_str()
+            .ok_or_else(|| invalid("missing field `name`"))?;
+        let empty = JsonObject::new();
+        let args = match params.get("arguments") {
+            None | Some(Value::Null) => &empty,
+            Some(Value::Object(args)) => args,
+            Some(_) => return Err(invalid("`arguments` is not an object")),
+        };
         let op = OPS
             .iter()
-            .find(|o| req.name.strip_prefix("portripple_") == Some(o.0))
-            .ok_or_else(|| ErrorData::invalid_params("Unknown tool", None))?;
-        let result = match execute(op, &req.arguments.unwrap_or_default(), self.0) {
-            Ok(value) => CallToolResult::structured(value),
-            Err(e) => CallToolResult::structured_error(json!({"error":message(e)})),
+            .find(|o| name.strip_prefix("portripple_") == Some(o.0))
+            .ok_or_else(|| (-32602, "Unknown tool".into(), None))?;
+        let (value, failed) = match execute(op, args, self.write) {
+            Ok(value) => (value, false),
+            Err(e) => (json!({"error":message(e)}), true),
         };
-        Ok(result.into())
+        Ok(json!({
+            "content": [{"type":"text","text":value.to_string()}],
+            "structuredContent": value,
+            "isError": failed,
+        }))
     }
 }
+/// Model Context Protocol over stdio: one JSON-RPC message per line.
 pub fn serve(write: bool) -> io::Result<()> {
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?
-        .block_on(async {
-            Server(write)
-                .serve(rmcp::transport::stdio())
-                .await
-                .map_err(io::Error::other)?
-                .waiting()
-                .await?;
-            Ok(())
-        })
+    let mut server = Server {
+        write,
+        ready: false,
+    };
+    let (mut input, mut out) = (io::stdin().lock(), io::stdout().lock());
+    let mut line = vec![];
+    while input.read_until(b'\n', &mut line)? > 0 {
+        if let Some(answer) = server.answer(&line) {
+            writeln!(out, "{}", crate::console::json(&answer, false))?;
+            out.flush()?;
+        }
+        line.clear();
+    }
+    Ok(())
 }

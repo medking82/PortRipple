@@ -19,7 +19,7 @@ macOS, Linux and Windows can each serve devices, connect to other servers, or do
 
 Use a dedicated IPP endpoint for one printer. USB/IP requires separate drivers and allows one importer at a time.
 
-![Choose a service to share](docs/guide/en/add.png)
+![Choose a service to share](docs/guide/en/add.webp)
 
 </details>
 
@@ -28,7 +28,7 @@ Use a dedicated IPP endpoint for one printer. USB/IP requires separate drivers a
 
 Give each client a separate SSH key for each share. Configure its alias after checking the server fingerprint.
 
-![Pair a client](docs/guide/en/guide.png)
+![Pair a client](docs/guide/en/guide.webp)
 
 </details>
 
@@ -49,7 +49,7 @@ Keep the volume mounted on the server. Use `archive` for read-only access to the
 
 Choose Storage, select the folder and set access. Create the second share separately.
 
-![Set folder permissions](docs/guide/en/storage.png)
+![Set folder permissions](docs/guide/en/storage.webp)
 
 </details>
 
@@ -58,7 +58,7 @@ Choose Storage, select the folder and set access. Create the second share separa
 
 Open Connections → New connection → Storage. Enter the paired SSH alias and choose **Browse** to stay in PortRipple or **Mount** to use the file manager.
 
-![Browse from a client](docs/guide/en/browse.png)
+![Browse from a client](docs/guide/en/browse.webp)
 
 </details>
 
@@ -67,6 +67,8 @@ Open Connections → New connection → Storage. Enter the paired SSH alias and 
 Finder uses `mount_webdav` on macOS. Ubuntu GNOME Files needs `gio` and the GVfs DAV backend. Windows File Explorer needs the WebClient service enabled and a free drive letter (experimental).
 
 ![Mount a network volume](docs/guide/mount.svg)
+
+Folder listings are kept for 2 seconds, and large files are read in parts of up to 8 MB. Both computers need 0.3.6 for reading in parts. File names are sent as Unicode, so the code page of a Windows computer does not change them. Linux names that are not Unicode, such as old GBK or Shift-JIS names, are counted in PortRipple but cannot be opened.
 
 Only copy new, non-empty files to a writable volume. Use PortRipple to upload empty files. Existing files cannot be edited, overwritten or deleted. Keep your source copy until you have checked the transfer.
 
@@ -83,7 +85,7 @@ PortRipple verifies the Ed25519 signature on the GitHub Releases manifest, then 
 
 Select Check for updates. Confirm the download and restart the app after installation.
 
-![Open Appearance and check for updates](docs/guide/en/appearance.png)
+![Open Appearance and check for updates](docs/guide/en/appearance.webp)
 
 </details>
 
@@ -104,7 +106,7 @@ Windows support is experimental. Building the executable does not verify device 
 
 Open PortRipple or run `portripple gui [DIR]`. New installations use ~/.portripple. Existing profiles are detected automatically. Keep using the existing profile path in forced SSH commands. Use `portripple native DIR` on macOS for the older Chinese AppKit console. Build with `--no-default-features` for a CLI-only installation.
 
-The Rust UI supports Simplified and Traditional Chinese, English, Japanese and Korean. Appearance lets you switch between the built-in background and Desktop, select frosted or liquid glass and adjust opacity. The profile stores these preferences in language and appearance.
+The interface is available in 16 languages: Simplified and Traditional Chinese, English, Japanese, Korean, Spanish, French, German, Portuguese, Russian, Italian, Indonesian, Vietnamese, Thai, Turkish and Hindi. Chinese and Japanese text uses the character forms of the selected language. Right-to-left scripts such as Arabic are not supported yet. Appearance lets you switch between the built-in background and Desktop, select frosted or liquid glass and adjust opacity. The profile stores these preferences in language and appearance.
 
 Desktop uses macOS window blur with Liquid Glass where available, Windows Acrylic, or a locally decoded GNOME wallpaper on Ubuntu (PNG, JPEG or WebP). On Ubuntu, Desktop shows only the wallpaper. Choose Appearance → Live to see windows behind PortRipple. For real-time Frosted and Liquid effects, enable Blur my Shell (tested with version 78). With unused default application rules PortRipple sets a PortRipple-only whitelist and selects a dynamic pipeline. Switch back to Desktop or Aurora to restore those defaults. If existing rules conflict or the extension is unavailable, Live uses transparency alone. No screen recording is required. Unsupported backgrounds fall back to built-in light patterns. The bundled CJK font subsets are distributed under the [SIL Open Font License](src/desktop/fonts/OFL.txt).
 
@@ -242,6 +244,8 @@ portripple client @lab 18631
 ```
 
 The new configuration commands preview by default. Add `--apply` after reviewing. Legacy `share` and `unshare` still apply immediately. Use only paired aliases for interchangeable devices. Pools take effect on the next start. `key-auto` requires a Linux HID socket. Never export a mounted drive.
+
+On Windows, JSON output holds only ASCII and other output follows the console code page.
 
 `mcp` uses stdio. The ten `portripple_` tools are read-only or preview-only by default. Only on a trusted local agent, start `mcp --allow-write` and require user approval before passing `confirm: true`. Keep SSH pairing, driver installation, PIN entry and touch under local control.
 

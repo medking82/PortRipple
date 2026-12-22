@@ -1,59 +1,5 @@
 use super::*;
 use crate::storage::{self, Listing};
-pub const FILES: [&str; 5] = ["存储共享", "儲存共享", "Storage", "ストレージ", "저장소"];
-const ROOT: [&str; 5] = ["共享目录", "共享目錄", "Folder", "フォルダー", "폴더"];
-const PICK: [&str; 5] = ["选择目录", "選擇目錄", "Choose folder", "選択", "폴더 선택"];
-pub(super) const RO: [&str; 5] = ["只读", "唯讀", "Read only", "読み取り専用", "읽기 전용"];
-pub(super) const RW: [&str; 5] = ["读写", "讀寫", "Read & write", "読み書き", "읽기 및 쓰기"];
-const SAVE: [&str; 5] = [
-    "保存权限",
-    "儲存權限",
-    "Save access",
-    "権限を保存",
-    "권한 저장",
-];
-const CREATE: [&str; 5] = ["共享目录", "共享目錄", "Share folder", "共有する", "공유"];
-const MOUNT: [&str; 5] = ["挂载", "掛載", "Mount", "マウント", "마운트"];
-#[cfg(target_os = "macos")]
-const UNMOUNT: [&str; 5] = ["取消挂载", "取消掛載", "Unmount", "解除", "해제"];
-const OPEN: [&str; 5] = ["浏览", "瀏覽", "Browse", "開く", "열기"];
-const UP: [&str; 5] = ["上一级", "上一層", "Up", "上へ", "상위 폴더"];
-const GET: [&str; 5] = ["下载", "下載", "Download", "保存", "다운로드"];
-const PUT: [&str; 5] = [
-    "上传文件",
-    "上傳檔案",
-    "Upload file",
-    "アップロード",
-    "파일 업로드",
-];
-const OK: [&str; 5] = [
-    "传输完成",
-    "傳輸完成",
-    "Transfer complete",
-    "転送完了",
-    "전송 완료",
-];
-const EMPTY: [&str; 5] = [
-    "此目录为空",
-    "此目錄為空",
-    "This folder is empty",
-    "フォルダーは空です",
-    "폴더가 비어 있습니다",
-];
-const NOTE: [&str; 5] = [
-    "仅共享所选目录。读写允许新建文件和文件夹，不能覆盖或删除。请为该共享单独配对 SSH 密钥。",
-    "僅共享所選目錄。讀寫允許新增檔案和資料夾，不能覆寫或刪除。請為此共享單獨配對 SSH 金鑰。",
-    "Only this folder is shared. Write access allows new files and folders. Existing files cannot be replaced or deleted. Pair a dedicated SSH key for this share.",
-    "選択したフォルダーだけを共有します。書き込みは新規作成のみで、上書きや削除はできません。専用の SSH 鍵をペアリングしてください。",
-    "선택한 폴더만 공유합니다. 쓰기 권한으로 새 파일과 폴더만 만들 수 있습니다. 전용 SSH 키를 페어링하세요.",
-];
-const HINT: [&str; 5] = [
-    "输入存储共享专用的 SSH 别名。",
-    "輸入儲存共享專用的 SSH 別名。",
-    "Enter the SSH alias paired with the storage share.",
-    "ストレージ共有用の SSH 別名を入力してください。",
-    "저장소 공유용 SSH 별칭을 입력하세요.",
-];
 #[derive(Default)]
 pub(super) struct Files {
     pub active: bool,
@@ -146,20 +92,29 @@ fn join(path: &str, name: &str) -> String {
 }
 impl Files {
     #[cfg(feature = "visual-tests")]
-    pub(super) fn demo(&mut self) {
+    pub(super) fn demo(&mut self, names: bool) {
+        let entries: &[(&str, u64)] = if names {
+            super::glyphs::NAMES
+        } else {
+            &[("raw", 0), ("harbour.jpg", 4_812_330), ("notes.txt", 812)]
+        };
         self.active = true;
         self.host = "archive".into();
         self.path = "photos/2026".into();
         self.list = Some(Listing {
             capacity: None,
             writable: true,
-            entries: [("raw", 0), ("harbour.jpg", 4_812_330), ("notes.txt", 812)]
-                .map(|(name, bytes)| storage::Entry {
+            entries: entries
+                .iter()
+                .map(|&(name, bytes)| storage::Entry {
                     name: name.into(),
                     folder: bytes == 0,
                     bytes,
+                    modified: None,
                 })
-                .into(),
+                .collect(),
+            ranges: true,
+            unreadable: names as u32 * 2,
         });
     }
     fn start(
@@ -203,25 +158,28 @@ impl Files {
 }
 impl Console {
     pub(super) fn files_form(&mut self, ui: &mut Ui, a: Rect) {
-        file_fonts(ui.ctx());
         let l = self.lang.0;
         let p = ui.painter().clone();
         let (x, y, w) = (a.left(), a.top() + 58., a.width());
         let f = &mut self.files;
         if self.page == Page::Add {
-            label(&p, x, y + 18., lang::NAME[l], 15., INK);
+            field_name(&p, pos2(x, y + 18.), lang::NAME[l], 112.);
             if f.edit {
                 label(&p, x + 120., y + 18., &f.name, 16., INK)
             } else {
                 field(ui, r(x + 120., y, w - 120., 38.), &mut f.name, "sandisk");
             }
-            label(&p, x, y + 72., ROOT[l], 15., INK);
+            field_name(&p, pos2(x, y + 72.), lang::FILES_ROOT[l], 112.);
             if f.edit {
                 label(&p.with_clip_rect(a), x + 120., y + 72., &f.root, 15., MUTED)
             } else {
                 field(ui, r(x + 120., y + 53., w - 250., 38.), &mut f.root, "");
-                if button(ui, r(a.right() - 122., y + 53., 122., 37.), PICK[l], false)
-                    && let Some(path) = rfd::FileDialog::new().pick_folder()
+                if button(
+                    ui,
+                    r(a.right() - 122., y + 53., 122., 37.),
+                    lang::FILES_PICK[l],
+                    false,
+                ) && let Some(path) = rfd::FileDialog::new().pick_folder()
                 {
                     f.root = path.display().to_string();
                 }
@@ -229,20 +187,29 @@ impl Console {
             if let Some(n) = segmented(
                 ui,
                 r(x, y + 115., 316., 38.),
-                &[RO[l], RW[l]],
+                &[lang::FILES_RO[l], lang::FILES_RW[l]],
                 usize::from(f.rw),
             ) {
                 f.rw = n == 1
             }
             p.galley(
                 pos2(x, y + 174.),
-                p.layout(NOTE[l].into(), FontId::proportional(14.), MUTED, w),
+                p.layout(
+                    lang::FILES_NOTE[l].into(),
+                    FontId::proportional(14.),
+                    MUTED,
+                    w,
+                ),
                 MUTED,
             );
             if button(
                 ui,
                 r(x, y + 258., 170., 38.),
-                if f.edit { SAVE[l] } else { CREATE[l] },
+                if f.edit {
+                    lang::FILES_SAVE[l]
+                } else {
+                    lang::FILES_CREATE[l]
+                },
                 true,
             ) {
                 let mode = if f.rw { "rw" } else { "ro" };
@@ -267,7 +234,7 @@ impl Console {
                     f.path = path;
                     f.list = Some(list);
                     if changed {
-                        f.notice = OK[l].into()
+                        f.notice = lang::FILES_OK[l].into()
                     }
                 }
                 // The folder on screen is still valid after a failed step.
@@ -294,7 +261,7 @@ impl Console {
             if f.list.is_some() {
                 lang::REFRESH[l]
             } else {
-                OPEN[l]
+                lang::FILES_OPEN[l]
             },
             f.list.is_none(),
         ) {
@@ -302,7 +269,12 @@ impl Console {
             f.start(ui.ctx(), f.path.clone(), None);
             return;
         }
-        if button(ui, r(a.right() - 222., y, 89., 37.), MOUNT[l], false) {
+        if button(
+            ui,
+            r(a.right() - 222., y, 89., 37.),
+            lang::FILES_MOUNT[l],
+            false,
+        ) {
             self.error.clear();
             f.start(
                 ui.ctx(),
@@ -312,7 +284,7 @@ impl Console {
             return;
         }
         let Some(list) = &f.list else {
-            label(&p, x, y + 76., HINT[l], 14., MUTED);
+            label(&p, x, y + 76., lang::FILES_HINT[l], 14., MUTED);
             let profiles = f.profiles.get_or_insert_with(|| {
                 fs::read_to_string(self.dir.join("storage-hosts"))
                     .unwrap_or_default()
@@ -347,7 +319,12 @@ impl Console {
                 );
                 if ui
                     .push_id(("mount", host), |ui| {
-                        button(ui, r(a.right() - 222., top + 4., 89., 36.), MOUNT[l], false)
+                        button(
+                            ui,
+                            r(a.right() - 222., top + 4., 89., 36.),
+                            lang::FILES_MOUNT[l],
+                            false,
+                        )
                     })
                     .inner
                 {
@@ -360,7 +337,7 @@ impl Console {
                         button(
                             ui,
                             r(a.right() - 319., top + 4., 89., 36.),
-                            UNMOUNT[l],
+                            lang::FILES_UNMOUNT[l],
                             false,
                         )
                     })
@@ -371,7 +348,12 @@ impl Console {
                 }
                 if ui
                     .push_id(host, |ui| {
-                        button(ui, r(a.right() - 125., top + 4., 125., 36.), OPEN[l], false)
+                        button(
+                            ui,
+                            r(a.right() - 125., top + 4., 125., 36.),
+                            lang::FILES_OPEN[l],
+                            false,
+                        )
                     })
                     .inner
                 {
@@ -391,7 +373,7 @@ impl Console {
             return;
         };
         let up = if f.path.is_empty() { 0. } else { 112. };
-        if up > 0. && button(ui, r(x, y + 53., 100., 34.), UP[l], false) {
+        if up > 0. && button(ui, r(x, y + 53., 100., 34.), lang::FILES_UP[l], false) {
             f.start(
                 ui.ctx(),
                 f.path.rsplit_once('/').map_or("", |v| v.0).into(),
@@ -407,21 +389,22 @@ impl Console {
             14.,
             INK,
         );
-        label(
-            &p,
-            a.right() - 103.,
-            y + 70.,
-            if list.writable { RW[l] } else { RO[l] },
-            14.,
-            BLUE,
-        );
+        let access = if list.writable {
+            lang::FILES_RW[l]
+        } else {
+            lang::FILES_RO[l]
+        };
+        let access = p.layout_no_wrap(access.into(), FontId::proportional(14.), BLUE);
+        let area = access.size();
+        let at = pos2(a.right() - area.x.max(103.), y + 70. - area.y / 2.);
+        p.galley(at, access, BLUE);
         let mut go = None;
         let rows = r(x, y + 99., w, a.bottom() - y - 154.);
         if list.entries.is_empty() {
             p.text(
                 rows.center(),
                 Align2::CENTER_CENTER,
-                EMPTY[l],
+                lang::FILES_EMPTY[l],
                 FontId::proportional(16.),
                 MUTED,
             );
@@ -462,7 +445,11 @@ impl Console {
                             p,
                             rect.right() - 103.,
                             cy,
-                            if e.folder { OPEN[l] } else { GET[l] },
+                            if e.folder {
+                                lang::FILES_OPEN[l]
+                            } else {
+                                lang::FILES_GET[l]
+                            },
                             14.,
                             BLUE,
                         );
@@ -484,12 +471,17 @@ impl Console {
             }
             return;
         }
-        label(&p, x, a.bottom() - 17., &f.notice, 14., MUTED);
+        if f.notice.is_empty() && list.unreadable > 0 {
+            let text = lang::FILES_UNREADABLE[l].replace("{}", &list.unreadable.to_string());
+            label(&p, x, a.bottom() - 17., &text, 14., rgb(0x9b4d05));
+        } else {
+            label(&p, x, a.bottom() - 17., &f.notice, 14., MUTED);
+        }
         if list.writable
             && button(
                 ui,
                 r(a.right() - 156., a.bottom() - 36., 156., 36.),
-                PUT[l],
+                lang::FILES_PUT[l],
                 true,
             )
             && let Some(local) = rfd::FileDialog::new().pick_file()
@@ -504,58 +496,13 @@ impl Console {
     }
 }
 
-// A subset covers the interface. User filenames need a broader, local fallback.
-fn file_fonts(ctx: &Context) {
-    use eframe::egui::epaint::text::{FontInsert, FontPriority, InsertFontFamily};
-    if ctx.data_mut(|data| {
-        let key = Id::unique("storage-fonts");
-        let seen = data.get_temp::<bool>(key).is_some();
-        data.insert_temp(key, true);
-        seen
-    }) {
-        return;
-    }
-    let paths: &[(&str, u32)] = if cfg!(windows) {
-        &[
-            ("C:/Windows/Fonts/msyh.ttc", 0),
-            ("C:/Windows/Fonts/malgun.ttf", 0),
-        ]
-    } else if cfg!(target_os = "macos") {
-        &[
-            ("/System/Library/Fonts/STHeiti Light.ttc", 0),
-            ("/System/Library/Fonts/AppleSDGothicNeo.ttc", 0),
-        ]
-    } else {
-        &[
-            ("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", 2),
-            (
-                "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf",
-                0,
-            ),
-        ]
-    };
-    for (name, index) in paths {
-        if let Ok(bytes) = fs::read(name) {
-            let mut data = FontData::from_owned(bytes);
-            data.index = *index;
-            ctx.add_font(FontInsert::new(
-                name,
-                data,
-                vec![InsertFontFamily {
-                    family: FontFamily::Proportional,
-                    priority: FontPriority::Lowest,
-                }],
-            ));
-            if cfg!(target_os = "linux") {
-                break;
-            }
-        }
-    }
-}
-
 #[cfg(target_os = "macos")]
 pub(crate) fn volume_label(profile: &Path, host: &str, rw: bool) -> String {
     let l = Lang::load(profile).0;
-    let access = if rw { RW[l] } else { RO[l] };
+    let access = if rw {
+        lang::FILES_RW[l]
+    } else {
+        lang::FILES_RO[l]
+    };
     format!("{host} ({access})")
 }

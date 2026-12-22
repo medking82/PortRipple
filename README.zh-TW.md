@@ -19,7 +19,7 @@ macOS、Linux 和 Windows 都能當伺服器或用戶端，也可同時擔任兩
 
 為單一印表機指定專用的 IPP 連接埠。USB/IP 需另裝驅動程式，同一裝置一次只能由一部電腦接管。
 
-![選擇要共享的服務](docs/guide/en/add.png)
+![選擇要共享的服務](docs/guide/en/add.webp)
 
 </details>
 
@@ -28,7 +28,7 @@ macOS、Linux 和 Windows 都能當伺服器或用戶端，也可同時擔任兩
 
 每部電腦為各個共享項目建立獨立的 SSH 金鑰，核對伺服器指紋後設定別名。
 
-![配對用戶端](docs/guide/en/guide.png)
+![配對用戶端](docs/guide/en/guide.webp)
 
 </details>
 
@@ -49,7 +49,7 @@ macOS、Linux 和 Windows 都能當伺服器或用戶端，也可同時擔任兩
 
 選取儲存共享、資料夾及存取權限，儲存後再建立第二個共享項目。
 
-![在伺服器設定資料夾權限](docs/guide/en/storage.png)
+![在伺服器設定資料夾權限](docs/guide/en/storage.webp)
 
 </details>
 
@@ -58,7 +58,7 @@ macOS、Linux 和 Windows 都能當伺服器或用戶端，也可同時擔任兩
 
 在「遠端連線」新增儲存共享連線，輸入已配對的 SSH 別名。按「瀏覽」在應用程式內查看檔案，或按「掛載」在系統檔案管理員開啟。
 
-![從用戶端瀏覽檔案](docs/guide/en/browse.png)
+![從用戶端瀏覽檔案](docs/guide/en/browse.webp)
 
 </details>
 
@@ -83,7 +83,7 @@ PortRipple 從 GitHub Releases 取得更新清單，驗證 Ed25519 簽章後，�
 
 按下檢查更新，確認下載，安裝完成後重新啟動應用程式。
 
-![從外觀頁面檢查更新](docs/guide/en/appearance.png)
+![從外觀頁面檢查更新](docs/guide/en/appearance.webp)
 
 </details>
 
@@ -132,6 +132,8 @@ portripple client @lab 18631
 ```
 
 新增設定指令預設只預覽，核對後加上 `--apply`。舊指令 `share` 與 `unshare` 仍立即生效。排程集區只填已配對且可互換的裝置別名，下次啟動生效。`key-auto` 需要 Linux HID 通訊端。請勿匯出已掛載的磁碟。
+
+介面支援 16 種語言，中文與日文依所選語言使用各自的字形。暫不支援阿拉伯文等由右至左的文字。檔名以 Unicode 傳輸，不受 Windows 字碼頁影響。在 Windows 上，JSON 輸出只含 ASCII，其他輸出依主控台字碼頁編碼。
 
 `mcp` 使用標準輸入輸出，十個 `portripple_` 工具預設唯讀或僅預覽。僅在可信任的本機代理程式啟用 `mcp --allow-write`，取得使用者同意後才傳入 `confirm: true`。SSH 配對、驅動程式安裝、PIN 輸入與觸碰由本機使用者完成。
 

@@ -63,7 +63,7 @@ fn devices(port: u16) -> io::Result<Vec<Vec<u8>>> {
 }
 pub fn list(port: u16) -> io::Result<()> {
     for d in devices(port)? {
-        println!(
+        crate::print!(
             "{} {:02x}{:02x}:{:02x}{:02x}",
             id(&d)?,
             d[300],
@@ -119,7 +119,7 @@ pub fn serve(port: u16, bus: &str, pin: &str, dir: &Path) -> io::Result<()> {
     if self::pin(port, bus)? != pin {
         return Err(io::Error::other("USB device unavailable or changed"));
     }
-    eprintln!("PortRipple/USBIP {bus}");
+    crate::eprint!("PortRipple/USBIP {bus}");
     let mut input = io::stdin();
     let mut out = io::stdout();
     match read(&mut input)? {

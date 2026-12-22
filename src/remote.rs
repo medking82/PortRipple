@@ -128,5 +128,11 @@ fn ready_until_relay_exits() {
     let guard = publish(d, "server", "1050:0406").unwrap();
     assert_eq!(keys(d), [("server".into(), "1050:0406".into(), true)]);
     drop(guard);
-    assert!(!keys(d)[0].2);
+    // Another test may be starting a process, which holds a copy of the lock
+    // until its program runs.
+    let released = (0..100).any(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        !keys(d)[0].2
+    });
+    assert!(released);
 }

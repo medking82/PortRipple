@@ -3,7 +3,7 @@ use crate::storage::{self, Listing};
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
-    time::Instant,
+    time::{Duration, Instant},
 };
 type Pending = Arc<Mutex<HashMap<String, Instant>>>;
 use bytes::{Buf, Bytes};
@@ -12,14 +12,65 @@ use std::{
     fs::File,
     io::{Read, Seek, SeekFrom, Write},
     path::Path,
-    time::SystemTime,
+    time::{SystemTime, UNIX_EPOCH},
 };
+/// How long a folder listing answers further lookups. File managers ask for
+/// the same folder many times in a row, and each question costs a round trip.
+const FRESH: Duration = Duration::from_secs(2);
+type Slot = Arc<tokio::sync::Mutex<Option<(Instant, Arc<Listing>)>>>;
+#[derive(Clone, Default)]
+struct Cache(Arc<Mutex<HashMap<String, Slot>>>);
+impl std::fmt::Debug for Cache {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("Cache")
+    }
+}
+impl Cache {
+    fn slot(&self, path: &str) -> Slot {
+        let mut map = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if map.len() >= 64 && !map.contains_key(path) {
+            // A slot in use has another owner or a fresh listing.
+            map.retain(|_, s| {
+                Arc::strong_count(s) > 1
+                    || s.try_lock()
+                        .is_ok_and(|v| v.as_ref().is_some_and(|(t, _)| t.elapsed() < FRESH))
+            });
+        }
+        map.entry(path.to_owned()).or_default().clone()
+    }
+    /// Answers from the last listing. Waiters share one request, so a burst
+    /// of lookups asks the server once.
+    async fn get<F>(&self, path: &str, fetch: impl FnOnce() -> F) -> FsResult<Arc<Listing>>
+    where
+        F: Future<Output = FsResult<Listing>>,
+    {
+        let slot = self.slot(path);
+        let mut slot = slot.lock().await;
+        if let Some((time, list)) = &*slot
+            && time.elapsed() < FRESH
+        {
+            return Ok(list.clone());
+        }
+        *slot = None;
+        let list = Arc::new(fetch().await?);
+        *slot = Some((Instant::now(), list.clone()));
+        Ok(list)
+    }
+    /// Waits for a listing in progress, which may predate the change.
+    async fn forget(&self, path: &str) {
+        *self.slot(path).lock().await = None;
+    }
+}
+fn split(path: &str) -> (&str, &str) {
+    path.rsplit_once('/').unwrap_or(("", path))
+}
 
 #[derive(Clone, Debug)]
 pub(super) struct Bridge {
     host: String,
     writable: bool,
     pending: Pending,
+    cache: Cache,
 }
 
 fn relative(path: &DavPath) -> FsResult<&str> {
@@ -66,42 +117,43 @@ impl Bridge {
             host,
             writable,
             pending: Default::default(),
+            cache: Default::default(),
         }
     }
-    async fn list(&self, path: &str) -> FsResult<Listing> {
+    async fn list(&self, path: &str) -> FsResult<Arc<Listing>> {
         let host = self.host.clone();
-        let path = path.to_owned();
-        blocking(move || {
-            storage::remote(&host, "list", &path, Path::new(""))
-                .map_err(|_| FsError::GeneralFailure)?
-                .ok_or(FsError::GeneralFailure)
-        })
-        .await
+        let name = path.to_owned();
+        let fetch = || {
+            blocking(move || {
+                storage::remote(&host, "list", &name, Path::new(""))
+                    .map_err(|_| FsError::GeneralFailure)?
+                    .ok_or(FsError::GeneralFailure)
+            })
+        };
+        self.cache.get(path, fetch).await
     }
     // Finder creates a placeholder and looks it up before sending file data.
     // Keep these probes local: uploading an empty file now would reserve the
     // name permanently on a create-only share.
-    async fn visible(&self, path: &str) -> FsResult<Listing> {
-        let mut list = self.list(path).await?;
+    fn placeholders(&self, path: &str) -> FsResult<Vec<Item>> {
         let mut pending = self.pending.lock().map_err(|_| FsError::GeneralFailure)?;
         pending.retain(|_, time| time.elapsed().as_secs() < 120);
-        for entry in pending.keys() {
-            let (parent, name) = entry.rsplit_once('/').unwrap_or(("", entry));
-            if parent == path && !list.entries.iter().any(|e| e.name == name) {
-                list.entries.push(storage::Entry {
-                    name: name.to_owned(),
-                    folder: false,
-                    bytes: 0,
-                });
-            }
-        }
-        Ok(list)
+        Ok(pending
+            .keys()
+            .map(|p| split(p))
+            .filter(|(parent, _)| *parent == path)
+            .map(|(_, name)| Item {
+                name: name.to_owned(),
+                ..Default::default()
+            })
+            .collect())
     }
     async fn allow_create(&self, path: &str) -> FsResult<()> {
         if !self.writable || !writable_name(path) {
             return Err(FsError::Forbidden);
         }
-        let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
+        let (parent, name) = split(path);
+        self.cache.forget(parent).await;
         let list = self.list(parent).await?;
         if !list.writable {
             return Err(FsError::Forbidden);
@@ -113,18 +165,20 @@ impl Bridge {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 struct Item {
     name: String,
     folder: bool,
     size: u64,
+    modified: Option<u64>,
 }
-impl From<storage::Entry> for Item {
-    fn from(e: storage::Entry) -> Self {
+impl From<&storage::Entry> for Item {
+    fn from(e: &storage::Entry) -> Self {
         Self {
-            name: e.name,
+            name: e.name.clone(),
             folder: e.folder,
             size: e.bytes,
+            modified: e.modified,
         }
     }
 }
@@ -136,10 +190,13 @@ impl DavMetaData for Item {
         self.folder
     }
     fn modified(&self) -> FsResult<SystemTime> {
-        Err(FsError::NotImplemented)
+        self.modified
+            .map(|n| UNIX_EPOCH + Duration::from_nanos(n))
+            .ok_or(FsError::NotImplemented)
     }
     fn etag(&self) -> Option<String> {
-        None
+        let time = self.modified.filter(|_| !self.folder)?;
+        Some(format!("{time:x}-{:x}", self.size))
     }
 }
 impl DavDirEntry for Item {
@@ -168,19 +225,20 @@ impl DavFileSystem for Bridge {
             let item = if path.is_empty() {
                 self.list("").await?;
                 Item {
-                    name: String::new(),
                     folder: true,
-                    size: 0,
+                    ..Default::default()
                 }
             } else {
-                let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
-                self.visible(parent)
-                    .await?
-                    .entries
-                    .into_iter()
-                    .find(|e| e.name == name)
-                    .ok_or(FsError::NotFound)?
-                    .into()
+                let (parent, name) = split(path);
+                let list = self.list(parent).await?;
+                match list.entries.iter().find(|e| e.name == name) {
+                    Some(e) => e.into(),
+                    None => self
+                        .placeholders(parent)?
+                        .into_iter()
+                        .find(|e| e.name == name)
+                        .ok_or(FsError::NotFound)?,
+                }
             };
             Ok(Box::new(item) as Box<dyn DavMetaData>)
         })
@@ -191,12 +249,17 @@ impl DavFileSystem for Bridge {
         _: ReadDirMeta,
     ) -> FsFuture<'a, FsStream<Box<dyn DavDirEntry>>> {
         Box::pin(async move {
-            let entries = self
-                .visible(relative(path)?)
-                .await?
-                .entries
+            let path = relative(path)?;
+            let list = self.list(path).await?;
+            let mut items: Vec<Item> = list.entries.iter().map(Item::from).collect();
+            for item in self.placeholders(path)? {
+                if !list.entries.iter().any(|e| e.name == item.name) {
+                    items.push(item);
+                }
+            }
+            let entries = items
                 .into_iter()
-                .map(|e| Ok(Box::new(Item::from(e)) as Box<dyn DavDirEntry>));
+                .map(|e| Ok(Box::new(e) as Box<dyn DavDirEntry>));
             Ok(Box::pin(futures_lite::stream::iter(entries)) as FsStream<Box<dyn DavDirEntry>>)
         })
     }
@@ -205,12 +268,15 @@ impl DavFileSystem for Bridge {
             let path = relative(path)?.to_owned();
             self.allow_create(&path).await?;
             let host = self.host.clone();
-            blocking(move || {
+            let parent = split(&path).0.to_owned();
+            let result = blocking(move || {
                 storage::remote(&host, "mkdir", &path, Path::new(""))
                     .map(|_| ())
                     .map_err(|_| FsError::Forbidden)
             })
-            .await
+            .await;
+            self.cache.forget(&parent).await;
+            result
         })
     }
     fn open<'a>(
@@ -231,7 +297,30 @@ impl DavFileSystem for Bridge {
             } else {
                 self.allow_create(&name).await.err()
             };
+            if !options.write
+                && self.list(split(&name).0).await?.ranges
+                && !self
+                    .placeholders(split(&name).0)?
+                    .iter()
+                    .any(|e| e.name == split(&name).1)
+            {
+                let part = fetch(&host, &name, 0, FIRST, None)
+                    .await
+                    .map_err(|_| FsError::NotFound)?;
+                return Ok(Box::new(Remote {
+                    host,
+                    name,
+                    size: part.size,
+                    stamp: part.stamp,
+                    pos: 0,
+                    start: 0,
+                    block: part.data.into(),
+                    next: None,
+                    step: FIRST,
+                }) as Box<dyn DavFile>);
+            }
             let pending = self.pending.clone();
+            let cache = self.cache.clone();
             blocking(move || {
                 let mut builder = tempfile::Builder::new();
                 builder.prefix("portripple-");
@@ -265,11 +354,124 @@ impl DavFileSystem for Bridge {
                     name,
                     options,
                     pending,
+                    cache,
                     refused,
                 }) as Box<dyn DavFile>)
             })
             .await
         })
+    }
+}
+
+/// First request for a file. It also returns the current size and version, so
+/// a small file needs one round trip.
+const FIRST: u32 = 64 << 10;
+type Fetch = tokio::task::JoinHandle<FsResult<storage::Part>>;
+fn fetch(
+    host: &str,
+    name: &str,
+    offset: u64,
+    len: u32,
+    stamp: Option<storage::Stamp>,
+) -> impl Future<Output = FsResult<storage::Part>> + Send + 'static {
+    let (host, name) = (host.to_owned(), name.to_owned());
+    blocking(move || {
+        storage::read(&host, &name, offset, len, stamp).map_err(|_| FsError::GeneralFailure)
+    })
+}
+/// A file read in parts. Nothing is stored on the client's disk.
+#[derive(Debug)]
+struct Remote {
+    host: String,
+    name: String,
+    size: u64,
+    stamp: storage::Stamp,
+    pos: u64,
+    /// The part in memory and its offset.
+    block: Bytes,
+    start: u64,
+    /// The following part, requested while the current one is being read.
+    next: Option<(u64, Fetch)>,
+    step: u32,
+}
+impl Remote {
+    fn fetch(
+        &self,
+        offset: u64,
+        len: u32,
+    ) -> impl Future<Output = FsResult<storage::Part>> + Send + 'static {
+        fetch(&self.host, &self.name, offset, len, Some(self.stamp))
+    }
+    fn end(&self) -> u64 {
+        self.start + self.block.len() as u64
+    }
+    async fn read(&mut self, count: usize) -> FsResult<Bytes> {
+        if self.pos >= self.size || count == 0 {
+            return Ok(Bytes::new());
+        }
+        if !(self.start..self.end()).contains(&self.pos) {
+            let part = match self.next.take() {
+                Some((offset, job)) if offset == self.pos => {
+                    job.await.map_err(|_| FsError::GeneralFailure)??
+                }
+                // A jump, for example to the index of a video.
+                _ => {
+                    self.step = FIRST;
+                    self.fetch(self.pos, self.step).await?
+                }
+            };
+            if part.data.is_empty() {
+                return Err(FsError::GeneralFailure);
+            }
+            self.start = self.pos;
+            self.block = part.data.into();
+        }
+        let at = (self.pos - self.start) as usize;
+        let n = count.min(self.block.len() - at);
+        self.pos += n as u64;
+        // Past the middle the reader is likely to go on. Fetch ahead in
+        // growing steps so that large copies do not wait for round trips.
+        if self.next.is_none() && at + n > self.block.len() / 2 && self.end() < self.size {
+            self.step = self.step.saturating_mul(4).min(storage::MAX_PART);
+            let job = tokio::spawn(self.fetch(self.end(), self.step));
+            self.next = Some((self.end(), job));
+        }
+        Ok(self.block.slice(at..at + n))
+    }
+}
+impl DavFile for Remote {
+    fn metadata(&mut self) -> FsFuture<'_, Box<dyn DavMetaData>> {
+        Box::pin(async move {
+            Ok(Box::new(Item {
+                name: self.name.clone(),
+                folder: false,
+                size: self.size,
+                modified: Some(self.stamp.0),
+            }) as Box<dyn DavMetaData>)
+        })
+    }
+    fn write_buf(&mut self, _: Box<dyn Buf + Send>) -> FsFuture<'_, ()> {
+        Box::pin(async { Err(FsError::Forbidden) })
+    }
+    fn write_bytes(&mut self, _: Bytes) -> FsFuture<'_, ()> {
+        Box::pin(async { Err(FsError::Forbidden) })
+    }
+    fn read_bytes(&mut self, count: usize) -> FsFuture<'_, Bytes> {
+        Box::pin(self.read(count))
+    }
+    fn seek(&mut self, pos: SeekFrom) -> FsFuture<'_, u64> {
+        Box::pin(async move {
+            self.pos = match pos {
+                SeekFrom::Start(n) => Some(n),
+                SeekFrom::Current(n) => self.pos.checked_add_signed(n),
+                SeekFrom::End(n) => self.size.checked_add_signed(n),
+            }
+            .ok_or(FsError::GeneralFailure)?;
+            Ok(self.pos)
+        })
+    }
+    fn flush(&mut self) -> FsFuture<'_, ()> {
+        Box::pin(async { Ok(()) })
     }
 }
 
@@ -281,6 +483,7 @@ struct Staged {
     name: String,
     options: OpenOptions,
     pending: Pending,
+    cache: Cache,
     /// Set when the write is refused; its data is read and dropped.
     refused: Option<FsError>,
 }
@@ -291,6 +494,7 @@ impl DavFile for Staged {
                 name: self.name.clone(),
                 folder: false,
                 size: self.file.metadata().map_err(local_error)?.len(),
+                modified: None,
             }) as Box<dyn DavMetaData>)
         })
     }
@@ -358,12 +562,14 @@ impl DavFile for Staged {
             let host = self.host.clone();
             let name = self.name.clone();
             let path = self.temp.path().join("data");
-            blocking(move || {
+            let result = blocking(move || {
                 storage::remote(&host, "put", &name, &path)
                     .map(|_| ())
                     .map_err(|_| FsError::Forbidden)
             })
-            .await
+            .await;
+            self.cache.forget(split(&self.name).0).await;
+            result
         })
     }
 }
@@ -392,6 +598,7 @@ mod tests {
                 ..Default::default()
             },
             pending: Default::default(),
+            cache: Default::default(),
             refused: Some(FsError::Exists),
         };
         let rt = tokio::runtime::Builder::new_current_thread()

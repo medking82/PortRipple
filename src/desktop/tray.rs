@@ -228,7 +228,7 @@ pub fn run(
                     app.reopen = false;
                     app.quitting = false;
                     app.ctx = ctx.clone();
-                    super::fonts(ctx);
+                    app.glyphs = super::glyphs::Glyphs::new(ctx, app.lang.0);
                     app.brand = super::brand_texture(ctx);
                     app.wall = super::glass::Glass::new(ctx);
                     app.applied = (false, true);

@@ -10,7 +10,7 @@ use std::{
 
 pub fn inventory() -> io::Result<()> {
     for d in nusb::list_devices().wait().map_err(io::Error::other)? {
-        println!(
+        crate::print!(
             "USB {:04x}:{:04x} bus {:?} ports {:?} {:?}",
             d.vendor_id(),
             d.product_id(),
@@ -129,7 +129,7 @@ pub fn list(dir: &Path) -> io::Result<()> {
                 Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
                 Err(_) => "unreadable".into(),
             };
-            println!("{name} {}", crate::printable(&summary));
+            crate::print!("{name} {}", crate::printable(&summary));
         }
     }
     Ok(())
@@ -143,7 +143,7 @@ pub fn serve(dir: &Path, name: &str) -> io::Result<()> {
     match spec.split_whitespace().collect::<Vec<_>>().as_slice() {
         ["ipp", p] => {
             let s = backend(port(p)?)?;
-            eprintln!("PortRipple/IPP");
+            crate::eprint!("PortRipple/IPP");
             relay(s)
         }
         ["usbip", p, bus, pin] => usbip::serve(port(p)?, bus, pin, dir),

@@ -21,7 +21,7 @@ Icon=portripple
 Categories=Network;Utility;
 Terminal=false
 DESKTOP
-mksquashfs "$app" "$out.squashfs" -noappend -all-root -comp zstd -no-progress
+mksquashfs "$app" "$out.squashfs" -noappend -all-root -comp zstd -Xcompression-level 22 -b 1M -no-progress
 cat "$runtime" "$out.squashfs" >"$out"
 rm "$out.squashfs"
 chmod 755 "$out"

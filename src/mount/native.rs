@@ -42,7 +42,7 @@ pub fn attach(host: &str, url: &str, rw: bool) -> io::Result<std::path::PathBuf>
             break;
         }
         if !logged {
-            eprintln!("PortRipple {host}: the old volume is in use. Waiting for it to close");
+            crate::eprint!("PortRipple {host}: the old volume is in use. Waiting for it to close");
             logged = true;
         }
         std::thread::sleep(std::time::Duration::from_secs(10));
