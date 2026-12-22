@@ -1,4 +1,4 @@
-![USB の抜き差しはもう要らない。macOS、Linux、Windows で機器を共有できます。](docs/guide/ja/hero.webp)
+![PortRipple。USB の抜き差しはもう要らない。macOS、Linux、Windows で機器を共有できます。](docs/guide/ja/hero.webp)
 
 # PortRipple
 

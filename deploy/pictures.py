@@ -31,8 +31,7 @@ GOLD, RED, MUTED = "#ffbf47", "#c8324a", "#53648c"
 
 TEXT = {
     "en": {
-        "hero": ["Plug in once.", "Use it everywhere."],
-        "what": "Share USB devices across macOS, Linux and Windows.",
+        "hero": "Plug in once. Use it everywhere.",
         "role": ["Shares", "Uses"],
         "name": ["Mac", "Linux PC"],
         "swap": ["Security key", "Drive"],
@@ -45,8 +44,7 @@ TEXT = {
         "share": ["Printer", "Folder", "Security key"],
     },
     "zh-CN": {
-        "hero": ["不用再来回", "插拔 USB"],
-        "what": "macOS、Linux、Windows 互相共享设备",
+        "hero": "不用再来回插拔 USB",
         "role": ["共享", "使用"],
         "name": ["Mac", "Linux 电脑"],
         "swap": ["安全密钥", "磁盘"],
@@ -59,8 +57,7 @@ TEXT = {
         "share": ["打印机", "文件夹", "安全密钥"],
     },
     "zh-TW": {
-        "hero": ["不用再來回", "插拔 USB"],
-        "what": "macOS、Linux、Windows 互相共享裝置",
+        "hero": "不用再來回插拔 USB",
         "role": ["共享", "使用"],
         "name": ["Mac", "Linux 電腦"],
         "swap": ["安全金鑰", "磁碟"],
@@ -73,8 +70,7 @@ TEXT = {
         "share": ["印表機", "資料夾", "安全金鑰"],
     },
     "ja": {
-        "hero": ["USB の抜き差しは", "もう要らない。"],
-        "what": "macOS、Linux、Windows で機器を共有し合う",
+        "hero": "USB の抜き差しはもう要らない。",
         "role": ["共有", "利用"],
         "name": ["Mac", "Linux PC"],
         "swap": ["セキュリティキー", "ドライブ"],
@@ -87,8 +83,7 @@ TEXT = {
         "share": ["プリンター", "フォルダー", "セキュリティキー"],
     },
     "ko": {
-        "hero": ["USB를 옮겨 꽂는", "일은 이제 그만."],
-        "what": "macOS, Linux, Windows가 서로 장치를 공유합니다",
+        "hero": "USB를 옮겨 꽂는 일은 이제 그만.",
         "role": ["공유", "사용"],
         "name": ["Mac", "Linux PC"],
         "swap": ["보안 키", "드라이브"],
@@ -253,7 +248,7 @@ class Picture:
 
 
 def hero(language, width=1200, height=520, corner=24):
-    """The product symbol, one headline and one line of text."""
+    """The product symbol, its name and one line of text."""
     t = TEXT[language]
     p = Picture(language, width, height, NIGHT, corner)
     symbol = base64.b64encode((ROOT / "assets/symbol-large.webp").read_bytes()).decode()
@@ -265,16 +260,9 @@ def hero(language, width=1200, height=520, corner=24):
         f'<rect width="{width}" height="{height}" rx="{corner}" fill="url(#glow)"/>'
         f'<image x="{left}" y="{top}" width="{size}" height="{size}" href="data:image/webp;base64,{symbol}"/>'
     )
-    lines = t["hero"]
     room = left - 72 - 40
-    # One size for the whole headline.
-    widest = max(sum(q.x_advance for _, q in p.shape(line, "Bold")) / 1000 for line in lines)
-    size = min(92, room / widest)
-    step = size * 1.22
-    first = height / 2 - (step * (len(lines) - 1) + 74) / 2 + size * 0.36
-    for n, line in enumerate(lines):
-        p.text(72, first + n * step, line, size, WHITE, "Bold")
-    p.text(74, first + (len(lines) - 1) * step + 74, t["what"], 27, "#a9bdf5", "Regular", fit=room)
+    name = p.text(72, height / 2 + 14, "PortRipple", 118, WHITE, "Bold", fit=room)
+    p.text(76, height / 2 + 82, t["hero"], 38, "#b9c8ff", "Medium", fit=name - 4)
     return p
 
 

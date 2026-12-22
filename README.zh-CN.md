@@ -1,4 +1,4 @@
-![不用再来回插拔 USB。macOS、Linux、Windows 互相共享设备。](docs/guide/zh-CN/hero.webp)
+![PortRipple。不用再来回插拔 USB。macOS、Linux、Windows 互相共享设备。](docs/guide/zh-CN/hero.webp)
 
 # PortRipple
 

@@ -1,4 +1,4 @@
-![USB를 옮겨 꽂는 일은 이제 그만. macOS, Linux, Windows에서 장치를 함께 사용합니다.](docs/guide/ko/hero.webp)
+![PortRipple. USB를 옮겨 꽂는 일은 이제 그만. macOS, Linux, Windows에서 장치를 함께 사용합니다.](docs/guide/ko/hero.webp)
 
 # PortRipple
 

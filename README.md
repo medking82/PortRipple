@@ -1,4 +1,4 @@
-![Plug in once. Use it everywhere. PortRipple shares USB devices across macOS, Linux and Windows.](docs/guide/en/hero.webp)
+![PortRipple. Plug in once. Use it everywhere. It shares USB devices across macOS, Linux and Windows.](docs/guide/en/hero.webp)
 
 # PortRipple
 
