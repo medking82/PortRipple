@@ -46,7 +46,7 @@ YubiKey는 Mac에 꽂아 둡니다. Linux 브라우저에는 가상 키로 보�
 
 ![공유 추가에서 폴더와 읽기 및 쓰기 권한 선택](docs/guide/ko/add.webp)
 
-**2. 다른 컴퓨터를 페어링합니다.** '컴퓨터 페어링'에서 공유 항목을 고르고 '코드 만들기'를 누르세요. 다른 컴퓨터의 '다른 컴퓨터 사용'에 이 짧은 코드를 입력합니다. 코드는 한 번만 사용할 수 있으며 10분 후 만료됩니다. 공유하는 컴퓨터에는 SSH 서버가 켜져 있어야 합니다. macOS는 원격 로그인, Linux는 openssh-server입니다. Windows에서 공유할 때는 [SSH를 직접 설정](README.md#pairing)(영어)하세요.
+**2. 다른 컴퓨터를 페어링합니다.** '컴퓨터 페어링'에서 공유 항목을 고르고 '코드 만들기'를 누르세요. 다른 컴퓨터의 '다른 컴퓨터 사용'에 이 짧은 코드를 입력합니다. 코드는 한 번만 사용할 수 있으며 10분 후 만료됩니다. 공유하는 컴퓨터에는 SSH 서버가 켜져 있어야 합니다. macOS는 원격 로그인, Linux는 openssh-server입니다. Windows에서 공유할 때는 [SSH를 직접 설정](#직접-페어링하기)하세요.
 
 ![컴퓨터 페어링 화면에 표시된 코드](docs/guide/ko/pair.webp)
 
@@ -71,32 +71,156 @@ YubiKey는 Mac에 꽂아 둡니다. Linux 브라우저에는 가상 키로 보�
 
 Apple 실리콘 Mac, Ubuntu 26.04 x64, Windows x64용을 제공합니다. 아직 초기 버전이며 Windows 지원은 실험 단계입니다. Windows 버전은 실제 Windows 11 PC에서 테스트합니다.
 
+## 데스크톱 앱
+
+PortRipple을 열거나 `portripple gui [DIR]`을 실행합니다. 새로 설치하면 설정은 `~/.portripple`에 저장되고 기존 설정은 자동으로 찾습니다. SSH 강제 명령에는 기존 설정 경로를 그대로 사용하세요. macOS에서는 `portripple native DIR`로 이전 중국어 AppKit 콘솔을 열 수 있습니다. CLI만 필요하면 `--no-default-features`로 빌드하세요.
+
+화면은 16개 언어를 지원합니다. 중국어 간체와 번체, 영어, 일본어, 한국어, 스페인어, 프랑스어, 독일어, 포르투갈어, 러시아어, 이탈리아어, 인도네시아어, 베트남어, 태국어, 튀르키예어, 힌디어입니다. 중국어와 일본어는 선택한 언어의 글자 모양으로 표시합니다. 아랍어처럼 오른쪽에서 왼쪽으로 쓰는 문자는 아직 지원하지 않습니다.
+
+'모양'에서 '오로라'와 '바탕 화면' 배경을 전환하고 '불투명 유리'나 '리퀴드 글라스'를 고른 뒤 불투명도를 조절할 수 있습니다. macOS는 시스템 창 흐림과 사용 가능한 Liquid Glass를, Windows는 Acrylic을 사용합니다. Ubuntu의 '바탕 화면'은 배경 화면 그림만 보여 줍니다.
+
+Ubuntu에서 '실시간'을 선택하면 뒤쪽 창이 비칩니다. 실시간 유리 효과에는 Blur my Shell이 필요합니다(버전 78에서 테스트). 앱 규칙이 사용되지 않은 기본 상태일 때만 PortRipple 전용 규칙을 적용하고 다른 배경으로 바꾸면 되돌립니다. 확장이 없거나 기존 규칙이 있으면 투명 효과만 적용됩니다. 화면 녹화 권한은 필요하지 않습니다. 포함된 한중일 글꼴 일부는 [SIL Open Font License](src/desktop/fonts/OFL.txt)로 배포합니다.
+
 ## 설치와 업데이트
 
-시작할 때와 하루에 한 번 새 버전을 자동으로 확인합니다. 사이드바에 파란색 버전 번호가 나타나면 업데이트할 수 있습니다. 선택하기 전에는 다운로드하지 않으며 '모양'에서 자동 확인을 끌 수 있습니다. Windows 설치본과 AppImage는 바로 교체되고 macOS와 `.deb`는 시스템 설치 프로그램을 엽니다.
-
-GitHub Releases에서 업데이트 목록을 받아 Ed25519 서명을 검증합니다. 다운로드한 설치 파일의 SHA-256 해시도 확인합니다.
+[다운로드 페이지](https://github.com/medking82/PortRipple/releases/latest)에서 Apple 실리콘 Mac, Ubuntu 26.04 x64, Windows x64용을 제공합니다. Ubuntu에서는 AppImage를 내려받아 실행 권한을 주고 시작합니다. AppImage에는 FUSE가 필요하며 드라이버는 설치하지 않습니다.
 
 ```sh
 chmod +x PortRipple-x86_64.AppImage
 ./PortRipple-x86_64.AppImage
 ```
 
-서버에서 공유할 장치를 선택합니다. 클라이언트마다 별도의 SSH 키를 만들고 공개 키로 실행할 수 있는 명령을 해당 공유 장치로 제한하세요.
+창을 닫으면 최소화됩니다. 끝내려면 '모양'에서 '종료'를 선택하세요.
 
-브라우저에서 원격 키를 사용하려면 Linux UHID가 필요합니다. USB/IP 드라이버는 별도로 설치해야 합니다. Windows 버전은 시험 단계입니다.
+시작할 때와 하루에 한 번 GitHub에서 새 버전을 확인합니다. 사이드바에 파란색 버전 번호가 나타나면 업데이트할 수 있습니다. 선택하기 전에는 다운로드하지 않으며 '모양'에서 확인을 끌 수 있습니다. Windows 설치본과 AppImage는 바로 교체되고 macOS와 `.deb`는 시스템 설치 프로그램을 엽니다. 업데이트 목록의 Ed25519 서명을 검증한 다음 내려받은 파일의 SHA-256 해시를 확인합니다.
 
-창을 닫으면 최소화됩니다. 업데이트 후 앱을 다시 시작하세요.
+업데이트 후 PortRipple을 다시 시작하세요. 따로 실행 중인 백그라운드 클라이언트는 사용하지 않을 때 다시 시작합니다. 0.1.0은 한 번 직접 업그레이드해야 합니다. 패키지에는 게시자 서명이 없습니다.
 
-Ubuntu에서 모양 설정의 실시간 배경을 선택하면 뒤쪽 창이 비칩니다. 실시간 흐림 및 굴절 효과에는 Blur my Shell이 필요합니다(버전 78에서 테스트). 앱 규칙이 사용되지 않은 기본 상태일 때만 PortRipple 전용 규칙을 적용하며 다른 배경으로 전환하면 복원합니다. 확장이 없거나 기존 규칙이 있으면 투명 효과만 적용됩니다.
+## 빌드
 
-[SSH](README.md#pairing) · [MIT](LICENSE)
+Rust 안정 버전 1.95 이상이 필요합니다. 프로그램을 실행할 운영 체제에서 빌드하세요.
 
-## 여러 서버와 UPS
+```sh
+cargo test --locked
+cargo build --release --locked
+```
 
-Mac과 Ubuntu는 공유와 연결을 동시에 지원합니다. 모든 장치를 0.1.5 이상으로 업데이트하고 같은 작업에 사용하도록 허용한 SSH 별칭을 우선순위대로 최대 8개까지 쉼표로 구분해 입력하세요. 인쇄 예시는 `portripple client printer-a,printer-b 18631`입니다. 새 연결은 사용 가능한 서버로 전환되며 중단된 요청을 재전송하지 않습니다. USB/IP는 다시 연결해야 합니다. Linux에서는 예비 키를 각각 등록하고 전환 후 다시 인증하세요.
+`target/release/portripple`(Windows는 `portripple.exe`)을 신뢰할 수 있는 실행 파일 폴더에 설치합니다. 인수 없이 실행하면 `~/.portripple`을 관리하고, `portripple gui /absolute/private/directory`로 폴더를 지정할 수도 있습니다. Mac에서 앱으로 묶으려면 다음을 실행합니다.
 
-하나의 UPS로 Mac과 PC에 전원을 공급한다면 데이터 케이블은 Mac에 연결하고 [NUT](https://networkupstools.org/docs/man/macosx-ups.html)를 사용하세요. Windows 또는 Ubuntu에서 netclient 모드로 실제 전원을 공급하는 UPS를 모니터링하세요. 네트워크 장비에도 예비 전원을 공급하고 UPS는 자동 전환 대상에서 제외하세요.
+```sh
+mkdir -p PortRipple.app/Contents/MacOS PortRipple.app/Contents/Resources
+cp LICENSE src/desktop/fonts/OFL.txt PortRipple.app/Contents/Resources/
+cp deploy/Info.plist PortRipple.app/Contents/
+cp target/release/portripple PortRipple.app/Contents/MacOS/
+codesign --force --sign - PortRipple.app
+```
+
+## 공유할 장치 선택
+
+전용 서비스 계정만 접근할 수 있는 폴더를 하나 만듭니다. 같은 장치를 쓰는 모든 클라이언트가 이 폴더를 사용합니다. Windows에서는 절대 경로를 쓰고 소유자만 접근하도록 제한하세요. 예시의 ID와 포트는 내 컴퓨터의 값으로 바꾸고 필요한 줄만 실행합니다.
+
+```sh
+D="$HOME/.portripple"
+mkdir -p -m 700 "$D"
+portripple devices
+portripple share "$D" key fido 1050 0406
+portripple share "$D" printer ipp 8631
+portripple exports 3240
+portripple share "$D" scanner usbip 3240 1-2
+portripple shares "$D"
+```
+
+공유 이름은 영문 소문자, 숫자, 하이픈으로 1~48자입니다. 이미 있는 이름은 덮어쓸 수 없습니다. 설정만으로는 네트워크 접근 권한이 생기지 않습니다.
+
+## 페어링
+
+두 컴퓨터가 모두 0.4.0 이상이면 앱과 CLI에서 짧은 코드로 페어링할 수 있습니다. 공유하는 쪽은 macOS 또는 Linux여야 합니다.
+
+```sh
+portripple pair invite printer                       # on the computer that shares
+portripple pair join me@192.168.1.20/K7QF-29XM-4TRA  # on the computer that uses it
+```
+
+코드에는 주소와 60비트 난수가 들어 있습니다. 두 컴퓨터는 이 코드로 임시 SSH 키를 만듭니다. OpenSSH가 이 키에 허용하는 작업은 계속 사용할 공개 키와 공유 이름을 교환하는 것뿐입니다. 응답에는 SSH 호스트 키로 만든 증명이 있어 네트워크의 다른 컴퓨터가 공유하는 컴퓨터를 사칭할 수 없습니다. 코드는 한 번만 쓸 수 있고 10분 후 만료됩니다. 그동안 코드를 아는 사람은 누구나 이 공유와 페어링할 수 있으므로 공개하지 마세요.
+
+공유하는 컴퓨터의 `~/.ssh/authorized_keys`에는 제한된 줄이 하나 추가됩니다. 다른 컴퓨터의 `~/.ssh/portripple`에는 키, 고정된 호스트 키, `printer-studio` 같은 별칭이 저장되고 `~/.ssh/config`에는 `Include` 줄이 하나 추가됩니다. 접근을 끝내려면 해당 컴퓨터의 줄을 삭제하세요.
+
+### 직접 페어링하기
+
+관리자 권한이 없는 전용 계정을 사용하고, 클라이언트와 공유마다 별도의 키를 만들고, 호스트 지문을 확인합니다. 서비스 계정의 `authorized_keys`에서 공개 키마다 실행할 명령을 하나로 고정합니다. 경로와 키는 내 값으로 바꾸세요. 셸, 포워딩, 설정 폴더 접근은 허용하지 마세요. 장치를 연결하기 전에 OpenSSH가 제한을 실제로 적용하는지 확인합니다.
+
+```text
+restrict,command="/usr/local/bin/portripple serve /home/share/.portripple printer" ssh-ed25519 REPLACE_WITH_CLIENT_PUBLIC_KEY
+```
+
+컴퓨터를 추가할 때는 그 컴퓨터의 키로 줄을 하나 더 만듭니다. 다른 장치를 공유할 때는 `printer`를 해당 공유 이름으로 바꿉니다. 클라이언트의 SSH 설정에 별칭을 만들고 `known_hosts`는 따로 준비하세요.
+
+```text
+Host lab-printer
+    HostName printer-host.local
+    User share
+    IdentityFile ~/.ssh/lab-printer
+    IdentitiesOnly yes
+```
+
+`RemoteCommand`를 설정하거나 표준 출력에 메시지를 내보내지 마세요. 클라이언트에는 비대화형 인증과 엄격한 호스트 키 확인이 필요합니다. Ctrl+C로 클라이언트를 멈춥니다. `portripple unshare "$D" printer`를 실행하면 이후 연결을 거부합니다. 바로 접근을 끊으려면 해당 SSH 키를 지우고 기존 세션도 종료하세요. 같은 공유 이름을 다시 쓰면 남아 있는 이전 SSH 키도 다시 접근할 수 있습니다.
+
+### 프린터
+
+로컬 인쇄 대기열로 이미 공유 중인 USB 프린터처럼 프린터 한 대만 제공하는 로컬 IPP 서비스를 사용하세요. 허용 범위는 다른 대기열과 관리 화면을 포함한 **포트 전체**입니다. 제한 없는 인쇄 서버는 공유하지 마세요.
+
+`portripple client lab-printer 18631`을 실행하고 `ipp://127.0.0.1:18631/ipp/print`처럼 실제 대기열 경로로 프린터를 추가합니다. 여러 클라이언트가 같은 대기열을 쓸 수 있습니다. 로컬 포트마다 최대 16개 연결을 허용합니다.
+
+### 보안 키
+
+공유 키를 사용하는 컴퓨터에는 리틀 엔디언 Linux, OpenFile을 지원하는 systemd, UHID(장치 번호 10:239)가 필요합니다.
+
+1. 실행 파일을 `/usr/local/bin/portripple`에 설치하고 `uhid`를 불러옵니다.
+2. `deploy`의 systemd 유닛 두 개를 `/etc/systemd/system`에 복사하고 소켓 유닛의 `SocketUser`를 신뢰하는 데스크톱 사용자로 설정합니다. 기본값은 root만 허용합니다.
+3. 관리자로 `systemctl daemon-reload`와 `systemctl enable --now portripple-fido.socket`을 실행합니다. `/dev/uhid`는 제한된 상태로 둡니다.
+4. 데스크톱 사용자로 `portripple key lab-key`를 실행합니다. `lab-key`는 보안 키 공유와 페어링한 별칭입니다.
+
+제거하기 전에 이 소켓을 중지하고 비활성화하세요.
+
+여러 클라이언트가 연결된 상태로 대기할 수 있습니다. 공유하는 쪽은 잠금을 사용해 요청을 하나씩 처리하고 사용 중이면 `CHANNEL_BUSY`를 반환합니다. 로그인 과정은 응답 사이에 최대 30초 동안 잠금을 유지합니다. PIN 확인은 여러 작업으로 나뉩니다. 동시에 로그인하면 키가 다른 클라이언트의 작업을 무효로 만들 수 있으니 피하세요. PIN 확인은 자동으로 다시 시도하지 않습니다. 키를 터치하면 대기 중인 요청이 승인되므로 내가 아는 요청일 때만 터치하세요.
+
+다른 프로그램과 연동할 때 `portripple key-stdio lab-key`는 표준 입출력으로 64바이트 CTAPHID 보고서를 주고받습니다. 브라우저에서 보이는 장치는 만들지 않습니다.
+
+### 다른 USB 장치
+
+먼저 격리된 호환 [USB/IP 1.1.1 백엔드](https://docs.kernel.org/usb/usbip_protocol.html)로 장치를 내보냅니다. 루프백에서만 수신하게 하거나 네트워크에서 직접 접근하지 못하게 막으세요. 클라이언트에서 `portripple client lab-scanner 13240`을 실행하고 이 포트를 지원하는 가져오기 도구를 사용합니다. Linux에서 `vhci_hcd`를 불러온 경우의 예입니다.
+
+```sh
+usbip --tcp-port 13240 list -r 127.0.0.1
+sudo usbip --tcp-port 13240 attach -r 127.0.0.1 -b 1-2
+usbip port
+```
+
+터널을 멈추기 전에 가져오기 도구로 할당된 가상 포트를 분리하세요. 장치 하나는 한 번에 한 클라이언트만 사용할 수 있습니다. 공유하는 쪽은 허용한 버스 ID만 조회하고 가져오게 하며 장치 번호를 포함한 USB/IP 설명자를 확인합니다. 바뀌면 다시 허용해야 합니다. 똑같은 장치로 교체한 경우에는 구분하지 못할 수 있습니다. 드라이버와 커널 모듈은 포함되지 않으며 호스트에서 자동으로 분리하지도 않습니다.
+
+## 검증
+
+`cargo clippy --locked --all-targets -- -D warnings`와 `cargo test --locked`를 실행합니다. 아래 테스트는 선택 사항입니다. 사용하지 않는 실제 키에 INIT와 GetInfo만 보내고, 첫 세션을 연결한 채 두 번째 세션을 엽니다.
+
+```sh
+PORTRIPPLE_TEST_VID=1050 PORTRIPPLE_TEST_PID=0406 cargo test --locked --test discovery -- --ignored
+```
+
+지금까지 macOS와 Ubuntu 빌드, Mac에 꽂은 실제 키, SSH를 통한 동시 IPP 속성 조회 두 건, USB/IP 프로토콜 테스트 데이터를 확인했습니다. 실제 용지 인쇄, 실제 장치의 USB/IP 가져오기, 이 독립 버전을 통한 브라우저 로그인은 실제 하드웨어에서 검증해야 합니다. 이 독립 프로젝트에는 개인 배포 스크립트, 계정 설정, 타사 USB 서버 프로그램이 들어 있지 않습니다.
+
+## 여러 서버
+
+Mac과 Ubuntu는 자기 장치를 공유하면서 다른 서버에도 연결할 수 있습니다. 풀을 쓰려면 모든 컴퓨터를 0.1.5 이상으로 업데이트하세요. '다른 컴퓨터 → 새 연결'에서 따로 페어링한 SSH 별칭을 우선순위대로 쉼표로 구분해 최대 8개까지 입력합니다. 같은 데이터를 보내도 되는, 서로 대체할 수 있는 장치만 지정하세요. LAN 검색은 하지 않습니다.
+
+- 인쇄 대기열은 `portripple client printer-a,printer-b 18631`을 사용합니다. 두 서버의 대기열 경로가 같아야 합니다. USB/IP는 버스 ID가 같은 동등한 장치와 맞는 드라이버를 사용하고, 연결이 끊기면 다시 연결합니다.
+- Linux UHID에서는 위의 표준 소켓으로 `portripple key key-a,key-b`를 실행합니다. `key-auto`는 기존 /run/portripple-hid.sock 구성을 위한 명령입니다. 가상 장치마다 중계는 하나만 실행하세요. 각 키는 사용할 계정에 따로 등록해 두어야 합니다. macOS는 실제 키를 공유할 수 있지만 이 빌드에는 브라우저용 가상 HID 클라이언트가 없습니다.
+- 데이터를 보내기 전에 준비 완료 응답을 기다립니다. 작동 중인 서버를 우선 사용하고 실패한 서버는 10초 동안 우선순위를 낮춥니다. 진행 중인 연결은 같은 서버에 머물며, 끊겨도 마지막 요청을 다시 보내지 않습니다. 다시 인쇄하기 전에 대기열을 확인하세요. 키가 바뀌면 어떤 키가 활성 상태인지 확인하고 인증을 다시 시작하세요. 인증 정보는 키 사이에 복사되지 않습니다.
+
+## UPS 한 대로 Mac과 PC에 전원 공급
+
+UPS 데이터 케이블은 Mac에 연결합니다. 두 컴퓨터와 통신에 필요한 네트워크 장비에도 예비 전원을 공급하세요. 지원되는 UPS는 [macosx-ups](https://networkupstools.org/docs/man/macosx-ups.html)와 [upsd](https://networkupstools.org/docs/man/upsd.conf.html)를 사용합니다. TCP 3493은 신뢰하는 모니터링 클라이언트에만 열고, 클라이언트가 종료될 때까지 Mac을 켜 두세요.
+
+Windows에서 상태만 보려면 [WinNUT](https://github.com/nutdotnet/WinNUT-Client)을 사용할 수 있습니다. 자동으로 종료하려면 호환되는 [Windows용 NUT 서비스](https://networkupstools.org/docs/man/nut.exe.html)나 Ubuntu의 nut-monitor를 netclient 모드로 쓰고 전용 secondary 계정을 설정하세요. 사용하기 전에 UPS 이름, 상태, 통신이 끊겼을 때의 동작, 종료 설정을 확인합니다. 각 컴퓨터는 실제로 전원을 공급하는 UPS를 모니터링해야 합니다. UPS를 PortRipple 자동 전환에 넣거나 USB/IP로 내보내지 마세요.
 
 ## Rust CLI 및 MCP
 
@@ -121,13 +245,13 @@ portripple client @lab 18631
 
 새 설정 명령은 미리 본 후 `--apply`로 적용합니다. 기존 `share`와 `unshare`는 즉시 적용됩니다. 풀에는 페어링된 대체 가능한 장치의 별칭만 지정합니다. 다음 실행부터 적용됩니다. `key-auto`는 Linux HID 소켓이 필요합니다. 마운트된 드라이브를 내보내지 마세요.
 
-화면은 16개 언어를 지원하며 중국어와 일본어는 선택한 언어의 글자 모양으로 표시합니다. 아랍어처럼 오른쪽에서 왼쪽으로 쓰는 문자는 아직 지원하지 않습니다. 파일 이름은 Unicode로 전송되어 Windows 코드 페이지의 영향을 받지 않습니다. Windows에서 JSON 출력은 ASCII만 포함하고 다른 출력은 콘솔 코드 페이지를 따릅니다.
+Windows에서 JSON 출력은 ASCII만 포함하고 다른 출력은 콘솔 코드 페이지를 따릅니다.
 
 `mcp`는 표준 입출력을 사용합니다. `portripple_` 도구 10개는 기본적으로 조회와 미리보기만 지원합니다. 신뢰하는 로컬 에이전트에서만 `mcp --allow-write`를 활성화하고 사용자 승인 후 `confirm: true`를 전달합니다. SSH 페어링, 드라이버 설치, PIN 입력과 터치는 로컬에서 처리합니다.
 
 ## 저장소 공유
 
-서버에 디스크를 마운트한 상태에서 공유 추가 메뉴로 폴더와 권한을 선택합니다. '공유 중'의 '읽기 전용' 또는 '읽기 및 쓰기' 버튼으로 변경할 수 있습니다. 각 공유마다 강제 명령이 설정된 SSH 키와 별칭을 따로 연결합니다. 클라이언트에서 새 연결의 저장소를 선택합니다. `~/.portripple/storage-hosts`에 별칭을 한 줄에 하나씩 등록할 수 있습니다.
+서버에 디스크를 마운트한 상태에서 공유 추가 메뉴로 폴더와 권한을 선택합니다. '공유 중'의 '읽기 전용' 또는 '읽기 및 쓰기' 버튼으로 변경할 수 있습니다. 각 공유마다 강제 명령이 설정된 SSH 키와 별칭을 따로 연결합니다. 클라이언트의 '다른 컴퓨터 → 새 연결'에서 폴더를 선택합니다. `~/.portripple/storage-hosts`에 별칭을 한 줄에 하나씩 등록할 수 있습니다.
 
 ```sh
 portripple storage share archive ro "/media/usb"
@@ -147,6 +271,8 @@ portripple storage get drop report.pdf ./copy.pdf
 ### 파일 관리자에서 네트워크 드라이브 열기
 
 macOS Finder는 `mount_webdav`를 사용합니다. Ubuntu GNOME 파일에는 `gio`와 GVfs DAV 백엔드가 필요합니다. Windows 파일 탐색기에서는 WebClient 서비스를 활성화하고 사용 가능한 드라이브 문자를 확보하세요. Windows 지원은 실험 단계입니다.
+
+폴더 목록은 2초 동안 보관하고 큰 파일은 최대 8MB씩 나누어 읽습니다. 나누어 읽으려면 두 컴퓨터 모두 0.3.6 이상이어야 합니다. 파일 이름은 Unicode로 전송되어 Windows 코드 페이지의 영향을 받지 않습니다. 오래된 GBK나 Shift-JIS처럼 Unicode가 아닌 Linux 파일 이름은 PortRipple의 개수에는 포함되지만 열 수 없습니다.
 
 쓰기 가능한 볼륨에는 비어 있지 않은 새 파일만 복사하세요. 빈 파일은 앱에서 업로드하세요. 기존 파일은 편집하거나 덮어쓰거나 삭제할 수 없습니다. 전송을 확인할 때까지 원본을 보관하세요.
 

@@ -196,7 +196,7 @@ Local checks covered macOS and Ubuntu builds, a Mac physical key, two concurrent
 
 ## Multiple servers
 
-A Mac or Ubuntu host can serve its own grants and connect to remote services at the same time. Upgrade every endpoint to 0.1.5 or later for pools. In Connections → New connection, enter up to eight separately paired SSH aliases in priority order, separated by commas. Use only interchangeable devices you authorize for the same data. No LAN discovery is performed.
+A Mac or Ubuntu host can serve its own grants and connect to remote services at the same time. Upgrade every endpoint to 0.1.5 or later for pools. In Other computers → New connection, enter up to eight separately paired SSH aliases in priority order, separated by commas. Use only interchangeable devices you authorize for the same data. No LAN discovery is performed.
 
 - For a print queue, run `portripple client printer-a,printer-b 18631`. Both servers must expose the same queue path. For USB/IP use equivalent devices with the same bus ID and matching drivers. Reattach an importer after a disconnect.
 - For Linux UHID, run `portripple key key-a,key-b` with the standard socket described above. The separate `key-auto` command targets an existing /run/portripple-hid.sock deployment. Run only one relay per virtual device. Each physical key must already be enrolled separately with the intended accounts. macOS can serve physical keys but has no browser virtual HID client in this build.
@@ -237,7 +237,7 @@ On Windows, JSON output holds only ASCII and other output follows the console co
 
 ## Storage sharing
 
-Keep the volume mounted on the server. In Add share → Storage choose a folder and read-only or read/write access. Click the Read only or Read & write button under Shared to change access. Pair one restricted SSH alias per grant using the existing forced command. On the client choose Connections → New connection → Storage. Optional shortcuts go in `~/.portripple/storage-hosts`, one alias per line.
+Keep the volume mounted on the server. In Add share → Folder choose a folder and read-only or read/write access. Click the Read only or Read & write button under Shared to change access. Pair one restricted SSH alias per grant using the existing forced command. On the client choose Other computers → New connection → Folder. Optional shortcuts go in `~/.portripple/storage-hosts`, one alias per line.
 
 ```sh
 portripple storage share archive ro "/media/usb"

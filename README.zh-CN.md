@@ -46,7 +46,7 @@ YubiKey 一直插在 Mac 上，Linux 的浏览器会看到一个虚拟密钥。�
 
 ![在添加共享中选择文件夹和读写权限](docs/guide/zh-CN/add.webp)
 
-**2. 配对另一台电脑。** 在「配对电脑」选择共享项目，点击「生成配对码」。到另一台电脑的「使用别台」输入这个短码。配对码只能使用一次，10 分钟后失效。共享的电脑需要开启 SSH 服务：macOS 打开「远程登录」，Linux 安装 openssh-server。由 Windows 共享时，需要[手动设置 SSH](README.md#pairing)（英文）。
+**2. 配对另一台电脑。** 在「配对电脑」选择共享项目，点击「生成配对码」。到另一台电脑的「使用别台」输入这个短码。配对码只能使用一次，10 分钟后失效。共享的电脑需要开启 SSH 服务：macOS 打开「远程登录」，Linux 安装 openssh-server。由 Windows 共享时，需要[手动设置 SSH](#手动配对)。
 
 ![配对电脑页面显示的配对码](docs/guide/zh-CN/pair.webp)
 
@@ -71,27 +71,53 @@ YubiKey 一直插在 Mac 上，Linux 的浏览器会看到一个虚拟密钥。�
 
 提供 Apple 芯片 Mac、Ubuntu 26.04 x64 和 Windows x64 版本。目前仍是早期版本，Windows 支持属于实验性质，已在实体 Windows 11 电脑上测试。
 
-## 安装与更新
-
-启动时和之后每天会自动检查新版本，侧栏出现蓝色版本号即表示可更新。确认前不会下载，也可在「外观」关闭自动检查。Windows 安装版和 AppImage 会原地更新，macOS 和 `.deb` 会打开系统安装器。
-
-PortRipple 从 GitHub Releases 获取更新清单，验证 Ed25519 签名，再用 SHA-256 校验下载的安装包。
-
-[下载](https://github.com/medking82/PortRipple/releases/latest)适用于 Apple 芯片 Mac、Ubuntu 26.04 x64 和 Windows x64 的版本。Ubuntu 可下载 PortRipple-x86_64.AppImage，运行 `chmod +x PortRipple-x86_64.AppImage` 后双击启动。需要 FUSE，不包含虚拟设备驱动。
-
-关闭窗口会最小化。要退出控制台，请选择「外观 → 退出应用」。0.1.0 需要先手动升级一次。更新后重启应用，独立后台客户端应在空闲时重启。安装包未做发行者签名。
-
 ## 桌面应用
 
-macOS、Ubuntu 和 Windows 使用同一套 Rust 界面。界面支持 16 种语言。默认命令为 `portripple`，新版会识别旧配置。已有 SSH 配对可继续使用。
+打开 PortRipple，或运行 `portripple gui [DIR]`。新安装的配置放在 `~/.portripple`，已有的配置会自动识别。SSH 强制命令里请继续使用原来的配置路径。macOS 上可用 `portripple native DIR` 打开旧版中文 AppKit 控制台。只需要命令行时，用 `--no-default-features` 编译。
 
-在「外观」中切换内置光影和桌面背景，选择磨砂玻璃或液态玻璃，并调整不透明度。macOS 使用系统窗口模糊和可用的原生液态玻璃，Windows 使用 Acrylic。Ubuntu 的「桌面背景」只显示壁纸。「实时背景」可以透出窗口后方的内容。实时磨砂和液态折射需启用 Blur my Shell（已测试第 78 版）。仅当应用规则空闲且为默认设置时，PortRipple 才会设置只包含自身的白名单并选择动态效果。切回内置光影或桌面背景会还原默认规则。扩展不可用或已有其他规则时仅启用透明。应用无需录屏。无法载入时回退到内置背景。内嵌字体子集使用 [SIL OFL](src/desktop/fonts/OFL.txt) 授权。
+界面支持 16 种语言：简体中文、繁体中文、英语、日语、韩语、西班牙语、法语、德语、葡萄牙语、俄语、意大利语、印尼语、越南语、泰语、土耳其语和印地语。中文和日文按所选语言使用各自的字形。暂不支持阿拉伯文等从右到左的文字。
 
-打开 PortRipple.app，或运行 `portripple gui`。在「本机设备」打开安全密钥开关，在「已共享」查看名称或关闭共享。「＋ 打印服务」需要专用 IPP 端口。「＋ USB/IP」需要本机已有的 USB/IP 服务端口和总线 ID。开启开关只保存本地授权，仍需[配置 SSH 配对](README.md#pairing)。
+在「外观」中可以切换「内置光影」和「桌面背景」，选择「磨砂玻璃」或「液态玻璃」，并调整不透明度。macOS 使用系统窗口模糊和可用的原生液态玻璃，Windows 使用 Acrylic，Ubuntu 的「桌面背景」只显示壁纸。
 
-## 命令行
+Ubuntu 上选择「实时背景」可以透出后面的窗口。实时磨砂和液态效果需要启用 Blur my Shell（已测试第 78 版）。只有在它的应用规则未使用且为默认值时，PortRipple 才会写入只针对自己的规则，切回其他背景后会还原。扩展不可用或已有其他规则时，只启用透明效果。应用不需要录屏权限。内嵌的中日韩字体子集使用 [SIL OFL](src/desktop/fonts/OFL.txt) 授权。
 
-macOS、Ubuntu 和 Windows 共用一个程序。Windows 使用 portripple.exe 和受限的绝对目录。以下示例按需执行，端口和设备 ID 应替换为本机值。
+## 安装与更新
+
+[下载页](https://github.com/medking82/PortRipple/releases/latest)提供 Apple 芯片 Mac、Ubuntu 26.04 x64 和 Windows x64 版本。Ubuntu 可以下载 AppImage，加上执行权限后启动。AppImage 需要 FUSE，不会安装驱动。
+
+```sh
+chmod +x PortRipple-x86_64.AppImage
+./PortRipple-x86_64.AppImage
+```
+
+关闭窗口会最小化。要退出，请选择「外观 → 退出应用」。
+
+PortRipple 启动时和之后每天会向 GitHub 检查新版本，侧栏出现蓝色版本号表示可以更新。点选之前不会下载，也可以在「外观」关闭检查。Windows 安装版和 AppImage 会原地更新，macOS 和 `.deb` 会打开系统安装器。更新前会先验证更新清单的 Ed25519 签名，再核对安装包的 SHA-256。
+
+更新后请重启 PortRipple。独立运行的后台客户端，等空闲时再重启。0.1.0 需要手动升级一次。安装包没有发行者签名。
+
+## 编译
+
+需要 Rust 稳定版 1.95 或以上。在要运行的系统上编译。
+
+```sh
+cargo test --locked
+cargo build --release --locked
+```
+
+把 `target/release/portripple`（Windows 为 `portripple.exe`）放到可信的程序目录。不带参数运行会管理 `~/.portripple`，也可以用 `portripple gui /absolute/private/directory` 指定目录。在 Mac 上打包应用：
+
+```sh
+mkdir -p PortRipple.app/Contents/MacOS PortRipple.app/Contents/Resources
+cp LICENSE src/desktop/fonts/OFL.txt PortRipple.app/Contents/Resources/
+cp deploy/Info.plist PortRipple.app/Contents/
+cp target/release/portripple PortRipple.app/Contents/MacOS/
+codesign --force --sign - PortRipple.app
+```
+
+## 在共享端选择设备
+
+为专用服务账号建立一个只有它能访问的目录，同一台设备的所有客户端共用这个目录。Windows 请使用绝对路径，并把权限限制为所有者。示例中的 ID 和端口请换成你电脑上的值，只执行需要的行。
 
 ```sh
 D="$HOME/.portripple"
@@ -102,15 +128,85 @@ portripple share "$D" printer ipp 8631
 portripple exports 3240
 portripple share "$D" scanner usbip 3240 1-2
 portripple shares "$D"
-portripple unshare "$D" scanner
 ```
 
-每个客户端公钥限定到一个固定的 serve 命令。取消共享会拒绝新连接。要立即撤销客户端权限，还需断开已有会话、删除对应公钥。重用旧名称前检查授权。
+共享名称为 1 到 48 个小写英文字母、数字或连字符。已有的名称不会被覆盖。只有配置而没有 SSH 配对时，其他电脑无法访问。
 
-- [安全密钥](README.md#security-keys)支持多台客户端待机，实际操作串行。网页注册和登录使用 Linux UHID。Mac 和 Windows 目前没有浏览器虚拟 FIDO 驱动。不要同时发起多次验证。
-- [打印服务](README.md#printers)支持并发访问。授权范围包括端口下全部队列及管理接口，请使用专用服务。
-- [其他 USB 设备](README.md#other-usb-devices)需要配套 USB/IP 后端和客户端驱动。每台设备同时只允许一台客户端独占。设备描述变化时需重新授权。
-- Windows 仍在试验阶段。已在实体 Windows 11 电脑上测试。请先阅读[安全说明](SECURITY.md)。
+## 配对
+
+两台电脑都是 0.4.0 或以上时，应用和命令行都可以用短码配对。共享的一方须为 macOS 或 Linux：
+
+```sh
+portripple pair invite printer                       # on the computer that shares
+portripple pair join me@192.168.1.20/K7QF-29XM-4TRA  # on the computer that uses it
+```
+
+短码包含地址和 60 位随机数。两台电脑用它生成一把临时 SSH 密钥，OpenSSH 只允许这把密钥做一件事：交换长期使用的公钥和共享名称。回复中带有 SSH 主机密钥的证明，所以局域网里的其他机器无法冒充共享的电脑。短码只能使用一次，10 分钟后失效。在此期间拿到短码的人都能配对这一项共享，请不要公开。
+
+共享的电脑会在 `~/.ssh/authorized_keys` 增加一行受限的公钥。另一台会在 `~/.ssh/portripple` 存放密钥、固定的主机密钥和 `printer-studio` 这样的别名，并在 `~/.ssh/config` 增加一行 `Include`。要停止某台电脑的访问，删除它对应的那一行即可。
+
+### 手动配对
+
+使用一个没有管理权限的专用账号，每台客户端的每项共享各用一把密钥，并先核对主机指纹。在服务账号的 `authorized_keys` 中，把每把公钥限制为一条固定命令，路径和公钥换成你自己的。不要开放 shell、转发或配置目录。接上设备前，先确认 OpenSSH 确实执行了限制。
+
+```text
+restrict,command="/usr/local/bin/portripple serve /home/share/.portripple printer" ssh-ed25519 REPLACE_WITH_CLIENT_PUBLIC_KEY
+```
+
+每多一台电脑，就用它自己的密钥另加一行。共享其他设备时，把 `printer` 换成对应的共享名称。然后在客户端的 SSH 配置中设置别名，并自行写入 `known_hosts`。
+
+```text
+Host lab-printer
+    HostName printer-host.local
+    User share
+    IdentityFile ~/.ssh/lab-printer
+    IdentitiesOnly yes
+```
+
+不要设置 `RemoteCommand`，也不要让登录脚本向标准输出打印内容。客户端要求免交互认证和严格的主机密钥检查。按 Ctrl+C 停止客户端。`portripple unshare "$D" printer` 会拒绝之后的连接。要立即撤销访问，还要删除对应的 SSH 公钥并结束已有会话。重新使用旧的共享名称时，留在 `authorized_keys` 里的旧公钥会恢复访问。
+
+### 打印机
+
+请为单台打印机准备专用的本机 IPP 服务，例如已经通过本机打印队列共享的 USB 打印机。授权范围是**整个端口**，包括其他队列和管理页面，不要开放不受限的打印服务器。
+
+运行 `portripple client lab-printer 18631`，再用实际的队列路径添加打印机，例如 `ipp://127.0.0.1:18631/ipp/print`。多台客户端可以使用同一个队列，每个本机端口最多 16 个连接。
+
+### 安全密钥
+
+使用共享的密钥需要小端序 Linux，systemd 支持 OpenFile，并且有 UHID（设备号 10:239）。
+
+1. 把程序安装到 `/usr/local/bin/portripple`，并加载 `uhid` 模块。
+2. 把 `deploy` 中的两个 systemd 单元复制到 `/etc/systemd/system`，在 socket 单元中把 `SocketUser` 设为可信的桌面用户。默认只允许 root。
+3. 以管理员身份运行 `systemctl daemon-reload` 和 `systemctl enable --now portripple-fido.socket`。`/dev/uhid` 保持受限。
+4. 以桌面用户运行 `portripple key lab-key`，其中 `lab-key` 是配对到密钥共享的别名。
+
+卸载前先停止并禁用这个 socket。
+
+多台客户端可以同时待机。共享端用锁逐个处理请求，忙碌时返回 `CHANNEL_BUSY`。一次登录验证在两次响应之间最多占用 30 秒，输入 PIN 会分成多次操作，请不要同时登录，否则密钥可能让另一台的操作失效。PIN 检查不会自动重试。触摸会批准当前正在等待的请求，只在你认得这个请求时才触摸。
+
+集成其他程序时，`portripple key-stdio lab-key` 通过标准输入输出交换 64 字节的 CTAPHID 数据，不会创建浏览器可见的设备。
+
+### 其他 USB 设备
+
+先用隔离且兼容的 [USB/IP 1.1.1 后端](https://docs.kernel.org/usb/usbip_protocol.html)导出设备，只监听本机回环地址，或阻止网络直接访问。在客户端运行 `portripple client lab-scanner 13240`，再用支持该端口的导入工具。Linux 加载 `vhci_hcd` 后的示例：
+
+```sh
+usbip --tcp-port 13240 list -r 127.0.0.1
+sudo usbip --tcp-port 13240 attach -r 127.0.0.1 -b 1-2
+usbip port
+```
+
+停止隧道前，先用导入工具断开对应的虚拟端口。一台设备同时只能由一台客户端使用。共享端只允许列出和导入已授权的总线 ID，并核对包括设备号在内的 USB/IP 描述信息，信息变化后需要重新授权。换成完全相同的设备时，不一定能分辨出来。PortRipple 不附带驱动或内核模块，也不会自动从主机上分离设备。
+
+## 验证
+
+运行 `cargo clippy --locked --all-targets -- -D warnings` 和 `cargo test --locked`。下面的可选测试需要一把空闲的实体密钥，只发送 INIT 和 GetInfo，并在第一个会话保持连接时打开第二个会话。
+
+```sh
+PORTRIPPLE_TEST_VID=1050 PORTRIPPLE_TEST_PID=0406 cargo test --locked --test discovery -- --ignored
+```
+
+本机检查包括 macOS 和 Ubuntu 编译、一把接在 Mac 上的实体密钥、两个经 SSH 并发的 IPP 属性查询，以及 USB/IP 协议测试数据。实际打印、实体设备的 USB/IP 导入，以及用这个独立版本完成的浏览器登录，仍需在真实硬件上验证。这个独立项目不包含私人部署脚本、账号设置或第三方 USB 服务程序。
 
 ## 多服务器调度
 
@@ -149,7 +245,7 @@ portripple client @lab 18631
 
 新增配置命令默认预览，核对后加 `--apply`。旧命令 `share` 和 `unshare` 仍立即生效。调度池只填已配对且可互换的设备别名，下次启动生效。`key-auto` 需要 Linux HID 套接字。禁止导出已挂载的磁盘。
 
-界面支持 16 种语言，中文和日文按所选语言使用各自的字形。暂不支持阿拉伯文等从右到左的文字。文件名以 Unicode 传输，不受 Windows 代码页影响。在 Windows 上，JSON 输出只含 ASCII，其他输出跟随控制台代码页。
+在 Windows 上，JSON 输出只含 ASCII，其他输出跟随控制台代码页。
 
 `mcp` 使用标准输入输出，十个 `portripple_` 工具默认只读或仅预览。仅在可信本地 Agent 上启用 `mcp --allow-write`，用户同意后才传 `confirm: true`。SSH 配对、驱动安装、PIN 输入和触摸由本机用户完成。
 
@@ -175,6 +271,8 @@ portripple storage get drop report.pdf ./copy.pdf
 ### 在文件管理器中挂载网络卷
 
 macOS 访达使用 `mount_webdav`。Ubuntu 的 GNOME 文件管理器需要 `gio` 和 GVfs DAV 后端。Windows 文件资源管理器需要启用 WebClient 服务并留出可用盘符，此功能仍在试验中。
+
+文件夹列表缓存 2 秒，大文件按每段最多 8 MB 读取。分段读取需要两台电脑都是 0.3.6 或以上。文件名以 Unicode 传输，不受 Windows 代码页影响。Linux 上不是 Unicode 的文件名（例如旧的 GBK 或 Shift-JIS 名称）会计入 PortRipple 显示的数量，但无法打开。
 
 读写卷只允许复制新的非空文件。空文件请通过应用内上传。不能原位编辑、覆盖或删除已有文件。请在核对传输结果后再处理源文件。
 
