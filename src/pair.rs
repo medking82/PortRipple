@@ -774,6 +774,46 @@ pub fn links() -> Vec<Link> {
     ssh_folder().map(|ssh| links_in(&ssh)).unwrap_or_default()
 }
 
+/// Ends the use of a share of another computer. An entry that was set up by
+/// hand only leaves the list, because its SSH settings belong to the user.
+#[cfg(feature = "desktop")]
+pub fn forget(dir: &Path, host: &str) -> io::Result<()> {
+    crate::mount::stop(host)?;
+    crate::storage::close_idle(host);
+    forget_in(&ssh_folder()?, dir, host)
+}
+#[cfg(feature = "desktop")]
+fn forget_in(ssh: &Path, dir: &Path, host: &str) -> io::Result<()> {
+    alias(host)?;
+    let folder = ssh.join(FOLDER);
+    if links_in(ssh).iter().any(|l| l.alias == host) {
+        // The settings go last, so a failure leaves the entry on the page.
+        for name in [
+            host.to_owned(),
+            format!("{host}.known_hosts"),
+            format!("{host}.conf"),
+        ] {
+            match fs::remove_file(folder.join(name)) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+                _ => {}
+            }
+        }
+    }
+    let path = dir.join("storage-hosts");
+    match fs::read_to_string(&path) {
+        Ok(old) if old.lines().any(|l| l == host) => {
+            let kept: String = old
+                .lines()
+                .filter(|l| *l != host)
+                .map(|l| format!("{l}\n"))
+                .collect();
+            replace(&path, kept.as_bytes())
+        }
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
 pub fn cli(args: &[&str]) -> io::Result<()> {
     match args {
         ["invite", share] => {
@@ -1046,7 +1086,7 @@ mod tests {
             (second.alias.as_str(), second.port),
             ("office-studio-2", 18632)
         );
-        assert_eq!(links_in(ssh), [first, second]);
+        assert_eq!(links_in(ssh), [first.clone(), second.clone()]);
         // OpenSSH can read the key.
         let out = Command::new("ssh-keygen")
             .args(["-y", "-P", "", "-f"])
@@ -1055,6 +1095,22 @@ mod tests {
             .unwrap();
         let found = String::from_utf8_lossy(&out.stdout).into_owned();
         assert!(found.contains(&base64(&public(&pair))), "{out:?}");
+        #[cfg(feature = "desktop")]
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let list = dir.path().join("storage-hosts");
+            fs::write(&list, "by-hand\nother\n").unwrap();
+            forget_in(ssh, dir.path(), &first.alias).unwrap();
+            assert_eq!(links_in(ssh), [second]);
+            assert_eq!(fs::read_dir(ssh.join(FOLDER)).unwrap().count(), 3);
+            assert_eq!(fs::read_to_string(&list).unwrap(), "by-hand\nother\n");
+            // A key that PortRipple did not make stays.
+            fs::write(ssh.join(FOLDER).join("by-hand"), "key").unwrap();
+            forget_in(ssh, dir.path(), "by-hand").unwrap();
+            assert_eq!(fs::read_to_string(&list).unwrap(), "other\n");
+            assert!(ssh.join(FOLDER).join("by-hand").exists());
+            assert!(forget_in(ssh, dir.path(), "../config").is_err());
+        }
     }
     #[test]
     fn a_code_opens_one_share_once() {

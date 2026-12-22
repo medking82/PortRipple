@@ -7,6 +7,9 @@ fn run(cmd: &mut Command) -> io::Result<()> {
         Err(io::Error::other("System WebDAV mount failed"))
     }
 }
+fn in_use() -> io::Error {
+    io::Error::other("Volume is in use. Close its files and try again.")
+}
 #[cfg(target_os = "macos")]
 pub fn attach(host: &str, url: &str, rw: bool) -> io::Result<std::path::PathBuf> {
     use std::os::unix::fs::DirBuilderExt;
@@ -112,8 +115,7 @@ pub fn find(host: &str) -> io::Result<Option<std::path::PathBuf>> {
 }
 #[cfg(target_os = "macos")]
 pub fn unmount(path: &std::path::Path) -> io::Result<()> {
-    run(Command::new("/sbin/umount").arg(path))
-        .map_err(|_| io::Error::other("Volume is in use. Close its files and try again."))?;
+    run(Command::new("/sbin/umount").arg(path)).map_err(|_| in_use())?;
     // Only an empty folder goes; anything left inside stays for the user.
     let _ = std::fs::remove_dir(path);
     Ok(())
@@ -202,6 +204,10 @@ pub fn reveal(uri: &str) {
     let _ = run(Command::new("gio").args(["open", uri]));
 }
 #[cfg(target_os = "linux")]
+pub fn unmount(uri: &str) -> io::Result<()> {
+    run(Command::new("gio").args(["mount", "-u", uri])).map_err(|_| in_use())
+}
+#[cfg(target_os = "linux")]
 pub fn mounted(uri: &str) -> bool {
     // Only a completed listing without the volume means it is gone. A failed
     // query would otherwise end the worker under a volume still in use.
@@ -247,6 +253,16 @@ pub fn reveal(drive: &str) {
     let _ = Command::new("explorer.exe")
         .arg(format!("{drive}\\"))
         .spawn();
+}
+#[cfg(windows)]
+pub fn unmount(drive: &str) -> io::Result<()> {
+    use std::os::windows::process::CommandExt;
+    // Without an answer to its question, net keeps a drive with open files.
+    run(Command::new("net.exe")
+        .creation_flags(0x08000000)
+        .stdin(std::process::Stdio::null())
+        .args(["use", drive, "/delete"]))
+    .map_err(|_| in_use())
 }
 #[cfg(windows)]
 pub fn mounted(drive: &str) -> bool {

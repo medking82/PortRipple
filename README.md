@@ -54,7 +54,7 @@ A new installation shares nothing. You choose each share, and each computer need
 
 ![Files of a shared folder in Other computers](docs/guide/en/open.webp)
 
-**Shared** lists everything this computer offers. You can pause a folder there. The waste bin next to a share, here and on Home, removes it after a question.
+**Shared** lists everything this computer offers. You can pause a folder there. The waste bin next to a share, here and on Home, removes it after a question. The waste bin next to something you use from another computer removes that connection from this computer.
 
 ![Two folders and a printer under Shared](docs/guide/en/shared.webp)
 
@@ -249,7 +249,7 @@ portripple storage access drop rw
 portripple storage list archive
 portripple storage mount archive
 portripple storage mount drop
-portripple storage unmount drop   # macOS
+portripple storage unmount drop
 portripple storage put drop report.pdf ./report.pdf
 portripple storage get drop report.pdf ./copy.pdf
 ```

@@ -54,7 +54,7 @@ YubiKey は Mac に挿したままです。Linux のブラウザーには仮想�
 
 ![ほかのパソコンの共有フォルダーのファイルを見る](docs/guide/ja/open.webp)
 
-「共有中」には、このパソコンが提供しているものがすべて表示されます。フォルダーの一時停止もここでできます。ここかホームのごみ箱アイコンを押して確認すると、共有を解除できます。
+「共有中」には、このパソコンが提供しているものがすべて表示されます。フォルダーの一時停止もここでできます。ここかホームのごみ箱アイコンを押して確認すると、共有を解除できます。ほかのパソコンから使っている項目のごみ箱アイコンは、このパソコンから接続を削除します。
 
 ![共有中にフォルダー 2 件とプリンター 1 台が並ぶ](docs/guide/ja/shared.webp)
 
@@ -263,7 +263,7 @@ portripple storage access drop rw
 portripple storage list archive
 portripple storage mount archive
 portripple storage mount drop
-portripple storage unmount drop   # macOS
+portripple storage unmount drop
 portripple storage put drop report.pdf ./report.pdf
 portripple storage get drop report.pdf ./copy.pdf
 ```

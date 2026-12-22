@@ -85,6 +85,8 @@ struct Console {
     local: Vec<Row>,
     shared: Vec<Row>,
     removing: Option<Row>,
+    leaving: Option<home::Leaving>,
+    leave_job: Option<Receiver<io::Result<()>>>,
     scan_error: String,
     error: String,
     copied: Option<std::time::Instant>,
@@ -142,6 +144,8 @@ impl Console {
             local: vec![],
             shared: vec![],
             removing: None,
+            leaving: None,
+            leave_job: None,
             scan_error: String::new(),
             error: String::new(),
             copied: None,
@@ -814,46 +818,21 @@ impl Console {
             return;
         };
         let l = self.lang.0;
-        let frame = Frame::new()
-            .fill(PAPER)
-            .stroke(Stroke::new(1., rgb(0xb7cbe0)))
-            .corner_radius(20)
-            .inner_margin(20);
         // A folder stops at once. Other sessions run until they end.
         let live = row.volume.is_none() && self.live.clients.contains_key(&row.title);
-        let mut remove = false;
-        let modal = Modal::new(Id::unique("remove-share"))
-            .frame(frame)
-            .show(ctx, |ui| {
-                let height = if live { 190. } else { 150. };
-                let (a, _) = ui.allocate_exact_size(vec2(380., height), Sense::hover());
-                let p = ui.painter().clone();
-                let title = format!("{}: {}", lang::REMOVE[l], row.title);
-                home::line(&p, a.left(), a.top() + 12., &title, 17., a.width(), INK);
-                let what = home::describe(&row, l);
-                paragraph(&p, a.min + vec2(0., 30.), &what, a.width(), 1, MUTED);
-                let mut at = a.min + vec2(0., 54.);
-                let font = FontId::proportional(14.);
-                let keep = p.layout(lang::KEEP_FILES[l].into(), font, INK, a.width());
-                let below = keep.size().y + 8.;
-                p.galley(at, keep, INK);
-                if live {
-                    at.y += below;
-                    paragraph(&p, at, lang::REMOVE_LIVE[l], a.width(), 3, rgb(0x9b4d05));
-                }
-                let bottom = a.bottom() - 32.;
-                let cancel = r(a.right() - 238., bottom, 114., 32.);
-                if button(ui, cancel, lang::CANCEL_REMOVE[l], false) {
-                    self.removing = None;
-                }
-                let ok = r(a.right() - 114., bottom, 114., 32.);
-                remove = danger(ui, ok, lang::REMOVE[l]);
-            });
-        if modal.should_close() {
+        let answer = question(
+            ctx,
+            lang::REMOVE[l],
+            lang::CANCEL_REMOVE[l],
+            &row.title,
+            &home::describe(&row, l),
+            lang::KEEP_FILES[l],
+            live.then_some(lang::REMOVE_LIVE[l]),
+        );
+        if answer.is_some() {
             self.removing = None;
         }
-        if remove {
-            self.removing = None;
+        if answer == Some(true) {
             if row.volume.is_some() {
                 let result =
                     crate::storage::change_share(&self.dir, &row.title, &row.spec[1], true);
@@ -864,6 +843,44 @@ impl Console {
             } else {
                 self.switch_off_or_on(row);
             }
+        }
+    }
+    /// Asks before a connection to another computer is removed.
+    fn confirm_leaving(&mut self, ctx: &Context) {
+        let l = self.lang.0;
+        if let Some(result) = self.leave_job.as_ref().and_then(|j| j.try_recv().ok()) {
+            self.leave_job = None;
+            self.home.reload();
+            if let Err(e) = result {
+                self.error = crate::printable(&e.to_string());
+            }
+        }
+        let Some(link) = self.leaving.clone() else {
+            return;
+        };
+        let answer = question(
+            ctx,
+            lang::FORGET[l],
+            lang::CANCEL_REMOVE[l],
+            &link.title,
+            &link.detail,
+            lang::FORGET_NOTE[l],
+            None,
+        );
+        if answer.is_some() {
+            self.leaving = None;
+        }
+        if answer == Some(true) {
+            self.error.clear();
+            self.tunnels.retain(|t| t.host != link.alias);
+            // Ejecting a volume can take seconds.
+            let (tx, rx) = mpsc::channel();
+            self.leave_job = Some(rx);
+            let (dir, ctx) = (self.dir.clone(), ctx.clone());
+            std::thread::spawn(move || {
+                let _ = tx.send(crate::pair::forget(&dir, &link.alias));
+                ctx.request_repaint();
+            });
         }
     }
     /// Copies `value` and says so on the button for a moment.
@@ -1116,6 +1133,53 @@ impl Console {
         }
     }
 }
+/// Asks before something is removed. None while there is no answer.
+fn question(
+    ctx: &Context,
+    remove: &str,
+    cancel: &str,
+    title: &str,
+    what: &str,
+    note: &str,
+    warning: Option<&str>,
+) -> Option<bool> {
+    let frame = Frame::new()
+        .fill(PAPER)
+        .stroke(Stroke::new(1., rgb(0xb7cbe0)))
+        .corner_radius(20)
+        .inner_margin(20);
+    let mut answer = None;
+    let modal = Modal::new(Id::unique("remove-share"))
+        .frame(frame)
+        .show(ctx, |ui| {
+            let height = if warning.is_some() { 190. } else { 150. };
+            let (a, _) = ui.allocate_exact_size(vec2(380., height), Sense::hover());
+            let p = ui.painter().clone();
+            let title = format!("{remove}: {title}");
+            home::line(&p, a.left(), a.top() + 12., &title, 17., a.width(), INK);
+            paragraph(&p, a.min + vec2(0., 30.), what, a.width(), 1, MUTED);
+            let mut at = a.min + vec2(0., 54.);
+            let font = FontId::proportional(14.);
+            let note = p.layout(note.into(), font, INK, a.width());
+            let below = note.size().y + 8.;
+            p.galley(at, note, INK);
+            if let Some(warning) = warning {
+                at.y += below;
+                paragraph(&p, at, warning, a.width(), 3, rgb(0x9b4d05));
+            }
+            let bottom = a.bottom() - 32.;
+            if button(ui, r(a.right() - 238., bottom, 114., 32.), cancel, false) {
+                answer = Some(false);
+            }
+            if danger(ui, r(a.right() - 114., bottom, 114., 32.), remove) {
+                answer = Some(true);
+            }
+        });
+    if modal.should_close() && answer.is_none() {
+        answer = Some(false);
+    }
+    answer
+}
 impl eframe::App for Console {
     fn clear_color(&self, _: &Visuals) -> [f32; 4] {
         [0.; 4]
@@ -1243,6 +1307,15 @@ impl Console {
                         [("office".to_owned(), ["192.168.1.24".to_owned()].into())].into();
                     Page::Home
                 }
+                Ok("leave") => {
+                    self.home.demo();
+                    self.leaving = Some(home::Leaving {
+                        alias: "photos-Studio".into(),
+                        title: "photos".into(),
+                        detail: format!("Studio    {}", lang::FILES[self.lang.0]),
+                    });
+                    Page::Home
+                }
                 Ok("shared") => Page::Shared,
                 Ok("remove") => {
                     self.removing = self.shared.iter().find(|r| r.volume.is_some()).cloned();
@@ -1359,6 +1432,7 @@ impl Console {
             self.page(ui, body);
         }
         self.confirm_removal(ui.ctx());
+        self.confirm_leaving(ui.ctx());
         if !self.error.is_empty() {
             let red = rgb(0x9d1c31);
             let strip = r(a.left(), a.bottom() - 42., a.width(), 42.);
@@ -1593,6 +1667,37 @@ mod tests {
             }
             assert!(d.path().exists());
         }
+    }
+    #[test]
+    fn a_connection_leaves_only_after_a_question() {
+        let t = tempfile::tempdir().unwrap();
+        let list = t.path().join("storage-hosts");
+        fs::write(&list, "test-gone\ntest-kept\n").unwrap();
+        let mut app = Console::new(&Context::default(), t.path().into());
+        app.lang = Lang(2);
+        let c = pos2(990., 690.) / 2.;
+        for answer in [c + vec2(9., 59.), c + vec2(133., 59.)] {
+            assert_eq!(fs::read_to_string(&list).unwrap().lines().count(), 2);
+            frame(&mut app, vec![]);
+            click(&mut app, 939., 116.);
+            assert_eq!(app.leaving.as_ref().unwrap().alias, "test-gone");
+            frame(&mut app, vec![]);
+            click(&mut app, answer.x, answer.y);
+            assert!(app.leaving.is_none());
+        }
+        for _ in 0..200 {
+            frame(&mut app, vec![]);
+            if app.leave_job.is_none() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            app.leave_job.is_none() && app.error.is_empty(),
+            "{}",
+            app.error
+        );
+        assert_eq!(fs::read_to_string(&list).unwrap(), "test-kept\n");
     }
     #[test]
     fn desktop_round_trip() {

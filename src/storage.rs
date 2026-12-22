@@ -768,6 +768,12 @@ fn take(host: &str) -> Option<Link> {
     stale.into_iter().for_each(Link::close);
     found
 }
+/// Closes the sessions that wait for the next request.
+#[cfg(feature = "desktop")]
+pub fn close_idle(host: &str) {
+    let idle = pool().idle.remove(host).unwrap_or_default();
+    idle.into_iter().for_each(Link::close);
+}
 fn keep(host: &str, mut link: Link) {
     link.since = Instant::now();
     let mut p = pool();

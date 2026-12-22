@@ -10,15 +10,15 @@
 
 ## 每台都能共享，也能使用
 
-所有电脑都用同一个应用，不分固定的主机。一台电脑可以共享自己的设备，同时使用别台的设备。下图的 Mac 把安全密钥共享给 Linux 电脑，也在使用那台电脑的磁盘。
+所有电脑都用同一个应用，不分固定的主机。一台电脑可以共享自己的设备，同时使用其他电脑的设备。下图的 Mac 把安全密钥共享给 Linux 电脑，也在使用那台电脑的磁盘。
 
 ![Mac 共享安全密钥并使用磁盘，Linux 电脑共享磁盘并使用安全密钥](docs/guide/zh-CN/both.svg)
 
-「首页」同时显示两边：这台电脑共享了什么，又在使用别台的什么。
+「首页」同时显示两边：这台电脑共享了什么，又在使用其他电脑的什么。
 
 ![首页左侧是三个共享项目，右侧是正在使用的安全密钥和文件夹](docs/guide/zh-CN/home.webp)
 
-## 用插在别台电脑上的安全密钥登录
+## 用插在另一台电脑上的安全密钥登录
 
 YubiKey 一直插在 Mac 上，Linux 的浏览器会看到一个虚拟密钥。网站要求验证时，触摸实体密钥即可。多台电脑可以同时保持连接，密钥一次处理一个请求。
 
@@ -46,7 +46,7 @@ YubiKey 一直插在 Mac 上，Linux 的浏览器会看到一个虚拟密钥。�
 
 ![在添加共享中选择文件夹和读写权限](docs/guide/zh-CN/add.webp)
 
-**2. 配对另一台电脑。** 在「配对电脑」选择共享项目，点击「生成配对码」。到另一台电脑的「使用别台」输入这个短码。配对码只能使用一次，10 分钟后失效。共享的电脑需要开启 SSH 服务：macOS 打开「远程登录」，Linux 安装 openssh-server，Windows 在「设置 → 系统 → 可选功能」添加「OpenSSH 服务器」并启动服务。由 Windows 共享并用短码配对，需要 0.4.3。
+**2. 配对另一台电脑。** 在「配对电脑」选择共享项目，点击「生成配对码」。在另一台电脑点击「连接其他电脑」，输入这个短码。配对码只能使用一次，10 分钟后失效。共享的电脑需要开启 SSH 服务：macOS 打开「远程登录」，Linux 安装 openssh-server，Windows 在「设置 → 系统 → 可选功能」添加「OpenSSH 服务器」并启动服务。由 Windows 共享并用短码配对，需要 0.4.3。
 
 ![配对电脑页面显示的配对码](docs/guide/zh-CN/pair.webp)
 
@@ -54,7 +54,7 @@ YubiKey 一直插在 Mac 上，Linux 的浏览器会看到一个虚拟密钥。�
 
 ![在其他电脑中查看共享文件夹的文件](docs/guide/zh-CN/open.webp)
 
-「已共享」会列出这台电脑提供的所有项目，也可以在这里暂停文件夹。点这里或首页上的垃圾桶图标，确认后即可移除共享。
+「已共享」会列出这台电脑提供的所有项目，也可以在这里暂停文件夹。点这里或首页上的垃圾桶图标，确认后即可移除共享。「来自其他电脑」一栏的垃圾桶图标，用来移除这台电脑上的连接。
 
 ![已共享页面列出两个文件夹和一台打印机](docs/guide/zh-CN/shared.webp)
 
@@ -263,7 +263,7 @@ portripple storage access drop rw
 portripple storage list archive
 portripple storage mount archive
 portripple storage mount drop
-portripple storage unmount drop   # macOS
+portripple storage unmount drop
 portripple storage put drop report.pdf ./report.pdf
 portripple storage get drop report.pdf ./copy.pdf
 ```

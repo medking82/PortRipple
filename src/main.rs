@@ -54,7 +54,7 @@ Agent (desktop build): status | doctor | devices --json | pools | pool NAME HOST
 Pairing:
   pair invite SHARE (on the computer that shares) | pair join CODE (on the other one)
 Storage:
-  storage mount SSH_ALIAS (macOS: kept across logins) | storage unmount SSH_ALIAS (macOS)
+  storage mount SSH_ALIAS (macOS: kept across logins) | storage unmount SSH_ALIAS
   storage remember NAME (Linux)
   storage share NAME ro|rw ABSOLUTE_DIRECTORY | storage access NAME ro|rw
   storage list SSH_ALIAS [FOLDER] | storage mkdir SSH_ALIAS FOLDER
@@ -291,7 +291,7 @@ fn run(args: &[&str]) -> io::Result<()> {
         ["storage", "mount", host] => mount::start(host),
         #[cfg(feature = "desktop")]
         ["storage", "mount-worker", host] => mount::worker(host),
-        #[cfg(all(feature = "desktop", target_os = "macos"))]
+        #[cfg(feature = "desktop")]
         ["storage", "unmount", host] => mount::stop(host),
         ["storage", rest @ ..] => storage::cli(rest),
         ["pair", rest @ ..] => pair::cli(rest),

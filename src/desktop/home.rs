@@ -77,6 +77,15 @@ struct Use {
     detail: String,
     online: bool,
     act: Act,
+    /// The alias of a saved connection, which the user can remove.
+    saved: Option<String>,
+}
+/// A connection that the user wants to remove.
+#[derive(Clone)]
+pub(super) struct Leaving {
+    pub alias: String,
+    pub title: String,
+    pub detail: String,
 }
 /// The kind of a share in the user's words, with what tells two apart.
 pub(super) fn describe(row: &Row, l: usize) -> String {
@@ -138,6 +147,8 @@ impl Console {
                     None if key => Act::None,
                     None => Act::Open(link.clone()),
                 },
+                // A system service holds a key that is not a tunnel of ours.
+                saved: (running.is_some() || !key).then(|| link.alias.clone()),
             });
         }
         let linked = |host: &str| self.home.links.iter().any(|link| link.alias == host);
@@ -152,6 +163,7 @@ impl Console {
                     detail: format!("{host}    {name}    {id}"),
                     online: *online,
                     act: Act::None,
+                    saved: None,
                 });
             }
         }
@@ -165,6 +177,7 @@ impl Console {
                     detail: t.endpoint.clone(),
                     online: true,
                     act: Act::Stop(i),
+                    saved: None,
                 });
             }
         }
@@ -176,6 +189,7 @@ impl Console {
                 detail: lang::FILES[l].into(),
                 online: self.home.mounted.contains(host),
                 act: Act::Browse(host.clone()),
+                saved: Some(host.clone()),
             });
         }
         // Stable, so the rows of one kind keep their order.
@@ -237,7 +251,12 @@ impl Console {
                             _ => lang::FILES_OPEN[l],
                         };
                         let b = if wide { 96. } else { 78. };
-                        let room = end - x - if label.is_empty() { 0. } else { b + 10. };
+                        let bin_at = r(end - BIN, cy - BIN / 2., BIN, BIN);
+                        let right = match u.saved {
+                            Some(_) => bin_at.left() - 8.,
+                            None => end,
+                        };
+                        let room = right - x - if label.is_empty() { 0. } else { b + 10. };
                         let detail = if wide { &u.detail } else { &u.place };
                         line(&p, x, cy - 10., &u.title, 16., room, INK);
                         let (color, state) = if u.online {
@@ -257,8 +276,18 @@ impl Console {
                             line(&p, x, cy + 11., detail, 14., room, MUTED);
                         }
                         response.on_hover_text(format!("{}\n{}", u.title, u.detail));
-                        let at = r(end - b, cy - 15., b, 30.);
+                        let at = r(right - b, cy - 15., b, 30.);
                         ui.push_id((i, wide), |ui| {
+                            if let Some(alias) = &u.saved
+                                && bin(ui, bin_at, lang::FORGET[l])
+                                && self.leave_job.is_none()
+                            {
+                                self.leaving = Some(Leaving {
+                                    alias: alias.clone(),
+                                    title: u.title.clone(),
+                                    detail: u.detail.clone(),
+                                });
+                            }
                             if !label.is_empty() && button(ui, at, label, false) {
                                 act = u.act.clone();
                             }

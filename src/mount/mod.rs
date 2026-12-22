@@ -105,6 +105,23 @@ pub fn start(host: &str) -> io::Result<()> {
         || "Saved. The share appears when its server is reachable.".into(),
     )))
 }
+/// Ejects the volume and waits for its worker to end.
+#[cfg(not(target_os = "macos"))]
+pub fn stop(host: &str) -> io::Result<()> {
+    let host = checked(host)?;
+    let dir = crate::profile::default_dir()?;
+    if !active(&dir, host) {
+        return Ok(());
+    }
+    native::unmount(&std::fs::read_to_string(record(host)?)?)?;
+    for _ in 0..40 {
+        if !active(&dir, host) {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    Err(io::Error::other("The share is still mounted. Try again."))
+}
 #[cfg(target_os = "macos")]
 pub fn stop(host: &str) -> io::Result<()> {
     let host = checked(host)?;

@@ -54,7 +54,7 @@ YubiKey는 Mac에 꽂아 둡니다. Linux 브라우저에는 가상 키로 보�
 
 ![다른 컴퓨터의 공유 폴더의 파일 보기](docs/guide/ko/open.webp)
 
-'공유 중'에는 이 컴퓨터가 제공하는 모든 항목이 표시됩니다. 여기서 폴더를 일시 중지할 수 있습니다. 여기나 홈에서 휴지통 아이콘을 누르고 확인하면 공유가 해제됩니다.
+'공유 중'에는 이 컴퓨터가 제공하는 모든 항목이 표시됩니다. 여기서 폴더를 일시 중지할 수 있습니다. 여기나 홈에서 휴지통 아이콘을 누르고 확인하면 공유가 해제됩니다. 다른 컴퓨터에서 가져와 쓰는 항목 옆의 휴지통 아이콘은 이 컴퓨터에서 연결을 제거합니다.
 
 ![공유 중 화면에 폴더 두 개와 프린터 한 대 표시](docs/guide/ko/shared.webp)
 
@@ -263,7 +263,7 @@ portripple storage access drop rw
 portripple storage list archive
 portripple storage mount archive
 portripple storage mount drop
-portripple storage unmount drop   # macOS
+portripple storage unmount drop
 portripple storage put drop report.pdf ./report.pdf
 portripple storage get drop report.pdf ./copy.pdf
 ```

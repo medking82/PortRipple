@@ -10,15 +10,15 @@
 
 ## 每台都能共享，也能使用
 
-所有電腦都用同一個應用程式，不分固定的主機。一台電腦可以共享自己的裝置，同時使用別台的裝置。下圖的 Mac 把安全金鑰共享給 Linux 電腦，也在使用那台電腦的磁碟。
+所有電腦都用同一個應用程式，不分固定的主機。一台電腦可以共享自己的裝置，同時使用其他電腦的裝置。下圖的 Mac 把安全金鑰共享給 Linux 電腦，也在使用那台電腦的磁碟。
 
 ![Mac 共享安全金鑰並使用磁碟，Linux 電腦共享磁碟並使用安全金鑰](docs/guide/zh-TW/both.svg)
 
-「首頁」同時顯示兩邊：這台電腦共享了什麼，又在使用別台的什麼。
+「首頁」同時顯示兩邊：這台電腦共享了什麼，又在使用其他電腦的什麼。
 
 ![首頁左側是三個共享項目，右側是正在使用的安全金鑰和資料夾](docs/guide/zh-TW/home.webp)
 
-## 用插在別台電腦上的安全金鑰登入
+## 用插在另一台電腦上的安全金鑰登入
 
 YubiKey 一直插在 Mac 上，Linux 的瀏覽器會看到一支虛擬金鑰。網站要求驗證時，觸碰實體金鑰即可。多台電腦可以同時保持連線，金鑰一次處理一個要求。
 
@@ -46,7 +46,7 @@ YubiKey 一直插在 Mac 上，Linux 的瀏覽器會看到一支虛擬金鑰。�
 
 ![在新增共享中選擇資料夾與讀寫權限](docs/guide/zh-TW/add.webp)
 
-**2. 配對另一台電腦。** 在「配對電腦」選擇共享項目，按「產生配對碼」。到另一台電腦的「使用別台」輸入這個短碼。配對碼只能使用一次，10 分鐘後失效。共享的電腦需要開啟 SSH 服務：macOS 開啟「遠端登入」，Linux 安裝 openssh-server，Windows 在「設定 → 系統 → 選用功能」新增「OpenSSH 伺服器」並啟動服務。由 Windows 共享並用短碼配對，需要 0.4.3。
+**2. 配對另一台電腦。** 在「配對電腦」選擇共享項目，按「產生配對碼」。在另一台電腦按「連接其他電腦」，輸入這個短碼。配對碼只能使用一次，10 分鐘後失效。共享的電腦需要開啟 SSH 服務：macOS 開啟「遠端登入」，Linux 安裝 openssh-server，Windows 在「設定 → 系統 → 選用功能」新增「OpenSSH 伺服器」並啟動服務。由 Windows 共享並用短碼配對，需要 0.4.3。
 
 ![配對電腦頁面顯示的配對碼](docs/guide/zh-TW/pair.webp)
 
@@ -54,7 +54,7 @@ YubiKey 一直插在 Mac 上，Linux 的瀏覽器會看到一支虛擬金鑰。�
 
 ![在其他電腦中查看共享資料夾的檔案](docs/guide/zh-TW/open.webp)
 
-「已共享」會列出這台電腦提供的所有項目，也可以在這裡暫停資料夾。點這裡或首頁上的垃圾桶圖示，確認後即可移除共享。
+「已共享」會列出這台電腦提供的所有項目，也可以在這裡暫停資料夾。點這裡或首頁上的垃圾桶圖示，確認後即可移除共享。「來自其他電腦」一欄的垃圾桶圖示，用來移除這台電腦上的連線。
 
 ![已共享頁面列出兩個資料夾和一台印表機](docs/guide/zh-TW/shared.webp)
 
@@ -263,7 +263,7 @@ portripple storage access drop rw
 portripple storage list archive
 portripple storage mount archive
 portripple storage mount drop
-portripple storage unmount drop   # macOS
+portripple storage unmount drop
 portripple storage put drop report.pdf ./report.pdf
 portripple storage get drop report.pdf ./copy.pdf
 ```
