@@ -607,14 +607,19 @@ impl Console {
                                 } else {
                                     &row.detail
                                 };
-                                let clip = r(left, cy - 38., end - left - 152., 45.);
+                                let clip = r(left, cy - 38., end - left, 45.);
                                 let text = p.with_clip_rect(clip.intersect(p.clip_rect()));
                                 label(&text, left, cy - 25., &row.title, 16., INK);
                                 label(&text, left, cy - 5., detail, 14., MUTED);
                                 ui.interact(clip, ui.scope_id().with(("path", i)), Sense::hover())
                                     .on_hover_text(format!("{}\n{}", row.title, row.detail));
+                                let (access, small) = (132., 86.);
+                                let mut taken = small + 6. + BIN;
+                                if online {
+                                    taken += access + 6.;
+                                }
                                 let status = p.with_clip_rect(
-                                    r(left - 6., cy + 6., end - left - 180., 30.)
+                                    r(left - 6., cy + 6., end - left - taken, 30.)
                                         .intersect(p.clip_rect()),
                                 );
                                 status.circle_filled(pos2(left + 4., cy + 21.), 4., color);
@@ -623,7 +628,7 @@ impl Console {
                                     if online
                                         && button(
                                             ui,
-                                            r(end - 144., cy - 36., 144., 28.),
+                                            r(end - taken, cy + 7., access, 28.),
                                             if rw {
                                                 lang::FILES_RW[l]
                                             } else {
@@ -636,7 +641,7 @@ impl Console {
                                     }
                                     if button(
                                         ui,
-                                        r(end - 178., cy + 7., 86., 28.),
+                                        r(end - BIN - 6. - small, cy + 7., small, 28.),
                                         if paused {
                                             lang::RESUME[l]
                                         } else {
@@ -644,14 +649,9 @@ impl Console {
                                         },
                                         false,
                                     ) {
-                                        change = Some((row.clone(), false));
+                                        change = Some(row.clone());
                                     }
-                                    if button(
-                                        ui,
-                                        r(end - 86., cy + 7., 86., 28.),
-                                        lang::REMOVE[l],
-                                        false,
-                                    ) {
+                                    if bin(ui, r(end - BIN, cy + 6., BIN, BIN), lang::REMOVE[l]) {
                                         self.removing = Some(row.clone());
                                     }
                                 });
@@ -690,13 +690,12 @@ impl Console {
                             .on_hover_text(format!("{}\n{detail}", row.title));
                             if damaged {
                                 ui.push_id(&row.title, |ui| {
-                                    if button(
+                                    if bin(
                                         ui,
-                                        r(end - 86., cy - 14., 86., 28.),
+                                        r(end - BIN, cy - BIN / 2., BIN, BIN),
                                         lang::REMOVE[self.lang.0],
-                                        false,
                                     ) {
-                                        toggle = Some(i)
+                                        self.removing = Some(row.clone());
                                     }
                                 });
                             } else if row.spec.is_empty() {
@@ -730,10 +729,11 @@ impl Console {
                             } else {
                                 let on = row.grant.is_some();
                                 let b = r(end - 47., cy - 13., 47., 26.);
+                                let edge = if local { end - 60. } else { end - BIN - 12. };
                                 {
                                     let color = if on { rgb(0x13854e) } else { MUTED };
                                     p.text(
-                                        pos2(end - 60., cy),
+                                        pos2(edge, cy),
                                         Align2::RIGHT_CENTER,
                                         if peers.is_some() {
                                             lang::CONNECTED[self.lang.0]
@@ -747,7 +747,15 @@ impl Console {
                                     );
                                 }
                                 let id = (local, &row.title, &row.detail);
-                                if switch(ui, b, id, &row.title, on) {
+                                // A saved share is gone when it is off, so ask first.
+                                if !local {
+                                    let b = r(end - BIN, cy - BIN / 2., BIN, BIN);
+                                    ui.push_id(&row.title, |ui| {
+                                        if bin(ui, b, lang::REMOVE[self.lang.0]) {
+                                            self.removing = Some(row.clone());
+                                        }
+                                    });
+                                } else if switch(ui, b, id, &row.title, on) {
                                     toggle = Some(i)
                                 }
                             }
@@ -755,51 +763,8 @@ impl Console {
                     });
             },
         );
-        if let Some(row) = self.removing.clone() {
-            let l = self.lang.0;
-            let frame = Frame::new()
-                .fill(PAPER)
-                .stroke(Stroke::new(1., rgb(0xb7cbe0)))
-                .corner_radius(20)
-                .inner_margin(20);
-            let modal =
-                Modal::new(Id::unique("remove-storage"))
-                    .frame(frame)
-                    .show(ui.ctx(), |ui| {
-                        let (a, _) = ui.allocate_exact_size(vec2(380., 150.), Sense::hover());
-                        let p = ui.painter().clone();
-                        let title = format!("{}: {}", lang::REMOVE[l], row.title);
-                        label(
-                            &p.with_clip_rect(a),
-                            a.left(),
-                            a.top() + 12.,
-                            &title,
-                            17.,
-                            INK,
-                        );
-                        paragraph(&p, a.min + vec2(0., 30.), &row.detail, a.width(), 1, MUTED);
-                        let at = a.min + vec2(0., 54.);
-                        paragraph(&p, at, lang::KEEP_FILES[l], a.width(), 3, INK);
-                        let bottom = a.bottom() - 32.;
-                        if button(
-                            ui,
-                            r(a.right() - 238., bottom, 114., 32.),
-                            lang::CANCEL_REMOVE[l],
-                            false,
-                        ) {
-                            self.removing = None;
-                        }
-                        if danger(ui, r(a.right() - 114., bottom, 114., 32.), lang::REMOVE[l]) {
-                            change = Some((row, true));
-                            self.removing = None;
-                        }
-                    });
-            if modal.should_close() {
-                self.removing = None;
-            }
-        }
-        if let Some((row, remove)) = change {
-            let result = crate::storage::change_share(&self.dir, &row.title, &row.spec[1], remove);
+        if let Some(row) = change {
+            let result = crate::storage::change_share(&self.dir, &row.title, &row.spec[1], false);
             self.refresh();
             if let Err(e) = result {
                 self.error = e.to_string();
@@ -822,22 +787,83 @@ impl Console {
             return;
         }
         if let Some(i) = toggle {
-            let (row, dir, lang) = (rows[i].clone(), self.dir.clone(), self.lang);
-            let (tx, rx) = mpsc::channel();
-            hid_job(move || {
-                let _ = tx.send(row.toggle(&dir, lang));
-            });
-            let result = rx
-                .recv()
-                .unwrap_or_else(|_| Err(io::Error::other("HID error")));
-            self.refresh();
-            if let Err(e) = result {
-                self.error = e.to_string()
-            }
+            self.switch_off_or_on(rows[i].clone());
         }
         if let Some(usb) = add {
             self.mode(usb);
             self.navigate(Page::Add)
+        }
+    }
+    fn switch_off_or_on(&mut self, row: Row) {
+        let (dir, lang) = (self.dir.clone(), self.lang);
+        let (tx, rx) = mpsc::channel();
+        hid_job(move || {
+            let _ = tx.send(row.toggle(&dir, lang));
+        });
+        let result = rx
+            .recv()
+            .unwrap_or_else(|_| Err(io::Error::other("HID error")));
+        self.refresh();
+        if let Err(e) = result {
+            self.error = e.to_string()
+        }
+    }
+    /// Asks before a share is removed, on every page that has the button.
+    fn confirm_removal(&mut self, ctx: &Context) {
+        let Some(row) = self.removing.clone() else {
+            return;
+        };
+        let l = self.lang.0;
+        let frame = Frame::new()
+            .fill(PAPER)
+            .stroke(Stroke::new(1., rgb(0xb7cbe0)))
+            .corner_radius(20)
+            .inner_margin(20);
+        // A folder stops at once. Other sessions run until they end.
+        let live = row.volume.is_none() && self.live.clients.contains_key(&row.title);
+        let mut remove = false;
+        let modal = Modal::new(Id::unique("remove-share"))
+            .frame(frame)
+            .show(ctx, |ui| {
+                let height = if live { 190. } else { 150. };
+                let (a, _) = ui.allocate_exact_size(vec2(380., height), Sense::hover());
+                let p = ui.painter().clone();
+                let title = format!("{}: {}", lang::REMOVE[l], row.title);
+                home::line(&p, a.left(), a.top() + 12., &title, 17., a.width(), INK);
+                let what = home::describe(&row, l);
+                paragraph(&p, a.min + vec2(0., 30.), &what, a.width(), 1, MUTED);
+                let mut at = a.min + vec2(0., 54.);
+                let font = FontId::proportional(14.);
+                let keep = p.layout(lang::KEEP_FILES[l].into(), font, INK, a.width());
+                let below = keep.size().y + 8.;
+                p.galley(at, keep, INK);
+                if live {
+                    at.y += below;
+                    paragraph(&p, at, lang::REMOVE_LIVE[l], a.width(), 3, rgb(0x9b4d05));
+                }
+                let bottom = a.bottom() - 32.;
+                let cancel = r(a.right() - 238., bottom, 114., 32.);
+                if button(ui, cancel, lang::CANCEL_REMOVE[l], false) {
+                    self.removing = None;
+                }
+                let ok = r(a.right() - 114., bottom, 114., 32.);
+                remove = danger(ui, ok, lang::REMOVE[l]);
+            });
+        if modal.should_close() {
+            self.removing = None;
+        }
+        if remove {
+            self.removing = None;
+            if row.volume.is_some() {
+                let result =
+                    crate::storage::change_share(&self.dir, &row.title, &row.spec[1], true);
+                self.refresh();
+                if let Err(e) = result {
+                    self.error = e.to_string();
+                }
+            } else {
+                self.switch_off_or_on(row);
+            }
         }
     }
     /// Copies `value` and says so on the button for a moment.
@@ -915,6 +941,12 @@ impl Console {
     }
     fn form(&mut self, ui: &mut Ui, area: Rect) {
         let client = self.page == Page::Client;
+        // Very long input fields are hard to read. A file list uses the width.
+        let area = if client {
+            area
+        } else {
+            area.with_max_x(area.right().min(area.left() + 640.))
+        };
         let p = ui.painter().clone();
         let x = area.left();
         let y = area.top();
@@ -1071,7 +1103,7 @@ impl Console {
             self.error.clear();
             return;
         }
-        if !self.use_rows(ui, r(x, y - 4., area.width(), area.height() - 38.), true) {
+        if self.use_rows(ui, r(x, y - 4., area.width(), area.height() - 38.), true) == 0 {
             let c = area.center();
             glyph(&p, c - vec2(0., 46.), Kind::Usb);
             p.text(
@@ -1204,6 +1236,13 @@ impl Console {
                     self.choosing_language = true;
                     Page::Home
                 }
+                Ok("ask") => {
+                    self.home.demo();
+                    self.removing = self.shared.iter().find(|r| r.volume.is_none()).cloned();
+                    self.live.clients =
+                        [("office".to_owned(), ["192.168.1.24".to_owned()].into())].into();
+                    Page::Home
+                }
                 Ok("shared") => Page::Shared,
                 Ok("remove") => {
                     self.removing = self.shared.iter().find(|r| r.volume.is_some()).cloned();
@@ -1319,6 +1358,7 @@ impl Console {
         } else {
             self.page(ui, body);
         }
+        self.confirm_removal(ui.ctx());
         if !self.error.is_empty() {
             let red = rgb(0x9d1c31);
             let strip = r(a.left(), a.bottom() - 42., a.width(), 42.);
@@ -1514,17 +1554,45 @@ mod tests {
         app.page = Page::Shared;
         app.lang = Lang(2);
         frame(&mut app, vec![]);
-        click(&mut app, 819., 146.);
+        click(&mut app, 875., 146.);
         assert!(app.shared[0].spec[1].starts_with("paused "));
         frame(&mut app, vec![]);
-        click(&mut app, 819., 146.);
+        click(&mut app, 875., 146.);
         assert_eq!(app.shared[0].volume, Some(crate::storage::Volume::Online));
-        click(&mut app, 911., 146.);
+        click(&mut app, 939., 146.);
         assert!(app.removing.is_some());
         frame(&mut app, vec![]);
         click(&mut app, 150., 500.);
         assert!(app.removing.is_none());
         assert_eq!(app.shared.len(), 1);
+    }
+    #[test]
+    fn home_removes_only_after_a_question() {
+        for (size, button) in [
+            (vec2(990., 690.), pos2(600., 116.)),
+            (LEAST.into(), pos2(509., 116.)),
+        ] {
+            let t = tempfile::tempdir().unwrap();
+            let d = tempfile::tempdir().unwrap();
+            crate::storage::grant(t.path(), "a-disk", "ro", d.path()).unwrap();
+            crate::shares::add(t.path(), "b-office", &["ipp", "8631"]).unwrap();
+            let mut app = Console::new(&Context::default(), t.path().into());
+            app.lang = Lang(2);
+            let c = size.to_pos2() / 2.;
+            for left in [1, 0] {
+                for (answer, rows) in [(c + vec2(9., 59.), left + 1), (c + vec2(133., 59.), left)] {
+                    frame_in(&mut app, size, vec![]);
+                    click_in(&mut app, size, button);
+                    assert!(app.removing.is_some() && app.page == Page::Home);
+                    assert_eq!(app.shared.len(), left + 1);
+                    frame_in(&mut app, size, vec![]);
+                    click_in(&mut app, size, answer);
+                    assert!(app.removing.is_none() && app.error.is_empty());
+                    assert_eq!(model::grants(t.path()).unwrap().len(), rows);
+                }
+            }
+            assert!(d.path().exists());
+        }
     }
     #[test]
     fn desktop_round_trip() {
@@ -1554,8 +1622,13 @@ mod tests {
         assert!(app.page == Page::Shared, "{}", app.error);
         assert_eq!(app.shared.len(), 1);
         frame(&mut app, vec![]);
-        click(&mut app, 931., 109.);
+        click(&mut app, 939., 109.);
+        assert!(app.removing.is_some());
+        assert_eq!(model::grants(&dir).unwrap().len(), 1);
+        frame(&mut app, vec![]);
+        click(&mut app, 628., 404.);
         assert!(model::grants(&dir).unwrap().is_empty());
+        frame(&mut app, vec![]);
         click(&mut app, 78., 238.);
         assert!(app.page == Page::Client);
         app.live.remote = vec![("lab".into(), "1050:0406".into(), true)];
@@ -1578,7 +1651,7 @@ mod tests {
             assert!(!Finish::load(&dir).live);
         }
         frame(&mut app, vec![]);
-        click(&mut app, 315., 220.);
+        click(&mut app, 315., 184.);
         assert!(!Finish::load(&dir).liquid);
         fs::remove_file(dir.join("appearance")).unwrap();
         for i in 0..NAMES.len() {

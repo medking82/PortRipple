@@ -16,6 +16,7 @@ READY_DISK = Disponible
 REMOVE = Quitar
 CANCEL_REMOVE = Cancelar
 KEEP_FILES = Solo se quitará la configuración del recurso. Los archivos y los emparejamientos SSH se conservan.
+REMOVE_LIVE = Un equipo conectado conserva el acceso hasta que se desconecte.
 REFRESH = Actualizar
 EMPTY = No se encontraron dispositivos USB
 NONE = Aún no hay dispositivos compartidos

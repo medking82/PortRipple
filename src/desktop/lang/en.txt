@@ -16,6 +16,7 @@ READY_DISK = Available
 REMOVE = Remove
 CANCEL_REMOVE = Cancel
 KEEP_FILES = Only the share settings will be removed. Files and SSH pairings stay intact.
+REMOVE_LIVE = A connected computer keeps access until it disconnects.
 REFRESH = Refresh
 EMPTY = No USB devices found
 NONE = No shared devices yet

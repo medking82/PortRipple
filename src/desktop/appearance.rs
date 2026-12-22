@@ -238,6 +238,13 @@ impl Console {
         if self.finish.desktop {
             note(lang::SYSNOTE[i], 64.);
         }
+        // Without that explanation the rest moves up.
+        #[cfg(target_os = "linux")]
+        let noted = self.finish.live || self.finish.desktop;
+        #[cfg(not(target_os = "linux"))]
+        let noted = self.finish.desktop;
+        let lift = if noted { 0. } else { 36. };
+        let y = y - lift;
         label(&p, x, y + 120., lang::MATERIAL[i], 16., INK);
         if let Some(n) = segmented(
             ui,
@@ -253,7 +260,7 @@ impl Console {
             } else {
                 lang::FROSTNOTE[i]
             },
-            176.,
+            176. - lift,
         );
         label(&p, x, y + 232., lang::STRENGTH[i], 16., INK);
         ui.scope_builder(

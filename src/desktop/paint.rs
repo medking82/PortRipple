@@ -148,6 +148,34 @@ pub fn press(ui: &mut Ui, rect: Rect, t: &str, primary: bool) -> Response {
     fitted(p, rect, t, if primary { PAPER } else { INK });
     resp
 }
+/// Side of the square button with a waste bin.
+pub const BIN: f32 = 30.;
+/// A waste bin without text. `t` names it in the tooltip and for screen readers.
+pub fn bin(ui: &mut Ui, rect: Rect, t: &str) -> bool {
+    let resp = hit(ui, rect, "bin", t);
+    let lit = resp.hovered() || resp.has_focus();
+    let (fill, edge, ink) = if resp.is_pointer_button_down_on() {
+        (rgb(0xf9d3d9), rgb(0xeeb4be), rgb(0x9d1c31))
+    } else if lit {
+        (rgb(0xfdebee), rgb(0xeeb4be), rgb(0x9d1c31))
+    } else {
+        (PAPER, rgb(0xd2deef), rgb(0x3f5876))
+    };
+    let p = ui.painter();
+    p.rect(rect, 15, fill, Stroke::new(1., edge), StrokeKind::Inside);
+    let c = rect.center();
+    let pen = Stroke::new(1.5, ink);
+    let path = |points: &[(f32, f32)]| {
+        let points = points.iter().map(|(x, y)| c + vec2(*x, *y)).collect();
+        p.add(Shape::line(points, pen));
+    };
+    path(&[(-6.5, -4.), (6.5, -4.)]);
+    path(&[(-2.5, -4.), (-2.5, -6.5), (2.5, -6.5), (2.5, -4.)]);
+    path(&[(-5., -4.), (-4.2, 6.5), (4.2, 6.5), (5., -4.)]);
+    path(&[(-1.6, -1.2), (-1.6, 3.8)]);
+    path(&[(1.6, -1.2), (1.6, 3.8)]);
+    resp.on_hover_text(t).clicked()
+}
 /// The name in front of an input. It stays clear of the input.
 pub fn field_name(p: &Painter, at: Pos2, t: &str, room: f32) {
     let lay = |size| p.layout_no_wrap(t.to_owned(), FontId::proportional(size), INK);

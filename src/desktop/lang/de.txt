@@ -16,6 +16,7 @@ READY_DISK = Verfügbar
 REMOVE = Entfernen
 CANCEL_REMOVE = Abbrechen
 KEEP_FILES = Nur die Freigabe wird entfernt. Dateien und SSH-Kopplungen bleiben erhalten.
+REMOVE_LIVE = Ein verbundener Computer behält den Zugriff, bis er die Verbindung trennt.
 REFRESH = Aktualisieren
 EMPTY = Keine USB-Geräte gefunden
 NONE = Noch keine freigegebenen Geräte

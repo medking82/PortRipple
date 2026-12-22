@@ -54,7 +54,7 @@ A new installation shares nothing. You choose each share, and each computer need
 
 ![Files of a shared folder in Other computers](docs/guide/en/open.webp)
 
-**Shared** lists everything this computer offers. You can pause or remove a share there.
+**Shared** lists everything this computer offers. You can pause a folder there. The waste bin next to a share, here and on Home, removes it after a question.
 
 ![Two folders and a printer under Shared](docs/guide/en/shared.webp)
 

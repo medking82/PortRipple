@@ -101,6 +101,8 @@ pub(super) fn line(p: &Painter, x: f32, y: f32, text: &str, size: f32, width: f3
     let galley = p.layout_job(job);
     p.galley(pos2(x, y - galley.size().y / 2.), galley, c);
 }
+/// Height of a row on the home page.
+const ROW: f32 = 52.;
 const GREEN: Color32 = Color32::from_rgb(8, 116, 68);
 const AMBER: Color32 = Color32::from_rgb(155, 77, 5);
 
@@ -203,7 +205,7 @@ impl Console {
         self.files.open(&ctx, host);
     }
     /// The rows of everything this computer can use from others.
-    pub(super) fn use_rows(&mut self, ui: &mut Ui, area: Rect, wide: bool) -> bool {
+    pub(super) fn use_rows(&mut self, ui: &mut Ui, area: Rect, wide: bool) -> usize {
         let l = self.lang.0;
         let uses = self.uses(ui.ctx());
         let mut act = Act::None;
@@ -215,7 +217,7 @@ impl Console {
                     ui.spacing_mut().item_spacing.y = 0.;
                     for (i, u) in uses.iter().enumerate() {
                         let (rect, response) = ui.allocate_exact_size(
-                            vec2(ui.available_width(), if wide { 54. } else { 52. }),
+                            vec2(ui.available_width(), if wide { 54. } else { ROW }),
                             Sense::hover(),
                         );
                         if !ui.is_rect_visible(rect) {
@@ -275,7 +277,7 @@ impl Console {
                 self.tunnels.remove(i);
             }
         }
-        !uses.is_empty()
+        uses.len()
     }
     pub(super) fn home(&mut self, ui: &mut Ui, a: Rect) {
         let l = self.lang.0;
@@ -283,9 +285,10 @@ impl Console {
         // Side by side, or one above the other in a small window.
         let columns = a.width() >= 560.;
         let (left, right) = if columns {
-            let w = (a.width() - 30.) / 2.;
+            // The left side has two buttons and needs more room.
+            let w = ((a.width() - 30.) * 0.55).round();
             (r(a.left(), a.top(), w, a.height()), {
-                r(a.left() + w + 30., a.top(), w, a.height())
+                r(a.left() + w + 30., a.top(), a.width() - w - 30., a.height())
             })
         } else {
             let h = (a.height() - 22.) / 2.;
@@ -293,10 +296,19 @@ impl Console {
                 r(a.left(), a.top() + h + 22., a.width(), h)
             })
         };
+        let rows = |a: Rect| Rect::from_min_max(a.min + vec2(0., 22.), a.max - vec2(0., 40.));
+        let theirs = self.use_rows(ui, rows(right), false);
+        // The buttons follow the lists, so a large window has no gap in between.
+        let list = theirs.max(self.shared.len()).max(2) as f32 * ROW;
+        let end = if columns {
+            a.bottom().min(a.top() + 22. + list + 48.)
+        } else {
+            a.bottom()
+        };
         let edge = Stroke::new(1., rgb(0xc3d2e4));
         if columns {
-            let x = a.center().x;
-            p.line_segment([pos2(x, a.top()), pos2(x, a.bottom())], edge);
+            let x = left.right() + 15.;
+            p.line_segment([pos2(x, a.top()), pos2(x, end)], edge);
         } else {
             let y = a.center().y;
             p.line_segment([pos2(a.left(), y), pos2(a.right(), y)], edge);
@@ -315,13 +327,13 @@ impl Console {
                 area.width(),
                 INK,
             );
-            let y = area.bottom() - 32.;
+            let y = area.bottom().min(end) - 32.;
             let mut x = area.left();
             if !action.is_empty() {
-                if button(ui, r(x, y, 108., 32.), action, true) {
+                if button(ui, r(x, y, 104., 32.), action, true) {
                     go = Some(Page::Local);
                 }
-                x += 116.;
+                x += 112.;
             }
             let w = (area.right() - x).min(188.);
             if button(ui, r(x, y, w, 32.), pairing, action.is_empty()) {
@@ -333,8 +345,7 @@ impl Console {
                 go = Some(Page::Guide);
             }
         }
-        let rows = |a: Rect| Rect::from_min_max(a.min + vec2(0., 22.), a.max - vec2(0., 40.));
-        if !self.use_rows(ui, rows(right), false) {
+        if theirs == 0 {
             let at = rows(right).min + vec2(0., 8.);
             paragraph(&p, at, lang::NO_THEIRS[l], right.width(), 3, MUTED);
         }
@@ -350,7 +361,7 @@ impl Console {
                     ui.spacing_mut().item_spacing.y = 0.;
                     for (i, row) in self.shared.iter().enumerate() {
                         let (rect, _) =
-                            ui.allocate_exact_size(vec2(ui.available_width(), 52.), Sense::hover());
+                            ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());
                         if !ui.is_rect_visible(rect) {
                             continue;
                         }
@@ -365,9 +376,12 @@ impl Console {
                             rule(&p, x, end, rect.top());
                         }
                         glyph(&p, pos2(rect.left() + 20., cy), row.kind);
-                        line(&p, x, cy - 10., &row.title, 16., end - x, INK);
+                        let button_at = r(end - BIN, cy - BIN / 2., BIN, BIN);
+                        let room = button_at.left() - 10. - x;
+                        line(&p, x, cy - 10., &row.title, 16., room, INK);
                         use crate::storage::Volume;
                         let peers = self.live.clients.get(&row.title);
+                        let mut full = None;
                         let (state, color) = match row.volume {
                             _ if row.damaged() => (lang::DAMAGED[l].into(), AMBER),
                             Some(Volume::Paused) => (lang::PAUSED[l].into(), MUTED),
@@ -375,21 +389,26 @@ impl Console {
                             Some(Volume::Offline) => (lang::MISSING[l].into(), AMBER),
                             _ => match peers {
                                 Some(set) => {
-                                    let names: Vec<_> = set.iter().cloned().collect();
-                                    (
-                                        format!("{}    {}", lang::CONNECTED[l], names.join(", ")),
-                                        GREEN,
-                                    )
+                                    // The green dot says that they are connected.
+                                    let names = set.iter().cloned().collect::<Vec<_>>().join(", ");
+                                    full = Some(format!("{}    {names}", lang::CONNECTED[l]));
+                                    (names, GREEN)
                                 }
                                 None => (lang::IDLE[l].into(), MUTED),
                             },
                         };
                         p.circle_filled(pos2(x + 4., cy + 11.), 4., color);
-                        line(&p, x + 15., cy + 11., &state, 14., end - x - 15., color);
-                        let tip = format!("{}\n{}", row.title, describe(row, l));
+                        line(&p, x + 15., cy + 11., &state, 14., room - 15., color);
+                        let state = full.unwrap_or(state);
+                        let tip = format!("{}\n{}\n{state}", row.title, describe(row, l));
                         if response.on_hover_text(tip).clicked() {
                             go = Some(Page::Shared);
                         }
+                        ui.push_id(("remove", i), |ui| {
+                            if bin(ui, button_at, lang::REMOVE[l]) {
+                                self.removing = Some(row.clone());
+                            }
+                        });
                     }
                 });
         });

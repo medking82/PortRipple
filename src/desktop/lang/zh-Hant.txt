@@ -16,6 +16,7 @@ READY_DISK = 可用
 REMOVE = 移除共享
 CANCEL_REMOVE = 取消
 KEEP_FILES = 只移除共享設定，保留磁碟檔案與 SSH 配對。
+REMOVE_LIVE = 已連線的電腦在中斷連線之前可以繼續使用。
 REFRESH = 重新整理
 EMPTY = 未偵測到 USB 裝置
 NONE = 尚未共享裝置

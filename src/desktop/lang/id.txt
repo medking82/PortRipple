@@ -16,6 +16,7 @@ READY_DISK = Tersedia
 REMOVE = Hapus
 CANCEL_REMOVE = Batal
 KEEP_FILES = Hanya pengaturan berbagi yang dihapus. Berkas dan pemasangan SSH tetap ada.
+REMOVE_LIVE = Komputer yang tersambung tetap punya akses sampai sambungannya terputus.
 REFRESH = Segarkan
 EMPTY = Tidak ada perangkat USB
 NONE = Belum ada perangkat yang dibagikan

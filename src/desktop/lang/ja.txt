@@ -16,6 +16,7 @@ READY_DISK = 利用可能
 REMOVE = 共有解除
 CANCEL_REMOVE = キャンセル
 KEEP_FILES = 共有設定のみ削除します。ファイルと SSH のペアリングは残ります。
+REMOVE_LIVE = 接続中のパソコンは、切断するまで使い続けられます。
 REFRESH = 更新
 EMPTY = USB デバイスがありません
 NONE = 共有中のデバイスはありません

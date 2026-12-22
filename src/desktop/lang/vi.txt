@@ -16,6 +16,7 @@ READY_DISK = Sẵn sàng
 REMOVE = Gỡ bỏ
 CANCEL_REMOVE = Hủy
 KEEP_FILES = Chỉ gỡ bỏ thiết lập chia sẻ. Tệp và ghép nối SSH được giữ nguyên.
+REMOVE_LIVE = Máy tính đang kết nối vẫn truy cập được cho đến khi ngắt kết nối.
 REFRESH = Làm mới
 EMPTY = Không tìm thấy thiết bị USB
 NONE = Chưa có thiết bị được chia sẻ

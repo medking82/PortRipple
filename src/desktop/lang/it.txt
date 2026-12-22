@@ -16,6 +16,7 @@ READY_DISK = Disponibile
 REMOVE = Rimuovi
 CANCEL_REMOVE = Annulla
 KEEP_FILES = Verranno rimosse solo le impostazioni di condivisione. I file e le associazioni SSH restano invariati.
+REMOVE_LIVE = Un computer connesso mantiene l'accesso finché non si disconnette.
 REFRESH = Aggiorna
 EMPTY = Nessun dispositivo USB trovato
 NONE = Nessun dispositivo condiviso
