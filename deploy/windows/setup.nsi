@@ -1,5 +1,5 @@
 ; Run from a folder with portripple.exe, PortRipple.ico and the documents:
-;   makensis -DVERSION=0.4.3 setup.nsi
+;   makensis -DVERSION=0.4.4 setup.nsi
 Unicode true
 SetCompressor /SOLID /FINAL lzma
 Name "PortRipple"
