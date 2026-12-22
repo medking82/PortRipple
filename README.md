@@ -76,6 +76,8 @@ Each volume uses WebDAV on the client’s loopback interface. SSH carries the fi
 
 ## Check for updates
 
+PortRipple asks GitHub for a new version when it starts and once a day. A blue version number in the sidebar means one is available. Nothing is downloaded until you select it, and Appearance has a switch to turn the check off. Windows Setup and AppImage installations update in place. The macOS package and the Ubuntu `.deb` open the system installer.
+
 PortRipple verifies the Ed25519 signature on the GitHub Releases manifest, then checks the downloaded package against its SHA-256 hash.
 
 ![Check for updates](docs/guide/upd.svg)

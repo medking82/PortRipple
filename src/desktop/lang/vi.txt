@@ -75,6 +75,7 @@ UNAVAILABLE = Không dùng được màn hình nền. Đã khôi phục Cực qu
 STRENGTH = Độ đục
 TITLE = PortRipple · Chia sẻ USB qua mạng LAN
 CHECK = Kiểm tra cập nhật
+AUTO_CHECK = Tự động kiểm tra
 CURRENT = Đã là bản mới nhất
 UPDATE = Tải và cài đặt
 FAILED = Cập nhật thất bại. Thử lại

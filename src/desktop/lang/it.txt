@@ -75,6 +75,7 @@ UNAVAILABLE = Scrivania non disponibile. Aurora ripristinata.
 STRENGTH = Opacità
 TITLE = PortRipple · Condivisione USB in rete locale
 CHECK = Cerca aggiornamenti
+AUTO_CHECK = Cerca automaticamente
 CURRENT = Aggiornato
 UPDATE = Scarica e installa
 FAILED = Aggiornamento non riuscito. Riprova

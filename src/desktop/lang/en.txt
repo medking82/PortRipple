@@ -75,6 +75,7 @@ UNAVAILABLE = Desktop unavailable. Restored Aurora.
 STRENGTH = Opacity
 TITLE = PortRipple · USB sharing over LAN
 CHECK = Check for updates
+AUTO_CHECK = Check automatically
 CURRENT = Up to date
 UPDATE = Download and install
 FAILED = Update failed. Retry

@@ -75,6 +75,7 @@ UNAVAILABLE = Área de trabalho indisponível. Aurora foi restaurado.
 STRENGTH = Opacidade
 TITLE = PortRipple · Compartilhamento USB na rede local
 CHECK = Buscar atualizações
+AUTO_CHECK = Buscar automaticamente
 CURRENT = Atualizado
 UPDATE = Baixar e instalar
 FAILED = Falha na atualização. Tentar novamente

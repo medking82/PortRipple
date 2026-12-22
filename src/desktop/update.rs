@@ -7,8 +7,10 @@ use std::{
     path::Path,
     process::Command,
     sync::mpsc::{self, Receiver},
+    time::{Duration, Instant},
 };
 const ROOT: &str = "https://github.com/medking82/PortRipple/releases";
+const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 #[derive(Clone)]
 struct Release {
     tag: String,
@@ -145,6 +147,21 @@ fn install(r: Release) -> Option<State> {
     let mut run = Command::new("/usr/bin/xdg-open");
     #[cfg(windows)]
     let mut run = Command::new(&file);
+    // An installed copy updates in place. A copy from the ZIP file opens the
+    // installer, because it may sit in any folder.
+    #[cfg(windows)]
+    if let Some(folder) = std::env::current_exe().ok()?.parent()
+        && folder.join("Uninstall.exe").is_file()
+    {
+        use std::os::windows::process::CommandExt;
+        // The installer wants the folder last and without quotes.
+        run.arg("/S").raw_arg(format!("/D={}", folder.display()));
+        return run
+            .status()
+            .ok()?
+            .success()
+            .then_some(State::Complete(true));
+    }
     #[cfg(not(windows))]
     run.arg(&file);
     #[cfg(not(windows))]
@@ -169,19 +186,74 @@ enum State {
 pub struct Update {
     state: State,
     job: Option<Receiver<Option<State>>>,
+    /// The running job was not asked for, so its failure stays silent.
+    quiet: bool,
+    next: Option<Instant>,
 }
 impl Update {
-    pub fn draw(&mut self, ui: &mut Ui, a: Rect, i: usize) {
-        if let Some(rx) = &self.job {
-            match rx.try_recv() {
-                Err(mpsc::TryRecvError::Empty) => {}
-                result => {
-                    self.state = result.ok().flatten().unwrap_or(State::Failed);
-                    self.job = None;
-                }
-            }
+    /// Looks for a new version once a day. Nothing is downloaded or installed
+    /// until the user asks for it.
+    pub fn poll(&mut self, ctx: &Context) {
+        self.receive();
+        let now = Instant::now();
+        if self.job.is_some()
+            || !matches!(self.state, State::Idle | State::Current)
+            || self.next.is_some_and(|next| now < next)
+        {
+            return;
         }
-        let busy = self.job.is_some();
+        self.next = Some(now + DAY);
+        ctx.request_repaint_after(DAY);
+        self.quiet = true;
+        self.start(ctx, None);
+    }
+    /// The version that waits for the user.
+    pub fn available(&self) -> Option<&str> {
+        match &self.state {
+            State::Available(r) => Some(&r.tag),
+            _ => None,
+        }
+    }
+    #[cfg(any(test, feature = "visual-tests"))]
+    pub fn demo(&mut self) {
+        self.state = State::Available(Release {
+            tag: "v9.9.9".into(),
+            asset: "",
+            hash: String::new(),
+        });
+    }
+    fn start(&mut self, ctx: &Context, release: Option<Release>) {
+        let (tx, rx) = mpsc::channel();
+        self.job = Some(rx);
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(match release {
+                Some(r) => install(r),
+                None => check(),
+            });
+            ctx.request_repaint();
+        });
+    }
+    fn receive(&mut self) {
+        let Some(rx) = &self.job else { return };
+        let result = match rx.try_recv() {
+            Err(mpsc::TryRecvError::Empty) => return,
+            result => result.ok().flatten(),
+        };
+        self.job = None;
+        self.state = match result {
+            Some(state) => state,
+            None if self.quiet => {
+                // Offline, most likely.
+                self.next = Some(Instant::now() + DAY / 24);
+                State::Idle
+            }
+            None => State::Failed,
+        };
+    }
+    pub fn draw(&mut self, ui: &mut Ui, a: Rect, i: usize) {
+        self.receive();
+        let busy = self.job.is_some() && !self.quiet;
         let text = if busy {
             "…".into()
         } else {
@@ -198,17 +270,15 @@ impl Update {
             && !busy
             && !matches!(self.state, State::Complete(_))
         {
-            let previous = std::mem::take(&mut self.state);
-            let (tx, rx) = mpsc::channel();
-            self.job = Some(rx);
-            let ctx = ui.ctx().clone();
-            std::thread::spawn(move || {
-                let _ = tx.send(match previous {
-                    State::Available(r) => install(r),
-                    _ => check(),
-                });
-                ctx.request_repaint();
-            });
+            self.quiet = false;
+            let release = match std::mem::take(&mut self.state) {
+                State::Available(r) => Some(r),
+                _ => None,
+            };
+            // A daily check that is already running answers this click too.
+            if self.job.is_none() {
+                self.start(ui.ctx(), release);
+            }
         }
     }
 }
@@ -240,6 +310,24 @@ pub(crate) fn agent_update(apply: bool) -> std::io::Result<serde_json::Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_silent_check_never_shows_a_failure() {
+        let mut update = Update::default();
+        for quiet in [true, false] {
+            let (tx, rx) = mpsc::channel();
+            tx.send(None).unwrap();
+            update.job = Some(rx);
+            update.quiet = quiet;
+            update.receive();
+            assert!(update.job.is_none());
+            assert_eq!(matches!(update.state, State::Failed), !quiet);
+        }
+        update.demo();
+        assert_eq!(update.available(), Some("v9.9.9"));
+        // A known version waits for the user without another request.
+        update.poll(&Context::default());
+        assert!(update.job.is_none());
+    }
     #[test]
     fn signed_metadata() {
         use ed25519_compact::{KeyPair, Seed};

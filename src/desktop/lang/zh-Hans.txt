@@ -75,6 +75,7 @@ UNAVAILABLE = 桌面背景不可用，已恢复内置背景。
 STRENGTH = 不透明度
 TITLE = PortRipple · USB 局域网共享
 CHECK = 检查更新
+AUTO_CHECK = 自动检查更新
 CURRENT = 已是最新版
 UPDATE = 下载并安装
 FAILED = 更新失败，点击重试

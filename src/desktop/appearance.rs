@@ -10,6 +10,8 @@ pub struct Finish {
     pub live: bool,
     pub liquid: bool,
     pub opacity: u8,
+    /// Look for updates at the start and once a day.
+    pub check: bool,
 }
 impl Default for Finish {
     fn default() -> Self {
@@ -19,6 +21,7 @@ impl Default for Finish {
             live: false,
             liquid: true,
             opacity: 70,
+            check: true,
         }
     }
 }
@@ -37,6 +40,7 @@ impl Finish {
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(70u8)
                 .clamp(45, 95),
+            check: fields.next() != Some("manual"),
         }
     }
     fn save(self, dir: &Path) -> std::io::Result<()> {
@@ -46,10 +50,11 @@ impl Finish {
         fs::write(
             dir.join("appearance"),
             format!(
-                "{} {} {}\n",
+                "{} {} {}{}\n",
                 source,
                 if self.liquid { "liquid" } else { "frost" },
-                self.opacity
+                self.opacity,
+                if self.check { "" } else { " manual" }
             ),
         )
     }
@@ -295,6 +300,18 @@ impl Console {
             self.quitting = true;
             self.ctx.send_viewport_cmd(ViewportCommand::Close);
         }
+        let name = lang::AUTO_CHECK[i];
+        let row = r(x, y + 411., 284., 30.);
+        label(&p, x, row.center().y, name, 15., INK);
+        if switch(
+            ui,
+            r(row.right() - 46., row.top() + 2., 46., 26.),
+            "update",
+            name,
+            self.finish.check,
+        ) {
+            self.finish.check ^= true;
+        }
         if before != self.finish {
             self.error.clear();
             if let Err(e) = self.finish.save(&self.dir) {
@@ -314,6 +331,7 @@ fn preference_round_trip() {
         live: false,
         liquid: false,
         opacity: 62,
+        check: false,
     };
     f.save(&d).unwrap();
     assert!(Finish::load(&d) == f);

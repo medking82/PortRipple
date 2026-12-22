@@ -75,6 +75,7 @@ UNAVAILABLE = ใช้เดสก์ท็อปไม่ได้ จึง�
 STRENGTH = ความทึบ
 TITLE = PortRipple · แชร์ USB ผ่านเครือข่าย LAN
 CHECK = ตรวจหาอัปเดต
+AUTO_CHECK = ตรวจหาอัตโนมัติ
 CURRENT = เป็นรุ่นล่าสุด
 UPDATE = ดาวน์โหลดและติดตั้ง
 FAILED = อัปเดตไม่สำเร็จ ลองใหม่

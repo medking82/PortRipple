@@ -75,6 +75,7 @@ UNAVAILABLE = Masaüstü kullanılamıyor. Aurora geri yüklendi.
 STRENGTH = Opaklık
 TITLE = PortRipple · Yerel ağda USB paylaşımı
 CHECK = Güncellemeleri denetle
+AUTO_CHECK = Otomatik denetle
 CURRENT = Güncel
 UPDATE = İndir ve yükle
 FAILED = Güncelleme başarısız. Yeniden dene

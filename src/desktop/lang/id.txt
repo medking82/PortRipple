@@ -75,6 +75,7 @@ UNAVAILABLE = Desktop tidak tersedia. Aurora dipulihkan.
 STRENGTH = Opasitas
 TITLE = PortRipple · Berbagi USB di jaringan lokal
 CHECK = Periksa pembaruan
+AUTO_CHECK = Periksa otomatis
 CURRENT = Sudah terbaru
 UPDATE = Unduh dan pasang
 FAILED = Pembaruan gagal. Coba lagi

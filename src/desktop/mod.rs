@@ -393,6 +393,17 @@ impl Console {
             16.,
             INK,
         );
+        if let Some(tag) = self.update.available() {
+            let tag = tag.to_owned();
+            let name = format!("{} {tag}", lang::UPDATE[self.lang.0]);
+            let pill = r(side.right() - 100., base - 15., 78., 30.);
+            if hit(ui, pill, "update", &name).clicked() {
+                self.navigate(Page::Appearance);
+            }
+            p.rect_filled(pill, 15, BLUE);
+            fitted(&p, pill, &tag, PAPER);
+            return;
+        }
         p.text(
             pos2(side.right() - 24., base),
             Align2::RIGHT_CENTER,
@@ -659,29 +670,6 @@ impl Console {
                             } else {
                                 let on = row.grant.is_some();
                                 let b = r(end - 47., cy - 13., 47., 26.);
-                                let resp = ui
-                                    .interact(
-                                        b.expand(4.),
-                                        ui.scope_id().with((
-                                            "switch",
-                                            local,
-                                            &row.title,
-                                            &row.detail,
-                                        )),
-                                        Sense::click(),
-                                    )
-                                    .on_hover_cursor(CursorIcon::PointingHand);
-                                resp.widget_info(|| {
-                                    WidgetInfo::selected(Role::Switch, true, on, &row.title)
-                                });
-                                if resp.has_focus() {
-                                    p.rect_stroke(
-                                        b.expand(3.),
-                                        20,
-                                        Stroke::new(2., BLUE),
-                                        StrokeKind::Outside,
-                                    );
-                                }
                                 {
                                     let color = if on { rgb(0x13854e) } else { MUTED };
                                     p.text(
@@ -698,26 +686,8 @@ impl Console {
                                         color,
                                     );
                                 }
-                                p.rect_filled(
-                                    b,
-                                    13,
-                                    if on {
-                                        rgb(0x28b966)
-                                    } else if resp.hovered() {
-                                        rgb(0xa4b3c5)
-                                    } else {
-                                        rgb(0xc6d0dc)
-                                    },
-                                );
-                                let dot =
-                                    pos2(if on { b.right() - 13. } else { b.left() + 13. }, cy);
-                                p.circle_filled(
-                                    dot + vec2(0., 1.),
-                                    11.5,
-                                    Color32::from_black_alpha(28),
-                                );
-                                p.circle_filled(dot, 11., PAPER);
-                                if resp.clicked() {
+                                let id = (local, &row.title, &row.detail);
+                                if switch(ui, b, id, &row.title, on) {
                                     toggle = Some(i)
                                 }
                             }
@@ -1222,6 +1192,9 @@ impl eframe::App for Console {
         [0.; 4]
     }
     fn logic(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
+        if self.finish.check && !cfg!(any(test, feature = "visual-tests")) {
+            self.update.poll(ctx);
+        }
         if self.live.changes(ctx, &self.dir) {
             self.refresh();
         }
@@ -1326,6 +1299,10 @@ impl Console {
                 Ok("add") => Page::Add,
                 Ok("client") => Page::Client,
                 Ok("appearance") => Page::Appearance,
+                Ok("update") => {
+                    self.update.demo();
+                    Page::Appearance
+                }
                 Ok("guide") => Page::Guide,
                 _ => Page::Local,
             };

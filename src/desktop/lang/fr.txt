@@ -75,6 +75,7 @@ UNAVAILABLE = Bureau indisponible. Aurore a été rétabli.
 STRENGTH = Opacité
 TITLE = PortRipple · Partage USB sur le réseau local
 CHECK = Rechercher des mises à jour
+AUTO_CHECK = Rechercher automatiquement
 CURRENT = À jour
 UPDATE = Télécharger et installer
 FAILED = Échec de la mise à jour. Réessayer

@@ -74,6 +74,8 @@ WebDAV 只在客户端本机运行，文件经 SSH 在局域网内传输。用�
 
 ## 检查在线更新
 
+启动时和之后每天会自动检查新版本，侧栏出现蓝色版本号即表示可更新。确认前不会下载，也可在「外观」关闭自动检查。Windows 安装版和 AppImage 会原地更新，macOS 和 `.deb` 会打开系统安装器。
+
 PortRipple 从 GitHub Releases 获取更新清单，验证 Ed25519 签名，再用 SHA-256 校验下载的安装包。
 
 ![检查在线更新](docs/guide/upd.svg)

@@ -75,6 +75,7 @@ UNAVAILABLE = 바탕 화면을 사용할 수 없어 오로라로 복원했습니
 STRENGTH = 불투명도
 TITLE = PortRipple · LAN USB 공유
 CHECK = 업데이트 확인
+AUTO_CHECK = 자동으로 확인
 CURRENT = 최신 버전입니다
 UPDATE = 다운로드 및 설치
 FAILED = 업데이트 실패 · 재시도

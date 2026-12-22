@@ -75,6 +75,7 @@ UNAVAILABLE = Desktop nicht verfügbar. Aurora wurde wiederhergestellt.
 STRENGTH = Deckkraft
 TITLE = PortRipple · USB-Freigabe im LAN
 CHECK = Nach Updates suchen
+AUTO_CHECK = Automatisch suchen
 CURRENT = Aktuell
 UPDATE = Laden und installieren
 FAILED = Update fehlgeschlagen. Wiederholen

@@ -167,6 +167,38 @@ pub fn fitted(p: &Painter, rect: Rect, t: &str, c: Color32) {
     }
     p.galley(rect.center() - text.size() / 2., text, c);
 }
+/// Returns whether it was clicked.
+pub fn switch(
+    ui: &mut Ui,
+    b: Rect,
+    id: impl std::hash::Hash + std::fmt::Debug,
+    name: &str,
+    on: bool,
+) -> bool {
+    let resp = ui
+        .interact(
+            b.expand(4.),
+            ui.scope_id().with(("switch", id)),
+            Sense::click(),
+        )
+        .on_hover_cursor(CursorIcon::PointingHand);
+    resp.widget_info(|| WidgetInfo::selected(Role::Switch, true, on, name));
+    let p = ui.painter();
+    if resp.has_focus() {
+        p.rect_stroke(b.expand(3.), 20, Stroke::new(2., BLUE), StrokeKind::Outside);
+    }
+    let fill = match (on, resp.hovered()) {
+        (true, _) => 0x28b966,
+        (false, true) => 0xa4b3c5,
+        (false, false) => 0xc6d0dc,
+    };
+    p.rect_filled(b, 13, rgb(fill));
+    let x = if on { b.right() - 13. } else { b.left() + 13. };
+    let dot = pos2(x, b.center().y);
+    p.circle_filled(dot + vec2(0., 1.), 11.5, Color32::from_black_alpha(28));
+    p.circle_filled(dot, 11., PAPER);
+    resp.clicked()
+}
 /// An action that cannot be undone.
 pub fn danger(ui: &mut Ui, rect: Rect, t: &str) -> bool {
     let resp = hit(ui, rect, ("danger", t), t);

@@ -75,6 +75,7 @@ UNAVAILABLE = डेस्कटॉप उपलब्ध नहीं है।
 STRENGTH = अपारदर्शिता
 TITLE = PortRipple · LAN पर USB साझाकरण
 CHECK = अपडेट खोजें
+AUTO_CHECK = अपने आप खोजें
 CURRENT = सबसे नया संस्करण
 UPDATE = डाउनलोड और इंस्टॉल करें
 FAILED = अपडेट विफल। फिर कोशिश करें

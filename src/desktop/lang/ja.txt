@@ -75,6 +75,7 @@ UNAVAILABLE = デスクトップを利用できないため、オーロラに戻
 STRENGTH = 不透明度
 TITLE = PortRipple · LAN 内の USB 共有
 CHECK = 更新を確認
+AUTO_CHECK = 自動で確認
 CURRENT = 最新です
 UPDATE = ダウンロードして更新
 FAILED = 更新失敗・再試行

@@ -75,6 +75,7 @@ UNAVAILABLE = Escritorio no disponible. Se restauró Aurora.
 STRENGTH = Opacidad
 TITLE = PortRipple · USB compartido en la red local
 CHECK = Buscar actualizaciones
+AUTO_CHECK = Buscar automáticamente
 CURRENT = Actualizado
 UPDATE = Descargar e instalar
 FAILED = Falló la actualización. Reintentar
