@@ -1,0 +1,2 @@
+# Development scripts. They are not part of the app.
+deploy/*.py linguist-detectable=false
