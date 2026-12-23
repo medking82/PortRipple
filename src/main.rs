@@ -411,6 +411,13 @@ macro_rules! eprint {
     ($($arg:tt)*) => { $crate::console::error(&format!($($arg)*)) };
 }
 fn main() -> std::process::ExitCode {
+    // The Windows SSH server leaves this to the programs in its sessions. An ssh
+    // that they start takes it for its own and waits forever.
+    // SAFETY: no other thread runs yet.
+    #[cfg(windows)]
+    unsafe {
+        std::env::remove_var("c28fc6f98a2c44abbbd89d6a3037d0d9_POSIX_FD_STATE")
+    };
     // An argument can hold bytes that are not text.
     let args: Result<Vec<_>, _> = std::env::args_os()
         .skip(1)
