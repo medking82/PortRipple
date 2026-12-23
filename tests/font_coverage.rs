@@ -1,3 +1,4 @@
+#![cfg(feature = "desktop")]
 use std::collections::BTreeSet;
 
 /// Every character of the interface has a glyph in the bundled fonts, so no
