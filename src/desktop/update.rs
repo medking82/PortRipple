@@ -18,6 +18,24 @@ const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 const SECOND: Duration = Duration::from_secs(1);
 /// The window closed so that the new version can start.
 static RESTART: AtomicBool = AtomicBool::new(false);
+/// Transfers and pairings that run now. Their page may be closed already, so
+/// the threads themselves are counted.
+static RUNNING: AtomicU64 = AtomicU64::new(0);
+pub struct Running(());
+impl Running {
+    pub fn start() -> Self {
+        RUNNING.fetch_add(1, Relaxed);
+        Self(())
+    }
+    pub fn any() -> bool {
+        RUNNING.load(Relaxed) > 0
+    }
+}
+impl Drop for Running {
+    fn drop(&mut self) {
+        RUNNING.fetch_sub(1, Relaxed);
+    }
+}
 #[derive(Clone)]
 struct Release {
     tag: String,

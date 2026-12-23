@@ -1278,7 +1278,7 @@ impl eframe::App for Console {
         if self.finish.check && !cfg!(any(test, feature = "visual-tests")) {
             self.update.poll(ctx);
         }
-        let connected = !self.tunnels.is_empty() || self.files.busy() || self.pairing.busy();
+        let connected = !self.tunnels.is_empty() || update::Running::any();
         let working = self.sharing.busy() || self.leave_job.is_some() || self.worker.is_some();
         if !self.quitting && self.update.finish(ctx, connected, working) {
             self.update.relaunch();

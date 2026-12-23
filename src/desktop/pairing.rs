@@ -22,15 +22,15 @@ impl Pairing {
             ..Self::default()
         }
     }
-    pub fn busy(&self) -> bool {
-        self.job.is_some()
-    }
     fn run(&mut self, ctx: &Context, job: impl FnOnce() -> io::Result<Done> + Send + 'static) {
         let (tx, rx) = mpsc::channel();
         let ctx = ctx.clone();
         self.job = Some(rx);
+        let running = update::Running::start();
         std::thread::spawn(move || {
-            let _ = tx.send(job());
+            let result = job();
+            drop(running);
+            let _ = tx.send(result);
             ctx.request_repaint();
         });
     }

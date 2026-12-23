@@ -117,9 +117,6 @@ impl Files {
             unreadable: names as u32 * 2,
         });
     }
-    pub(super) fn busy(&self) -> bool {
-        self.pending.is_some()
-    }
     pub(super) fn open(&mut self, ctx: &Context, host: &str) {
         self.host = host.into();
         self.start(ctx, String::new(), None);
@@ -135,6 +132,7 @@ impl Files {
         self.notice.clear();
         let host = self.host.trim().to_owned();
         let ctx = ctx.clone();
+        let running = update::Running::start();
         std::thread::spawn(move || {
             let result = (|| {
                 let changed = action
@@ -158,6 +156,7 @@ impl Files {
                     .ok_or_else(crate::invalid)?;
                 Ok((path, list, changed))
             })();
+            drop(running);
             let _ = tx.send(result);
             ctx.request_repaint();
         });
