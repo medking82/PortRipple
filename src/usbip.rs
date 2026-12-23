@@ -215,11 +215,12 @@ pub fn serve(port: u16, bus: &str, pin: &str, switching: bool, dir: &Path) -> io
     let mut out = io::stdout();
     match read(&mut input)? {
         request @ (take::ASK | take::TAKE) => {
-            if busy && !switching {
+            let allowed = switching || busy && take::own(dir, &device);
+            if busy && !allowed {
                 return Err(io::Error::other(take::NOT_ALLOWED));
             }
             // Without permission to switch, a free device is not reserved.
-            if request == take::TAKE && switching {
+            if request == take::TAKE && allowed {
                 let _hold = take::request(dir, &device)?;
                 settle(port, bus, pin)?;
             }
@@ -233,6 +234,7 @@ pub fn serve(port: u16, bus: &str, pin: &str, switching: bool, dir: &Path) -> io
             import_id(requested, bus)?;
             let _hold = lease(dir, &device)?;
             take::admit(dir, &device)?;
+            take::sign(dir, &device)?;
             check(port, bus, pin)?;
             let mut s = backend(port)?;
             s.set_read_timeout(Some(Duration::from_secs(5)))?;

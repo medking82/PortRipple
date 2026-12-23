@@ -140,6 +140,14 @@ fn a_device_moves_only_when_the_share_allows_it() {
     );
     assert!(first.try_wait().unwrap().is_none(), "still in use");
 
+    // After the network was away, the same computer replaces its connection.
+    let out = setup.run(&["take", "10.0.0.1"]);
+    assert!(ok(&out), "{out:?}");
+    assert!(first.wait().unwrap().success());
+    let mut first = setup.import("10.0.0.1").unwrap();
+    assert!(!ok(&setup.run(&["take", "10.0.0.2"])));
+    assert!(first.try_wait().unwrap().is_none(), "still in use");
+
     assert!(ok(&setup.run(&["switching", "DIR", "mouse", "on"])));
     let out = setup.run(&["take", "10.0.0.2"]);
     assert!(ok(&out), "{out:?}");

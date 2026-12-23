@@ -5,7 +5,7 @@ use crate::{lease, sessions};
 use std::{
     fs::{self, File},
     io::{self, Read, Write},
-    net::{Shutdown, TcpStream},
+    net::{IpAddr, Shutdown, TcpStream},
     path::{Path, PathBuf},
     process::Stdio,
     thread,
@@ -30,6 +30,21 @@ fn now() -> u64 {
 }
 fn note(dir: &Path, device: &str) -> PathBuf {
     dir.join(format!("{device}.take"))
+}
+fn holder(dir: &Path, device: &str) -> PathBuf {
+    dir.join(format!("{device}.user"))
+}
+/// Notes who has the device. Call this with the lock held.
+pub fn sign(dir: &Path, device: &str) -> io::Result<()> {
+    fs::write(holder(dir, device), sessions::peer())
+}
+/// Whether the device is held by an earlier connection of the same computer. The
+/// SSH server can take minutes to notice that the network broke it.
+pub fn own(dir: &Path, device: &str) -> bool {
+    let me = sessions::peer();
+    // Other computers can hide behind a tunnel that ends here.
+    let real = me.parse::<IpAddr>().is_ok_and(|a| !a.is_loopback());
+    real && fs::read_to_string(holder(dir, device)).is_ok_and(|h| h == me)
 }
 /// Asks the session that holds the device to end. Returns its lock.
 pub fn request(dir: &Path, device: &str) -> io::Result<File> {

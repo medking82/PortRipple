@@ -291,7 +291,7 @@ usbip.exe port
 usbip.exe detach -p 1
 ```
 
-Use the port number that `usbip.exe port` shows, and detach before you stop the tunnel. After the network, Alpine or the receiver was away, connect again by hand. A lost connection can block the device for about a minute.
+Use the port number that `usbip.exe port` shows, and detach before you stop the tunnel. After the network, Alpine or the receiver was away, connect again by hand. The same computer can do that at once. For other computers, a lost connection can block the device for some minutes.
 
 ## Validation
 

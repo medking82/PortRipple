@@ -16,7 +16,7 @@ A USB/IP grant records the bus ID, speed, vendor, product, version and class of 
 
 `input` shares send key presses and pointer movements over SSH instead of the USB device. Windows cannot tell them from a local keyboard. They do not reach the sign-in screen or administrator prompts, and power and sleep keys are dropped. The sharing computer reads the device exclusively only while another computer uses it.
 
-Switching is off by default. With `switching NAME on`, every computer paired with that share can take the device from the one that uses it, and the key and button gestures move a keyboard and mouse to the next computer.
+Switching is off by default. A computer can always replace its own earlier connection to a USB device. PortRipple recognizes it by its network address, so paired computers behind one address translation count as one. With `switching NAME on`, every computer paired with that share can take the device from the one that uses it, and the key and button gestures move a keyboard and mouse to the next computer.
 
 On a diskless Alpine system, `lbu commit` writes the SSH host keys, pairings and authorized keys to the boot medium without encryption. Protect the medium.
 
