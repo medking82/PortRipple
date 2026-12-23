@@ -109,6 +109,10 @@ impl Pool {
         }
         Err(last)
     }
+    #[cfg(windows)]
+    pub fn any(&self, test: impl FnMut(&String) -> bool) -> bool {
+        self.hosts.iter().any(test)
+    }
     pub fn host(&self, i: usize) -> &str {
         &self.hosts[i]
     }

@@ -301,7 +301,10 @@ pub fn client(host: &str, until_eof: bool) -> io::Result<()> {
         ));
     }
     #[cfg(windows)]
-    windows::catch_close();
+    {
+        windows::catch_close();
+        crate::swift::on();
+    }
     if until_eof {
         std::thread::spawn(|| {
             let _ = io::copy(&mut io::stdin(), &mut io::sink());

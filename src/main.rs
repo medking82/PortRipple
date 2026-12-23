@@ -194,12 +194,34 @@ macro_rules! local {
 local!(TcpStream);
 #[cfg(target_os = "linux")]
 local!(std::os::unix::net::UnixStream);
+/// Lets this process and its ssh run before ordinary programs, so that a
+/// pointer does not lag while the processor is busy.
+#[cfg(windows)]
+mod swift {
+    use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCurrentProcess() -> *mut core::ffi::c_void;
+        fn SetPriorityClass(process: *mut core::ffi::c_void, class: u32) -> i32;
+    }
+    static CLASS: AtomicU32 = AtomicU32::new(0);
+    pub fn on() {
+        const ABOVE_NORMAL: u32 = 0x8000;
+        // SAFETY: calls with the handle of this process and a plain number.
+        unsafe { SetPriorityClass(GetCurrentProcess(), ABOVE_NORMAL) };
+        CLASS.store(ABOVE_NORMAL, Relaxed);
+    }
+    /// A child does not inherit it.
+    pub fn class() -> u32 {
+        CLASS.load(Relaxed)
+    }
+}
 fn ssh(host: &str) -> io::Result<Command> {
     let mut command = Command::new("ssh");
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        command.creation_flags(0x08000000);
+        command.creation_flags(0x08000000 | swift::class());
     }
     command.args([
         "-T",
@@ -269,6 +291,13 @@ fn route_tcp(socket: TcpStream, pool: &scheduler::Pool, multi: bool) -> io::Resu
 fn listen(host: &str, p: u16) -> io::Result<()> {
     let pool = Arc::new(scheduler::Pool::new(host)?);
     let multi = host.contains(',') || host.starts_with('@');
+    #[cfg(windows)]
+    if pool.any(|h| {
+        let mut links = pair::links().into_iter();
+        links.any(|l| l.alias == *h && l.kind == pair::Kind::Usb)
+    }) {
+        swift::on();
+    }
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, p))?;
     let count = Arc::new(AtomicUsize::new(0));
     for socket in listener.incoming() {
