@@ -98,6 +98,24 @@ pub(crate) fn load(file: PathBuf) -> io::Result<String> {
         .map(str::to_owned)
         .ok_or_else(invalid)
 }
+/// The last word of a grant that lets paired computers take the device from
+/// each other.
+pub(crate) const SWITCHING: &str = "switching";
+pub fn set_switching(dir: &Path, name: &str, on: bool) -> io::Result<()> {
+    let file = path(dir, name)?;
+    let spec = load(file.clone())?;
+    let mut words: Vec<_> = spec.split_whitespace().collect();
+    if words.last() == Some(&SWITCHING) {
+        words.pop();
+    }
+    if !matches!(words[..], ["usbip", _, _, _]) {
+        return Err(io::Error::other("Only a USB device can be switched."));
+    }
+    if on {
+        words.push(SWITCHING);
+    }
+    crate::pair::replace(&file, format!("{}\n", words.join(" ")).as_bytes())
+}
 pub fn remove(dir: &Path, name: &str) -> io::Result<()> {
     // Read bytes: a damaged grant must still be removable.
     let content = fs::read(path(dir, name)?)?;
@@ -123,7 +141,9 @@ pub fn list(dir: &Path) -> io::Result<()> {
                 Ok(spec) => crate::storage::summary(&spec).unwrap_or_else(|| {
                     let words: Vec<_> = spec.split_whitespace().collect();
                     let note = match words[..] {
-                        ["usbip", _, _, pin] if usbip::old(pin) => " (old form, share it again)",
+                        ["usbip", _, _, pin, ..] if usbip::old(pin) => {
+                            " (old form, share it again)"
+                        }
                         _ => "",
                     };
                     words[..words.len().min(3)].join(" ") + note
@@ -148,7 +168,8 @@ pub fn serve(dir: &Path, name: &str) -> io::Result<()> {
             crate::eprint!("PortRipple/IPP");
             relay(s)
         }
-        ["usbip", p, bus, pin] => usbip::serve(port(p)?, bus, pin, dir),
+        ["usbip", p, bus, pin] => usbip::serve(port(p)?, bus, pin, false, dir),
+        ["usbip", p, bus, pin, SWITCHING] => usbip::serve(port(p)?, bus, pin, true, dir),
         ["fido", v, p] => fido::serve(hex(v)?, hex(p)?, dir),
         _ => Err(invalid()),
     }

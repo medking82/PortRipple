@@ -6,14 +6,17 @@ use std::{
     path::{Path, PathBuf},
 };
 
+/// The address of the computer that OpenSSH serves.
+pub fn peer() -> String {
+    std::env::var("SSH_CONNECTION")
+        .ok()
+        .and_then(|s| s.split_whitespace().next()?.parse::<IpAddr>().ok())
+        .map_or_else(|| "local".into(), |p| p.to_string())
+}
 pub struct Session(PathBuf, Option<File>);
 impl Session {
     pub fn start(dir: &Path, share: &str) -> io::Result<Self> {
-        let peer = std::env::var("SSH_CONNECTION")
-            .ok()
-            .and_then(|s| s.split_whitespace().next()?.parse::<IpAddr>().ok())
-            .map(|p| p.to_string().replace(':', "_"))
-            .unwrap_or_else(|| "local".into());
+        let peer = peer().replace(':', "_");
         let ts = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()

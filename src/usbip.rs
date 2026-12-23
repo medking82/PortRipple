@@ -1,10 +1,10 @@
 //! USB/IP 1.1.1: select before listing, verify again before forwarding any URBs.
 //! https://docs.kernel.org/usb/usbip_protocol.html
-use crate::{backend, invalid, lease, relay};
+use crate::{backend, invalid, lease, relay, take};
 use std::{
     io::{self, Read, Write},
     path::Path,
-    time::Duration,
+    time::{Duration, Instant},
 };
 const LIST: [u8; 8] = [1, 17, 128, 5, 0, 0, 0, 0];
 const IMPORT: [u8; 8] = [1, 17, 128, 3, 0, 0, 0, 0];
@@ -157,17 +157,51 @@ fn import_id(request: [u8; 32], bus: &str) -> io::Result<()> {
     }
     Ok(())
 }
-pub fn serve(port: u16, bus: &str, pin: &str, dir: &Path) -> io::Result<()> {
-    check(port, bus, pin)?;
-    crate::eprint!("PortRipple/USBIP {bus}");
+/// Waits until the device is back after its last user.
+fn settle(port: u16, bus: &str, pin: &str) -> io::Result<()> {
+    let start = Instant::now();
+    loop {
+        match check(port, bus, pin) {
+            Err(_) if start.elapsed() < Duration::from_secs(5) => {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            done => return done,
+        }
+    }
+}
+pub fn serve(port: u16, bus: &str, pin: &str, switching: bool, dir: &Path) -> io::Result<()> {
+    let device = format!("usb-{port}-{bus}");
+    // usbipd does not list a device that is in use.
+    let ready = check(port, bus, pin);
+    let busy = ready.is_err()
+        && matches!(lease(dir, &device), Err(e) if e.kind() == io::ErrorKind::WouldBlock);
+    match ready {
+        Ok(()) => crate::eprint!("PortRipple/USBIP {bus}"),
+        Err(e) if !busy => return Err(e),
+        Err(_) => {}
+    }
     let mut input = io::stdin();
     let mut out = io::stdout();
     match read(&mut input)? {
+        request @ (take::ASK | take::TAKE) => {
+            if busy && !switching {
+                return Err(io::Error::other(take::NOT_ALLOWED));
+            }
+            // Without permission to switch, a free device is not reserved.
+            if request == take::TAKE && switching {
+                let _hold = take::request(dir, &device)?;
+                settle(port, bus, pin)?;
+            }
+            out.write_all(&take::YES)?;
+            out.flush()
+        }
+        _ if busy => Err(io::Error::other(take::IN_USE)),
         LIST => out.write_all(&listing(devices(port)?, bus, pin)),
         IMPORT => {
             let requested = read(&mut input)?;
             import_id(requested, bus)?;
-            let _hold = lease(dir, &format!("usb-{port}-{bus}"))?;
+            let _hold = lease(dir, &device)?;
+            take::admit(dir, &device)?;
             check(port, bus, pin)?;
             let mut s = backend(port)?;
             s.set_read_timeout(Some(Duration::from_secs(5)))?;
@@ -182,6 +216,7 @@ pub fn serve(port: u16, bus: &str, pin: &str, dir: &Path) -> io::Result<()> {
                 return Err(io::Error::other("device changed during import"));
             }
             s.set_read_timeout(None)?;
+            take::watch(dir, &device, s.try_clone()?);
             out.write_all(&head)?;
             out.write_all(&d)?;
             out.flush()?;

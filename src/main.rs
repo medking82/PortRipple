@@ -16,6 +16,7 @@ mod scheduler;
 mod sessions;
 mod shares;
 mod storage;
+mod take;
 #[cfg(target_os = "linux")]
 mod uhid;
 mod usbip;
@@ -65,8 +66,10 @@ Server:
   share DIR NAME ipp PORT
   share DIR NAME usbip PORT BUS_ID
   shares DIR | unshare DIR NAME | serve DIR NAME
+  switching DIR NAME on|off (USB/IP: may paired computers take the device?)
 Client:
   client SSH_ALIAS[,BACKUP...] LOCAL_PORT
+  take SSH_ALIAS... (USB/IP: take the devices from another computer)
   key SSH_ALIAS[,BACKUP...] (Linux) | key-auto SSH_ALIAS[,BACKUP...] (Linux system socket) | key-stdio SSH_ALIAS (raw CTAPHID)
 DIR must be an absolute, private directory. See README for SSH pairing.",
     )
@@ -323,6 +326,9 @@ fn run(args: &[&str]) -> io::Result<()> {
         ["share", d, name, spec @ ..] => shares::add(Path::new(d), name, spec),
         ["shares", d] => shares::list(Path::new(d)),
         ["unshare", d, name] => shares::remove(Path::new(d), name),
+        ["switching", d, name, "on"] => shares::set_switching(Path::new(d), name, true),
+        ["switching", d, name, "off"] => shares::set_switching(Path::new(d), name, false),
+        ["take", hosts @ ..] if !hosts.is_empty() => take::take(hosts),
         ["serve", d, name] => shares::serve(Path::new(d), name),
         ["key-stdio", host] => {
             #[cfg(target_os = "linux")]

@@ -109,7 +109,9 @@ pub fn grants(dir: &Path) -> io::Result<Vec<Row>> {
         let parts = content.split_whitespace().collect::<Vec<_>>();
         let (kind, detail) = match parts.as_slice() {
             ["ipp", p] => (Kind::Printer, format!("IPP    127.0.0.1:{p}")),
-            ["usbip", p, bus, _] => (Kind::Usb, format!("USB/IP    {bus}    127.0.0.1:{p}")),
+            ["usbip", p, bus, _] | ["usbip", p, bus, _, shares::SWITCHING] => {
+                (Kind::Usb, format!("USB/IP    {bus}    127.0.0.1:{p}"))
+            }
             ["fido", v, p] => (Kind::Key, format!("FIDO2    {v}:{p}")),
             _ => {
                 rows.push(unreadable(content));
