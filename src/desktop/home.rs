@@ -153,7 +153,8 @@ impl Console {
                 detail: format!("{}    {name}{address}", link.computer),
                 online,
                 act: match running {
-                    _ if self.sharing.busy(&link.alias) => Act::Wait,
+                    _ if self.sharing.opening(&link.alias) => Act::Wait,
+                    _ if self.sharing.closing(&link.alias) => Act::None,
                     Some(i) => Act::Stop(i),
                     None if key => Act::None,
                     None => Act::Open(link.clone()),

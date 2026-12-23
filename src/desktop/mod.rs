@@ -1805,14 +1805,14 @@ mod tests {
         };
         app.open_link(&link);
         frame(&mut app, vec![]);
-        assert!(!app.sharing.busy("mouse-alpine"));
+        assert!(!app.sharing.opening("mouse-alpine"));
         // Outside of the window means no.
         for _ in 0..40 {
             frame(&mut app, vec![]);
         }
         click(&mut app, 60., 600.);
         frame(&mut app, vec![]);
-        assert!(!app.sharing.busy("mouse-alpine") && app.tunnels.is_empty());
+        assert!(!app.sharing.opening("mouse-alpine") && app.tunnels.is_empty());
     }
     #[test]
     fn home_removes_only_after_a_question() {

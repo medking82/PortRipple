@@ -3,6 +3,7 @@
 //! it names nobody, they work on this computer.
 use super::{AWAY, Choice, DENIED, HERE, KEY, MOVE, PING, TAKE, message};
 use std::{
+    collections::BTreeSet,
     fs::{self, File, OpenOptions},
     io::{self, Read},
     os::{fd::AsRawFd, unix::fs::OpenOptionsExt},
@@ -29,7 +30,8 @@ fn ioctl(file: &File, request: u32, data: &mut [u8]) -> io::Result<()> {
     }
 }
 struct Device {
-    path: PathBuf,
+    /// Where it is plugged in.
+    place: Vec<u8>,
     file: File,
     /// The wheel also reports parts of a step.
     fine: bool,
@@ -53,13 +55,14 @@ impl Device {
     }
 }
 /// Every part of the one device with these IDs. A receiver often has a
-/// keyboard and a mouse part.
-fn open(vendor: u16, product: u16) -> io::Result<Vec<Device>> {
+/// keyboard and a mouse part. Skips files in `seen`, because opening and closing
+/// them all takes long enough to disturb a movement.
+fn open(vendor: u16, product: u16, seen: &mut BTreeSet<PathBuf>) -> io::Result<Vec<Device>> {
     let (mut found, mut place, mut closed) = (vec![], None, false);
     for entry in fs::read_dir("/dev/input")? {
         let path = entry?.path();
         let name = path.file_name().and_then(|n| n.to_str());
-        if !name.is_some_and(|n| n.starts_with("event")) {
+        if !name.is_some_and(|n| n.starts_with("event")) || seen.contains(&path) {
             continue;
         }
         let mut options = OpenOptions::new();
@@ -71,6 +74,7 @@ fn open(vendor: u16, product: u16) -> io::Result<Vec<Device>> {
                 continue;
             }
         };
+        seen.insert(path);
         let mut id = [0; 8];
         if ioctl(&file, get(0x02, 8), &mut id).is_err()
             || id[2..4] != vendor.to_ne_bytes()
@@ -96,7 +100,7 @@ fn open(vendor: u16, product: u16) -> io::Result<Vec<Device>> {
             return Err(io::Error::other("Two input devices have this ID."));
         }
         found.push(Device {
-            path,
+            place: front,
             file,
             fine: axes[1] & 0b1000 != 0,
             grabbed: false,
@@ -111,7 +115,7 @@ fn open(vendor: u16, product: u16) -> io::Result<Vec<Device>> {
     }
 }
 pub fn check(vendor: u16, product: u16) -> io::Result<()> {
-    open(vendor, product).map(drop)
+    open(vendor, product, &mut BTreeSet::new()).map(drop)
 }
 
 /// Tap Right Ctrl or Scroll Lock twice, or hold both mouse buttons for a
@@ -230,7 +234,8 @@ fn release(held: &mut Vec<u16>, out: &mut Vec<u8>) {
 }
 
 pub fn serve(vendor: u16, product: u16, dir: &Path, share: &str) -> io::Result<()> {
-    let mut devices = open(vendor, product)?;
+    let mut seen = BTreeSet::new();
+    let mut devices = open(vendor, product, &mut seen)?;
     crate::eprint!("PortRipple/INPUT {vendor:04x}:{product:04x}");
     let me = std::process::id();
     let choice = Choice::new(dir, share);
@@ -313,9 +318,10 @@ pub fn serve(vendor: u16, product: u16, dir: &Path, share: &str) -> io::Result<(
             retry = now + Duration::from_millis(500);
             if devices.is_empty() {
                 until = now + SETTLE;
+                seen.clear();
             }
-            for d in open(vendor, product).unwrap_or_default() {
-                if devices.iter().all(|old| old.path != d.path) {
+            for d in open(vendor, product, &mut seen).unwrap_or_default() {
+                if devices.first().is_none_or(|first| first.place == d.place) {
                     devices.push(d);
                 }
             }

@@ -28,9 +28,11 @@ impl Sharing {
     pub fn give(&mut self, share: &str) {
         self.giving = Some(share.to_owned());
     }
-    /// Whether a connection opens or closes at the moment.
-    pub fn busy(&self, alias: &str) -> bool {
-        self.opening.iter().any(|o| o.0 == alias) || self.closing.iter().any(|c| c.0 == alias)
+    pub fn opening(&self, alias: &str) -> bool {
+        self.opening.iter().any(|o| o.0 == alias)
+    }
+    pub fn closing(&self, alias: &str) -> bool {
+        self.closing.iter().any(|c| c.0 == alias)
     }
     /// Nothing that the user allowed for this pairing stays, and a connection
     /// that opens now ends at once.
@@ -97,7 +99,7 @@ impl Console {
     }
     /// Uses a USB device or a keyboard and mouse of another computer here.
     pub(super) fn use_here(&mut self, link: &Link) {
-        if self.sharing.busy(&link.alias) {
+        if self.sharing.opening(&link.alias) || self.sharing.closing(&link.alias) {
             return;
         }
         // The other computer types and clicks here from then on.

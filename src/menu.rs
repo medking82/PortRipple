@@ -73,6 +73,11 @@ static SAVED: std::sync::Mutex<Option<libc::termios>> = std::sync::Mutex::new(No
 /// Somebody asked this program to end.
 #[cfg(unix)]
 static ENDED: AtomicBool = AtomicBool::new(false);
+/// The menu ends its connections itself.
+#[cfg(unix)]
+pub static OPEN: AtomicBool = AtomicBool::new(false);
+#[cfg(unix)]
+extern "C" fn cancel(_: libc::c_int) {}
 #[cfg(unix)]
 extern "C" fn end(_: libc::c_int) {
     ENDED.store(true, Relaxed);
@@ -81,10 +86,15 @@ extern "C" fn end(_: libc::c_int) {
 impl Screen {
     /// The menu then closes as with Ctrl+C, so the terminal and the devices get
     /// back to normal.
-    fn signals(action: libc::sighandler_t) {
-        for signal in [libc::SIGTERM, libc::SIGHUP, libc::SIGINT] {
-            // SAFETY: the handler only stores one atomic value.
-            unsafe { libc::signal(signal, action) };
+    fn signals(interrupt: extern "C" fn(libc::c_int)) {
+        let all = [
+            (libc::SIGTERM, end as extern "C" fn(libc::c_int)),
+            (libc::SIGHUP, end),
+            (libc::SIGINT, interrupt),
+        ];
+        for (signal, action) in all {
+            // SAFETY: the handlers store at most one atomic value.
+            unsafe { libc::signal(signal, action as libc::sighandler_t) };
         }
     }
     fn restore(old: &libc::termios) {
@@ -111,7 +121,7 @@ impl Screen {
                 return None;
             }
             *SAVED.lock().unwrap() = Some(old);
-            Self::signals(end as extern "C" fn(libc::c_int) as libc::sighandler_t);
+            Self::signals(end);
             Self::put("\x1b[?1049h\x1b[?25l\x1b[?7l");
             Some(Self { old })
         }
@@ -202,7 +212,8 @@ impl Drop for Screen {
     fn drop(&mut self) {
         *SAVED.lock().unwrap() = None;
         Self::restore(&self.old);
-        Self::signals(libc::SIG_DFL);
+        // A password question may follow. Ctrl+C then ends only that program.
+        Self::signals(cancel);
     }
 }
 /// The part of a long list that fits, with the chosen line in it.
@@ -758,6 +769,8 @@ pub fn run() -> io::Result<()> {
             report(info);
         }));
     }
+    #[cfg(unix)]
+    OPEN.store(true, Relaxed);
     let _ = menu.home();
     // Detaching may ask for a password, so the terminal is normal again first.
     #[cfg(unix)]

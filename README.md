@@ -249,7 +249,7 @@ portripple pair invite air-mouse
 portripple usb keep                    # after a restart and after replugging
 ```
 
-`usb on` runs `modprobe usbip-host`, adds the firewall rule, starts `usbipd -D` and runs `usbip bind -b 1-2`. The receiver stops working on Alpine until `portripple usb off 1-2`. Drives and hubs are refused. Plug the receiver into the same port again and the share stays valid. A different port needs a new share. To use it on Alpine again for good, remove the share. `usb off` alone lasts until the next `usb on` or restart.
+`usb on` runs `modprobe usbip-host`, adds the firewall rule, starts `usbipd -D` and runs `usbip bind -b 1-2`. The receiver stops working on Alpine until `portripple usb off 1-2`. Drives and hubs are refused. Plug the receiver into the same port again and the share stays valid. A different port needs a new share. To use it on Alpine again for good, remove the share in the menu. With commands, run `portripple unshare /root/.portripple air-mouse` and then `portripple usb off 1-2`. `usb off` alone lasts until the next `usb on` or restart.
 
 If you have your own nftables rules, allow SSH in them and add `iifname != "lo" tcp dport 3240 drop`. Reloading or stopping the nftables service deletes all rules, also the one of PortRipple. `usb keep` puts it back within about two seconds. Without `usb keep`, run `portripple usb on 1-2` again.
 

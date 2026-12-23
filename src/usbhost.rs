@@ -257,7 +257,7 @@ pub fn resume(bus: &str, pin: &str) -> io::Result<()> {
     if usbip::old(pin) {
         return Err(err(usbip::OUTDATED.into()));
     }
-    if fingerprint(bus).is_none_or(|f| f != pin) {
+    if fingerprint(bus).is_some_and(|f| f != pin) {
         return Err(err(usbip::OTHER.into()));
     }
     on(bus)
@@ -278,7 +278,17 @@ pub fn off(bus: &str) -> io::Result<()> {
 /// Call this after a share of the device was removed. Another share may still
 /// need it.
 pub fn release(dir: &Path, bus: &str) -> io::Result<()> {
-    if grants(dir).0.iter().any(|g| g.0 == bus) {
+    let model = attr(bus, "idVendor").zip(attr(bus, "idProduct"));
+    let now = fingerprint(bus);
+    // A share of another device that was here before does not count.
+    let needs = |pin: &String| {
+        if usbip::old(pin) {
+            usbip::ids(pin) == model.as_ref().map(|(v, p)| (&v[..], &p[..]))
+        } else {
+            Some(pin) == now.as_ref()
+        }
+    };
+    if grants(dir).0.iter().any(|g| g.0 == bus && needs(&g.1)) {
         return Ok(());
     }
     off(bus)
@@ -334,6 +344,9 @@ pub fn stay(dir: &Path) -> io::Result<()> {
         return Err(err("Run this as root. It changes USB drivers.".into()));
     }
     let _one = crate::lease(dir, "usb-stay")?;
+    // Closing the terminal that started it must not end it.
+    // SAFETY: setsid has no preconditions. It fails if this is already done.
+    unsafe { libc::setsid() };
     let (mut input, mut last) = (false, String::new());
     loop {
         let (shared, reads) = grants(dir);
@@ -343,20 +356,21 @@ pub fn stay(dir: &Path) -> io::Result<()> {
         let mut result = Ok(());
         // A reload of nftables removes every rule, also ours. Without the rule
         // nobody gets a device.
-        let safe = if shared.is_empty() {
+        let ready: Vec<_> = list().unwrap_or_default();
+        let ready: Vec<_> = ready.into_iter().filter(|d| d.ready).collect();
+        let safe = if shared.is_empty() && ready.is_empty() {
             false
         } else {
             result = if served() { protect() } else { start() };
             result.is_ok()
         };
+        // Also devices without a share, for example before the first one.
+        for device in ready.iter().filter(|_| !safe) {
+            let _ = run("usbip", &["unbind", "-b", &device.bus], "");
+        }
         for (bus, pin) in &shared {
-            let bound = driver(bus).as_deref() == Some("usbip-host");
-            if !safe && bound {
-                let _ = run("usbip", &["unbind", "-b", bus], "");
-            }
             if safe
-                && !bound
-                && driver(bus).is_some()
+                && driver(bus).is_some_and(|d| d != "usbip-host")
                 && !rest(bus).exists()
                 && !fixed(bus)
                 && fingerprint(bus).as_ref() == Some(pin)

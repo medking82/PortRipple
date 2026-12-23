@@ -263,7 +263,7 @@ portripple pair invite air-mouse
 portripple usb keep                    # 重启和重插后继续共享
 ```
 
-`usb on` 依次运行 `modprobe usbip-host`、添加防火墙规则、启动 `usbipd -D`、运行 `usbip bind -b 1-2`。之后接收器在 Alpine 上不能使用，直到运行 `portripple usb off 1-2`。磁盘和集线器会被拒绝。接收器重新插回同一个 USB 口，共享仍然有效；换到别的口需要重新共享。要让 Alpine 长期收回接收器，请移除共享。只运行 `usb off` 的话，效果到下次 `usb on` 或重启为止。
+`usb on` 依次运行 `modprobe usbip-host`、添加防火墙规则、启动 `usbipd -D`、运行 `usbip bind -b 1-2`。之后接收器在 Alpine 上不能使用，直到运行 `portripple usb off 1-2`。磁盘和集线器会被拒绝。接收器重新插回同一个 USB 口，共享仍然有效；换到别的口需要重新共享。要让 Alpine 长期收回接收器，请在菜单里移除共享；用命令则先运行 `portripple unshare /root/.portripple air-mouse`，再运行 `portripple usb off 1-2`。只运行 `usb off` 的话，效果到下次 `usb on` 或重启为止。
 
 如果你有自己的 nftables 规则，请在其中放行 SSH，并加上 `iifname != "lo" tcp dport 3240 drop`。重新加载或停止 nftables 服务会删除所有规则，包括 PortRipple 的那一条。`usb keep` 会在约两秒内把它补回来；没有运行 `usb keep` 时，请重新运行 `portripple usb on 1-2`。
 

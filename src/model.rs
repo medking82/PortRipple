@@ -244,6 +244,12 @@ impl Tunnel {
             use std::os::windows::process::CommandExt;
             cmd.creation_flags(0x08000000);
         }
+        // Ctrl+C at a password question must not end the other connections.
+        #[cfg(unix)]
+        if crate::menu::OPEN.load(std::sync::atomic::Ordering::Relaxed) {
+            use std::os::unix::process::CommandExt;
+            cmd.process_group(0);
+        }
         let endpoint = if kind == Way::Input {
             cmd.args(["input", host, crate::input::UNTIL_EOF]);
             "Input".to_string()
