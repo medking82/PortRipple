@@ -58,6 +58,23 @@ A new installation shares nothing. You choose each share, and each computer need
 
 ![Two folders and a printer under Shared](docs/guide/en/shared.webp)
 
+### Let an AI agent set it up
+
+Paste this into Claude Code, Codex or another agent that can run commands on the computer:
+
+```text
+Install the latest PortRipple on this computer and set it up. Read the README first:
+https://github.com/medking82/PortRipple
+
+1. Ask me whether this computer shares a device or uses one, and which device.
+2. Download the package for this system from GitHub Releases. Check it against SHA256SUMS before you install it.
+3. If this computer shares, turn on its SSH server and allow the local network only.
+4. Before you use sudo or administrator rights, install a driver or change system settings, tell me what you will do and wait for my answer.
+5. Add PortRipple to your MCP servers (portripple mcp). Keep it read-only, without --allow-write.
+6. Show me how to create the pairing code and where to enter it. Do not publish the code.
+7. Check that the share works. Then list what you changed and how to undo it.
+```
+
 ## What works on each system
 
 |  | macOS | Linux | Windows |
@@ -227,6 +244,25 @@ The Linux account must be able to read `/dev/input`, as root or as a member of t
 Experimental. Tested with a virtual USB mouse on Alpine 3.25 in a virtual machine, used on a physical Windows 11 PC through usbip-win2 0.9.8.1. On a wired network a movement usually reached the pointer in about 1 ms, and took 5 ms at most with all processors busy. Wi-Fi had single delays of up to 21 ms. A physical air mouse receiver has not been tested yet, and its own radio adds to this. Use this way if the input has to work as a real USB device. Otherwise the keyboard and mouse share above needs no driver.
 
 > **Keep TCP 3240 closed.** usbipd listens on every network address and asks for no password. If other computers reach port 3240, they get the device without PortRipple and SSH. `portripple usb on` blocks the port with nftables before it starts usbipd. If you start usbipd yourself, block the port first.
+
+**With an AI agent.** Run the agent on the Windows 11 PC. It needs SSH access to Alpine as root. Fill in the first line:
+
+```text
+Alpine address: root@<IP address>
+Share the USB receiver on that Alpine computer with this Windows 11 PC through PortRipple 0.4.5 or newer.
+Follow the section "USB receiver on Alpine Linux, used on Windows 11" in https://github.com/medking82/PortRipple
+
+1. Read only at first. On Alpine check that it is x86_64, the kernel (uname -r, "lts" is needed), whether it runs from RAM, where the boot medium is mounted and its free space, and which USB receivers there are. Show me the result and ask which one to share.
+2. If VirtualHere or another USB sharing program runs, ask me before you stop it. Do not uninstall it.
+3. Do not cut off the keyboard I need: the receiver stops working on Alpine while it is shared.
+4. On Alpine install the packages from the README and the static program from the latest release. Check SHA256SUMS. Then run portripple usb on, share, and pair invite.
+5. From Windows check that TCP port 3240 on Alpine cannot be reached. If it can, run portripple usb off for the receiver and stop.
+6. On a diskless system set up lbu and the package cache as in the README, then run portripple usb keep.
+7. On Windows install PortRipple. Before you install usbip-win2 0.9.8.1 or newer, ask me, create a restore point, and tell me that USB devices disconnect for a moment. Never turn on test signing.
+8. Pair with the code, choose Use here, and let me test movement and every button.
+9. After pairing run lbu commit again. Ask me before you restart Alpine to check that the share comes back.
+10. Before each driver, firewall or system change, wait for my answer. At the end list the changes and how to undo them.
+```
 
 **On Alpine (x86_64), as root.** You need the `lts` kernel. The `virt` kernel has no USB/IP modules. Download `PortRipple-Linux-musl-x64.tar.gz` from the [latest release](https://github.com/medking82/PortRipple/releases/latest), copy the static program `portripple` in it to `/usr/local/bin/portripple`, then:
 

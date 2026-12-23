@@ -58,6 +58,23 @@ YubiKey 一直插在 Mac 上，Linux 的瀏覽器會看到一支虛擬金鑰。�
 
 ![已共享頁面列出兩個資料夾和一台印表機](docs/guide/zh-TW/shared.webp)
 
+### 讓 AI agent 幫你安裝
+
+把這段話傳給 Claude Code、Codex 或其他能在電腦上執行指令的 agent：
+
+```text
+幫我在這台電腦上安裝最新版 PortRipple 並設定好。先讀 README：
+https://github.com/medking82/PortRipple/blob/main/README.zh-TW.md
+
+1. 先問我：這台電腦是共享裝置，還是使用別台共享的裝置？是什麼裝置？
+2. 從 GitHub Releases 下載對應系統的安裝檔，用 SHA256SUMS 核對後再安裝。
+3. 如果由這台電腦共享，開啟 SSH 服務，只允許區域網路存取。
+4. 需要 sudo 或系統管理員權限、安裝驅動程式、修改系統設定時，先說明要做什麼，等我同意。
+5. 把 PortRipple 加進你的 MCP 設定（portripple mcp），保持唯讀，不加 --allow-write。
+6. 告訴我怎麼產生配對碼、在哪裡輸入。不要公開配對碼。
+7. 確認共享能用，再列出改了什麼、怎麼復原。
+```
+
 ## 各系統支援的功能
 
 |  | macOS | Linux | Windows |

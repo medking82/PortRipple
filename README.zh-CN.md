@@ -58,6 +58,23 @@ YubiKey 一直插在 Mac 上，Linux 的浏览器会看到一个虚拟密钥。�
 
 ![已共享页面列出两个文件夹和一台打印机](docs/guide/zh-CN/shared.webp)
 
+### 让 AI agent 帮你安装
+
+把这段话发给 Claude Code、Codex 或其他能在电脑上运行命令的 agent：
+
+```text
+帮我在这台电脑上安装最新版 PortRipple 并设置好。先读 README：
+https://github.com/medking82/PortRipple/blob/main/README.zh-CN.md
+
+1. 先问我：这台电脑是共享设备，还是使用别人共享的设备？是什么设备？
+2. 从 GitHub Releases 下载对应系统的安装包，用 SHA256SUMS 核对后再安装。
+3. 如果由这台电脑共享，开启 SSH 服务，只允许局域网访问。
+4. 需要 sudo 或管理员权限、安装驱动、修改系统设置时，先说明要做什么，等我同意。
+5. 把 PortRipple 加进你的 MCP 配置（portripple mcp），保持只读，不加 --allow-write。
+6. 告诉我怎么生成配对码、在哪里输入。不要公开配对码。
+7. 确认共享能用，再列出改了什么、怎么撤销。
+```
+
 ## 各系统支持的功能
 
 |  | macOS | Linux | Windows |
@@ -241,6 +258,25 @@ Linux 账号需要能读取 `/dev/input`，即 root 或 `input` 组成员。同�
 实验功能。已在虚拟机的 Alpine 3.25 上共享虚拟 USB 鼠标，并在实体 Windows 11 电脑上用 usbip-win2 0.9.8.1 使用。有线网络下，移动通常约 1 毫秒到达光标，CPU 全满时最慢 5 毫秒。Wi-Fi 偶尔会延迟到 21 毫秒。实体飞鼠接收器尚未测试，它自身的无线传输还会增加延迟。需要让 Windows 看到真正的 USB 设备时才用这个方法，否则用上面的键盘和鼠标共享，不用装驱动。
 
 > **不要让其他电脑访问 TCP 3240。** usbipd 监听所有网络地址，也不需要密码。其他电脑只要能访问 3240，就能绕过 PortRipple 和 SSH 授权直接使用设备。`portripple usb on` 会先用 nftables 封住这个端口，再启动 usbipd。如果你自己启动 usbipd，请先封住端口。
+
+**让 AI agent 来做。** 在 Windows 11 电脑上运行 agent，它需要能用 root 通过 SSH 登录 Alpine。先填好第一行：
+
+```text
+Alpine 地址：root@<IP 地址>
+请用 PortRipple 0.4.5 或以上版本，把这台 Alpine 上的 USB 接收器共享给当前的 Windows 11 电脑。
+按 https://github.com/medking82/PortRipple/blob/main/README.zh-CN.md 的「Alpine 共享 USB 接收器，Windows 11 使用」一节操作。
+
+1. 先只读检查 Alpine：是不是 x86_64、内核版本（uname -r，需要 lts 内核）、是不是 ramdisk 运行、启动介质挂载在哪里和剩余空间、有哪些 USB 接收器。把结果给我看，问我共享哪一个。
+2. 如果 VirtualHere 或其他 USB 共享程序正在运行，先问我再停止，不要卸载。
+3. 接收器共享后在 Alpine 上不能使用，不要让我失去唯一的键盘。
+4. 在 Alpine 上安装 README 列出的软件包，再从最新版本下载静态程序，用 SHA256SUMS 核对。然后依次运行 portripple usb on、share、pair invite。
+5. 从 Windows 确认连不上 Alpine 的 TCP 3240。如果能连上，对这个接收器运行 portripple usb off 并停下来。
+6. 如果是 ramdisk 系统，按 README 设置 lbu 和软件包缓存，再运行 portripple usb keep。
+7. 在 Windows 上安装 PortRipple。安装 usbip-win2 0.9.8.1 或以上版本之前先问我，创建还原点，并提醒我 USB 设备会短暂断开。不要打开测试签名模式。
+8. 用配对码配对，点「在此使用」，让我测试移动和每个按键。
+9. 配对后再运行一次 lbu commit。重启 Alpine 检查共享能否恢复之前，先问我。
+10. 每次安装驱动、修改防火墙或系统设置之前，都等我同意。最后列出改了什么、怎么撤销。
+```
 
 **在 Alpine（x86_64）上，用 root 操作。** 需要 `lts` 内核，`virt` 内核没有 USB/IP 模块。从[最新版本](https://github.com/medking82/PortRipple/releases/latest)下载 `PortRipple-Linux-musl-x64.tar.gz`，把里面的静态程序 `portripple` 复制到 `/usr/local/bin/portripple`，然后运行：
 

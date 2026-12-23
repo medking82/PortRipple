@@ -58,6 +58,23 @@ YubiKey는 Mac에 꽂아 둡니다. Linux 브라우저에는 가상 키로 보�
 
 ![공유 중 화면에 폴더 두 개와 프린터 한 대 표시](docs/guide/ko/shared.webp)
 
+### AI 에이전트에게 설정 맡기기
+
+Claude Code, Codex처럼 컴퓨터에서 명령을 실행할 수 있는 에이전트에 다음 내용을 붙여 넣으세요.
+
+```text
+이 컴퓨터에 PortRipple 최신 버전을 설치하고 설정해 주세요. 먼저 README를 읽어 주세요.
+https://github.com/medking82/PortRipple/blob/main/README.ko.md
+
+1. 이 컴퓨터가 장치를 공유하는 쪽인지 사용하는 쪽인지, 어떤 장치인지 먼저 물어보세요.
+2. GitHub Releases에서 이 운영 체제용 패키지를 내려받고 SHA256SUMS로 확인한 뒤 설치하세요.
+3. 공유하는 쪽이면 SSH 서버를 켜고 로컬 네트워크에서만 접속할 수 있게 하세요.
+4. sudo나 관리자 권한을 쓰거나 드라이버를 설치하거나 시스템 설정을 바꾸기 전에 내용을 설명하고 답을 기다리세요.
+5. PortRipple을 MCP 서버에 추가하세요(portripple mcp). --allow-write 없이 읽기 전용으로 두세요.
+6. 페어링 코드를 만드는 방법과 입력할 곳을 알려 주세요. 코드는 공개하지 마세요.
+7. 공유가 되는지 확인한 뒤 바꾼 내용과 되돌리는 방법을 정리해 주세요.
+```
+
 ## 운영 체제별 지원
 
 |  | macOS | Linux | Windows |
