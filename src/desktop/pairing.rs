@@ -43,17 +43,6 @@ impl Pairing {
         } = code.into();
     }
 }
-/// Errors that a user can fix, in their language.
-fn explain(e: &io::Error, l: usize) -> String {
-    let text = e.to_string();
-    match text.as_str() {
-        pair::WRONG_CODE => lang::P_WRONG[l].into(),
-        pair::NO_SSH => lang::P_OFF[l].into(),
-        pair::NOT_ALLOWED => lang::P_DENIED[l].into(),
-        pair::UNREACHABLE => lang::P_FAR[l].into(),
-        _ => crate::printable(&text),
-    }
-}
 impl Console {
     pub(super) fn pairing(&mut self, ui: &mut Ui, a: Rect) {
         let l = self.lang.0;
@@ -67,7 +56,7 @@ impl Console {
                     self.open_link(&link);
                     return;
                 }
-                Err(e) => self.error = explain(&e, l),
+                Err(e) => self.error = lang::error(&e, self.lang),
             }
         }
         let ways = [lang::PAIR_OUT[l], lang::PAIR_IN[l]];

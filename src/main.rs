@@ -10,6 +10,7 @@ mod lang;
 mod mac;
 #[cfg(target_os = "macos")]
 mod mac_install;
+mod menu;
 mod model;
 #[cfg(feature = "desktop")]
 mod mount;
@@ -56,6 +57,7 @@ fn endpoint(hid: bool) -> &'static Path {
 fn invalid() -> io::Error {
     io::Error::other(
         "PortRipple: LAN device sharing
+Menu: menu (choose with the arrow keys, for computers without a desktop)
 Agent: status | doctor | devices --json | pools | pool NAME HOSTS | configure NAME fido VID PID | configure NAME ipp PORT | configure NAME usbip PORT BUS_ID | revoke NAME | install | rollback | update\n  Changes preview by default. Add --apply to commit. Use --json for automation.\n  mcp [--allow-write] | client @POOL PORT | key-auto @POOL [SOCKET] (Linux)
 Pairing:
   pair invite SHARE (on the computer that shares) | pair join CODE (on the other one)
@@ -306,6 +308,9 @@ fn run(args: &[&str]) -> io::Result<()> {
         ["storage", "mount-worker", host] => mount::worker(host),
         #[cfg(feature = "desktop")]
         ["storage", "unmount", host] => mount::stop(host),
+        #[cfg(not(feature = "desktop"))]
+        [] => menu::run(),
+        ["menu"] => menu::run(),
         ["storage", rest @ ..] => storage::cli(rest),
         ["pair", rest @ ..] => pair::cli(rest),
         ["mcp"] => agent::serve(false),

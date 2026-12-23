@@ -465,12 +465,10 @@ fn drop_temporary(keys: &Path) -> io::Result<()> {
 use replace as replace_keys;
 #[cfg(windows)]
 use windows::replace_keys;
-#[cfg(feature = "desktop")]
 pub fn close(dir: &Path) -> io::Result<()> {
     close_in(&keys_file()?, dir)
 }
 /// The computer that used the code, once.
-#[cfg(feature = "desktop")]
 pub fn finished(dir: &Path) -> Option<String> {
     let name = fs::read_to_string(dir.join(DONE)).ok()?;
     let _ = fs::remove_file(dir.join(DONE));

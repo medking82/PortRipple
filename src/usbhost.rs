@@ -108,7 +108,9 @@ fn run(program: &str, args: &[&str], input: &str) -> io::Result<()> {
         return Ok(());
     }
     let text = String::from_utf8_lossy(&out.stderr);
-    Err(err(format!("{program}: {}", crate::printable(text.trim()))))
+    // Some tools print their whole help after the reason.
+    let reason = text.trim().lines().next().unwrap_or_default();
+    Err(err(format!("{program}: {}", crate::printable(reason))))
 }
 fn listening() -> bool {
     TcpStream::connect_timeout(&(Ipv4Addr::LOCALHOST, PORT).into(), Duration::from_secs(1)).is_ok()
@@ -160,6 +162,37 @@ pub fn on(bus: &str) -> io::Result<()> {
         run("usbip", &["bind", "-b", bus], "")?;
     }
     Ok(())
+}
+/// Prepares a device and shares it under a free name. A share of the same place
+/// with another device gets a new fingerprint and keeps its pairings.
+pub fn share(dir: &Path, device: &Device) -> io::Result<String> {
+    let port = PORT.to_string();
+    on(&device.bus)?;
+    let same = |g: &crate::model::Row| {
+        g.spec.len() >= 4 && g.spec[0] == "usbip" && g.spec[1] == port && g.spec[2] == device.bus
+    };
+    let old = crate::model::grants(dir).unwrap_or_default();
+    if let Some(grant) = old.into_iter().find(same)
+        && let Some(name) = grant.grant
+    {
+        let pin = usbip::pin(PORT, &device.bus)?;
+        let file = crate::shares::path(dir, &name)?;
+        let mut line = format!("usbip {port} {} {pin}", device.bus);
+        // The permission to switch was given for the share and stays with it.
+        if grant
+            .spec
+            .last()
+            .is_some_and(|w| w == crate::shares::SWITCHING)
+        {
+            line = format!("{line} {}", crate::shares::SWITCHING);
+        }
+        line.push('\n');
+        crate::pair::replace(&file, line.as_bytes())?;
+        return Ok(name);
+    }
+    let name = crate::menu::free(dir, &format!("usb-{}", device.id.replace(':', "-")));
+    crate::shares::add(dir, &name, &["usbip", &port, &device.bus])?;
+    Ok(name)
 }
 /// Gives the device back to this computer.
 pub fn off(bus: &str) -> io::Result<()> {
@@ -219,10 +252,10 @@ fn grants(dir: &Path) -> (Vec<(String, String)>, bool) {
 /// Keeps the shared devices ready, also after they were plugged in again. Only
 /// the approved model at the approved place goes to usbipd.
 pub fn stay(dir: &Path) -> io::Result<()> {
-    crate::state_dir(dir)?;
     if !administrator() {
         return Err(err("Run this as root. It changes USB drivers.".into()));
     }
+    let _one = crate::lease(dir, "usb-stay")?;
     let (mut started, mut input, mut last) = (false, false, String::new());
     loop {
         let (shared, reads) = grants(dir);
@@ -274,6 +307,8 @@ pub fn keep(dir: &Path) -> io::Result<String> {
         fs::set_permissions(&script, fs::Permissions::from_mode(0o755))?;
     }
     run("rc-update", &["-q", "add", "local", "default"], "")?;
+    // Works from now on, not only after a restart. A second one ends at once.
+    run("sh", &[script.to_str().ok_or_else(crate::invalid)?], "")?;
     if !Path::new("/usr/sbin/lbu").exists() && !Path::new("/sbin/lbu").exists() {
         return Ok(String::new());
     }

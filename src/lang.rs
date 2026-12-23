@@ -6,6 +6,8 @@ include!(concat!(env!("OUT_DIR"), "/lang.rs"));
 pub struct Lang(pub usize);
 impl Lang {
     pub fn detect(tag: &str) -> Self {
+        // Linux adds an encoding: "zh_TW.UTF-8".
+        let tag = tag.split(['.', '@']).next().unwrap_or_default();
         let tag = tag.replace('_', "-").to_lowercase();
         Self(match tag.split('-').next() {
             Some("zh")
@@ -37,6 +39,18 @@ impl Lang {
         std::fs::write(dir.join("language"), CODES[self.0])
     }
 }
+/// The text for an error that the user can act on, in their language.
+pub fn error(e: &std::io::Error, language: Lang) -> String {
+    let (l, text) = (language.0, e.to_string());
+    match &text[..] {
+        crate::pair::WRONG_CODE => P_WRONG[l].into(),
+        crate::pair::NO_SSH => P_OFF[l].into(),
+        crate::pair::NOT_ALLOWED => P_DENIED[l].into(),
+        crate::pair::UNREACHABLE => P_FAR[l].into(),
+        crate::attach::MISSING => NO_USBIP[l].into(),
+        _ => crate::printable(&text),
+    }
+}
 fn locale() -> String {
     #[cfg(feature = "desktop")]
     return sys_locale::get_locale().unwrap_or_default();
@@ -51,6 +65,9 @@ fn locales() {
     for (s, i) in [
         ("zh_CN", 0),
         ("zh-HK", 1),
+        ("zh_TW.UTF-8", 1),
+        ("de_DE@euro", 7),
+        ("C.UTF-8", 2),
         ("zh-Hant-TW", 1),
         ("en-US", 2),
         ("ja-JP", 3),
