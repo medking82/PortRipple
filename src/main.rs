@@ -229,6 +229,8 @@ fn bridge(connection: impl Local, mut child: std::process::Child) -> io::Result<
     Ok(())
 }
 fn route_tcp(socket: TcpStream, pool: &scheduler::Pool, multi: bool) -> io::Result<()> {
+    // Reports of a mouse are small and must not wait for the next one.
+    socket.set_nodelay(true)?;
     if !multi {
         return bridge(socket, direct(pool.host(0))?);
     }
