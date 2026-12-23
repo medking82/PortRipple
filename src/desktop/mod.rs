@@ -1644,6 +1644,13 @@ pub fn run(path: Option<&Path>) -> io::Result<()> {
             .with_min_inner_size(LEAST),
         ..Default::default()
     };
+    // The glass view sits in the window frame, where macOS then draws the title
+    // over the three buttons. The sidebar shows the name anyway.
+    #[cfg(target_os = "macos")]
+    let opts = eframe::NativeOptions {
+        viewport: opts.viewport.with_title_shown(false),
+        ..opts
+    };
     #[cfg(target_os = "linux")]
     if let Some(socket) = listener {
         return tray::run(opts, dir, socket);
