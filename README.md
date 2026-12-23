@@ -104,7 +104,7 @@ cargo test --locked
 cargo build --release --locked
 ```
 
-Install target/release/portripple (portripple.exe on Windows) into a trusted executable directory. On all three platforms, run without arguments to manage ~/.portripple or use `portripple gui /absolute/private/directory`. For Alpine Linux and other servers, build one static program without the desktop app:
+Install target/release/portripple (portripple.exe on Windows) into a trusted executable directory. On all three platforms, run without arguments to manage ~/.portripple or use `portripple gui /absolute/private/directory`. For Alpine Linux and other servers, the releases have one static program without the desktop app (`PortRipple-Linux-musl-x64.tar.gz`). To build it:
 
 ```sh
 rustup target add x86_64-unknown-linux-musl
@@ -224,11 +224,11 @@ The Linux account must be able to read `/dev/input`, as root or as a member of t
 
 ### USB receiver on Alpine Linux, used on Windows 11
 
-Experimental. Tested with a virtual USB mouse on Alpine 3.25 in a virtual machine and a Linux client. Not tested yet: a physical air mouse receiver, and importing on Windows 11 through usbip-win2. Use this way if the input has to work as a real USB device. Otherwise the keyboard and mouse share above needs no driver.
+Experimental. Tested with a virtual USB mouse on Alpine 3.25 in a virtual machine, used on a physical Windows 11 PC through usbip-win2 0.9.8.1. On a wired network a movement usually reached the pointer in about 1 ms, and took 5 ms at most with all processors busy. Wi-Fi had single delays of up to 21 ms. A physical air mouse receiver has not been tested yet, and its own radio adds to this. Use this way if the input has to work as a real USB device. Otherwise the keyboard and mouse share above needs no driver.
 
 > **Keep TCP 3240 closed.** usbipd listens on every network address and asks for no password. If other computers reach port 3240, they get the device without PortRipple and SSH. `portripple usb on` blocks the port with nftables before it starts usbipd. If you start usbipd yourself, block the port first.
 
-**On Alpine (x86_64), as root.** You need the `lts` kernel. The `virt` kernel has no USB/IP modules. Copy the static program from the `PortRipple-Linux-musl-X64` build to `/usr/local/bin/portripple`, then:
+**On Alpine (x86_64), as root.** You need the `lts` kernel. The `virt` kernel has no USB/IP modules. Download `PortRipple-Linux-musl-x64.tar.gz` from the [latest release](https://github.com/medking82/PortRipple/releases/latest), copy the static program `portripple` in it to `/usr/local/bin/portripple`, then:
 
 ```sh
 apk add openssh nftables linux-tools-usbip

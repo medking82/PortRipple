@@ -111,7 +111,7 @@ cargo test --locked
 cargo build --release --locked
 ```
 
-把 `target/release/portripple`（Windows 为 `portripple.exe`）放到可信的程序目录。不带参数运行会管理 `~/.portripple`，也可以用 `portripple gui /absolute/private/directory` 指定目录。Alpine Linux 等服务器可以编译不含桌面应用的静态程序：
+把 `target/release/portripple`（Windows 为 `portripple.exe`）放到可信的程序目录。不带参数运行会管理 `~/.portripple`，也可以用 `portripple gui /absolute/private/directory` 指定目录。Alpine Linux 等服务器可以用发布页里不含桌面应用的静态程序（`PortRipple-Linux-musl-x64.tar.gz`），也可以自己编译：
 
 ```sh
 rustup target add x86_64-unknown-linux-musl
@@ -238,11 +238,11 @@ Linux 账号需要能读取 `/dev/input`，即 root 或 `input` 组成员。同�
 
 ### Alpine 共享 USB 接收器，Windows 11 使用
 
-实验功能。已在虚拟机的 Alpine 3.25 上用虚拟 USB 鼠标和 Linux 客户端测试。尚未测试：实体飞鼠接收器，以及在 Windows 11 上用 usbip-win2 导入。需要让 Windows 看到真正的 USB 设备时才用这个方法，否则用上面的键盘和鼠标共享，不用装驱动。
+实验功能。已在虚拟机的 Alpine 3.25 上共享虚拟 USB 鼠标，并在实体 Windows 11 电脑上用 usbip-win2 0.9.8.1 使用。有线网络下，移动通常约 1 毫秒到达光标，CPU 全满时最慢 5 毫秒。Wi-Fi 偶尔会延迟到 21 毫秒。实体飞鼠接收器尚未测试，它自身的无线传输还会增加延迟。需要让 Windows 看到真正的 USB 设备时才用这个方法，否则用上面的键盘和鼠标共享，不用装驱动。
 
 > **不要让其他电脑访问 TCP 3240。** usbipd 监听所有网络地址，也不需要密码。其他电脑只要能访问 3240，就能绕过 PortRipple 和 SSH 授权直接使用设备。`portripple usb on` 会先用 nftables 封住这个端口，再启动 usbipd。如果你自己启动 usbipd，请先封住端口。
 
-**在 Alpine（x86_64）上，用 root 操作。** 需要 `lts` 内核，`virt` 内核没有 USB/IP 模块。把 `PortRipple-Linux-musl-X64` 构建里的静态程序复制到 `/usr/local/bin/portripple`，然后运行：
+**在 Alpine（x86_64）上，用 root 操作。** 需要 `lts` 内核，`virt` 内核没有 USB/IP 模块。从[最新版本](https://github.com/medking82/PortRipple/releases/latest)下载 `PortRipple-Linux-musl-x64.tar.gz`，把里面的静态程序 `portripple` 复制到 `/usr/local/bin/portripple`，然后运行：
 
 ```sh
 apk add openssh nftables linux-tools-usbip
