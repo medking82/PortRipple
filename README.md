@@ -32,7 +32,7 @@ Share the whole drive for reading, and one folder for new files. No share lets a
 
 ## Print, or use another USB device
 
-Several computers can use one printer through a print service (IPP). Other USB devices, such as a scanner, work through USB/IP. That needs separate drivers, and one computer uses the device at a time.
+Several computers can use one printer through a print service (IPP). Other USB devices, such as a scanner, work through USB/IP. That needs separate drivers, and one computer uses the device at a time. A keyboard and mouse on a Linux computer can also control several Windows computers without a driver. This is [experimental](#keyboard-and-mouse-for-several-computers).
 
 ## Each computer gets only what you allow
 
@@ -67,6 +67,8 @@ A new installation shares nothing. You choose each share, and each computer need
 | Mount folders in the file manager | Finder | GNOME Files | File Explorer, experimental |
 | Share a security key | Yes, tested with a YubiKey | Needs access to the HID device | Not tested |
 | Use a shared key in the browser | No | Yes | No |
+| Share a keyboard and mouse | No | Yes, experimental | No |
+| Use a shared keyboard and mouse | No | No | Yes, experimental |
 | Other USB devices | Separate drivers | Separate drivers | Separate drivers |
 
 Downloads are for macOS on Apple silicon, Ubuntu 26.04 x64 and Windows x64. This is an early release and Windows support is experimental. The Windows build is tested on a physical Windows 11 PC.
@@ -78,6 +80,10 @@ Open PortRipple or run `portripple gui [DIR]`. New installations use ~/.portripp
 The interface is available in 16 languages: Simplified and Traditional Chinese, English, Japanese, Korean, Spanish, French, German, Portuguese, Russian, Italian, Indonesian, Vietnamese, Thai, Turkish and Hindi. Chinese and Japanese text uses the character forms of the selected language. Right-to-left scripts such as Arabic are not supported yet. Appearance lets you switch between the built-in background and Desktop, select frosted or liquid glass and adjust opacity. The profile stores these preferences in language and appearance.
 
 Desktop uses macOS window blur with Liquid Glass where available, Windows Acrylic, or a locally decoded GNOME wallpaper on Ubuntu (PNG, JPEG or WebP). On Ubuntu, Desktop shows only the wallpaper. Choose Appearance → Live to see windows behind PortRipple. For real-time Frosted and Liquid effects, enable Blur my Shell (tested with version 78). With unused default application rules PortRipple sets a PortRipple-only whitelist and selects a dynamic pipeline. Switch back to Desktop or Aurora to restore those defaults. If existing rules conflict or the extension is unavailable, Live uses transparency alone. No screen recording is required. Unsupported backgrounds fall back to built-in light patterns. The bundled CJK font subsets are distributed under the [SIL Open Font License](src/desktop/fonts/OFL.txt).
+
+## Computers without a desktop
+
+On a server, run `portripple` or `portripple menu` in a terminal. Choose with the arrow keys and Enter, or type a number if the terminal does not support keys. The menu shares devices, pairs computers, connects and switches. It follows the system language. The Linux text console cannot show Chinese, Japanese, Korean, Thai and Hindi and uses English there.
 
 ## Installation and updates
 
@@ -98,7 +104,14 @@ cargo test --locked
 cargo build --release --locked
 ```
 
-Install target/release/portripple (portripple.exe on Windows) into a trusted executable directory. On all three platforms, run without arguments to manage ~/.portripple or use `portripple gui /absolute/private/directory`. To bundle the console locally on a Mac:
+Install target/release/portripple (portripple.exe on Windows) into a trusted executable directory. On all three platforms, run without arguments to manage ~/.portripple or use `portripple gui /absolute/private/directory`. For Alpine Linux and other servers, build one static program without the desktop app:
+
+```sh
+rustup target add x86_64-unknown-linux-musl
+cargo build --release --locked --no-default-features --target x86_64-unknown-linux-musl
+```
+
+To bundle the console locally on a Mac:
 
 ```sh
 mkdir -p PortRipple.app/Contents/MacOS PortRipple.app/Contents/Resources
@@ -176,7 +189,7 @@ For integrations, `portripple key-stdio lab-key` exchanges binary 64-byte CTAPHI
 
 ### Other USB devices
 
-First export the device using an isolated, compatible [USB/IP 1.1.1 backend](https://docs.kernel.org/usb/usbip_protocol.html). Bind it to loopback or block direct network access. On the client run `portripple client lab-scanner 13240` and use an OS importer supporting that port. Example on Linux with vhci_hcd loaded:
+On Linux, `portripple usb on BUS_ID` prepares a device as described [below](#usb-receiver-on-alpine-linux-used-on-windows-11). With another backend, first export the device using an isolated, compatible [USB/IP 1.1.1 backend](https://docs.kernel.org/usb/usbip_protocol.html). Bind it to loopback or block direct network access. On the client run `portripple client lab-scanner 13240` and use an OS importer supporting that port. Example on Linux with vhci_hcd loaded:
 
 ```sh
 usbip --tcp-port 13240 list -r 127.0.0.1
@@ -184,7 +197,99 @@ sudo usbip --tcp-port 13240 attach -r 127.0.0.1 -b 1-2
 usbip port
 ```
 
-Detach the assigned virtual port with the importer before stopping the tunnel. A device has one importer at a time. The server restricts listing and import to the approved bus ID and checks the USB/IP descriptor, including the device number. Reauthorize after changes. Descriptor checks cannot distinguish identical replacements in every case. No driver, kernel module or automatic host detachment is included.
+Detach the assigned virtual port with the importer before stopping the tunnel. A device has one importer at a time. The server restricts listing and import to the approved bus ID and checks its speed, vendor, product, version and class. The device can be plugged in again at the same port. Another device of the same model there is accepted too. Shares made before this version also record the device number. Share the device again if such a share is refused. No driver or kernel module is included.
+
+Several paired computers can take turns. Allow it on the sharing computer, then take the device from any of them. The previous computer cannot take it back by reconnecting for 60 seconds.
+
+```sh
+portripple switching "$D" scanner on  # on the computer that shares
+portripple take lab-scanner           # on the computer that wants the device
+```
+
+### Keyboard and mouse for several computers
+
+Experimental. A Linux computer can share a keyboard, a mouse or a wireless receiver, and Windows computers use it one at a time. No USB driver is needed, because PortRipple sends key presses and movements instead of the USB device.
+
+1. On Linux open **Devices**, choose **Share device** next to the receiver and pick **Keyboard and mouse**. Pair each Windows computer.
+2. On each Windows computer choose **Use here** and accept the question.
+3. Under **Shared**, choose who uses it, or turn on **Allow switching**. Then tap Right Ctrl or Scroll Lock twice, or hold both mouse buttons for a second, to move to the next computer.
+
+```sh
+portripple share "$HOME/.portripple" desk input 1234 5678  # Linux, IDs from "portripple devices"
+portripple switching "$HOME/.portripple" desk on
+portripple input desk-studio                               # Windows
+```
+
+The Linux account must be able to read `/dev/input`, as root or as a member of the `input` group. Two connected devices with the same ID are refused. Windows does not accept this input at the sign-in screen or in administrator prompts.
+
+### USB receiver on Alpine Linux, used on Windows 11
+
+Experimental. Tested with a virtual USB mouse on Alpine 3.25 in a virtual machine and a Linux client. Not tested yet: a physical air mouse receiver, and importing on Windows 11 through usbip-win2. Use this way if the input has to work as a real USB device. Otherwise the keyboard and mouse share above needs no driver.
+
+> **Keep TCP 3240 closed.** usbipd listens on every network address and asks for no password. If other computers reach port 3240, they get the device without PortRipple and SSH. `portripple usb on` blocks the port with nftables before it starts usbipd. If you start usbipd yourself, block the port first.
+
+**On Alpine (x86_64), as root.** You need the `lts` kernel. The `virt` kernel has no USB/IP modules. Copy the static program from the `PortRipple-Linux-musl-X64` build to `/usr/local/bin/portripple`, then:
+
+```sh
+apk add openssh nftables linux-tools-usbip
+rc-update add sshd
+rc-service sshd start
+chmod 755 /usr/local/bin/portripple
+portripple
+```
+
+The menu works with the arrow keys. Choose the option to add a share, then the receiver, and pair the Windows computer with the code. **Keep sharing after a restart** saves everything. The same steps as commands:
+
+```sh
+mkdir -p -m 700 /root/.portripple
+portripple usb list                    # shows the bus ID, for example 1-2
+portripple usb on 1-2                  # module, firewall rule, usbipd, bind
+portripple share /root/.portripple air-mouse usbip 3240 1-2
+portripple pair invite air-mouse
+portripple usb keep                    # after a restart and after replugging
+```
+
+`usb on` runs `modprobe usbip-host`, adds the firewall rule, starts `usbipd -D` and runs `usbip bind -b 1-2`. The receiver stops working on Alpine until `portripple usb off 1-2`. Drives and hubs are refused. Plug the receiver into the same port again and the share stays valid. A different port needs a new share. If you have your own nftables rules, allow SSH in them.
+
+**On a diskless system,** the settings and the packages have to be on the boot medium. Set both up once, here for a stick that Alpine mounts at `/media/usb`:
+
+```sh
+setup-lbu usb
+setup-apkcache /media/usb/cache
+apk cache download
+portripple usb keep
+```
+
+Without the package cache, usbip and nftables are missing after a restart and nothing is shared. `usb keep` runs these commands for you. Run `lbu commit` again after each new pairing or change:
+
+```sh
+lbu include /usr/local/bin/portripple  # the program
+lbu include /root/.portripple          # shares
+lbu include /root/.ssh                 # authorized_keys and pairings
+lbu commit                             # also saves /etc with the SSH host keys
+```
+
+If the host keys are not saved, Alpine makes new ones and Windows refuses to connect. The saved file contains private keys without encryption.
+
+**On Windows 11 x64:**
+
+1. Create a restore point and install [usbip-win2](https://github.com/vadimgrn/usbip-win2/releases), 0.9.8.1 or newer. PortRipple does not include this driver. The installer restarts the USB hubs, so close files on USB drives first. Stop if it asks you to turn on test signing.
+2. In PortRipple open **Pair computers**, enter the code, and choose **Use here**. The app opens the tunnel and attaches the receiver. **Stop** detaches it.
+
+By hand, keep the first command running and use a second terminal for the others:
+
+```sh
+portripple client air-mouse-alpine 13240
+```
+
+```sh
+usbip.exe -t 13240 list -r 127.0.0.1
+usbip.exe -t 13240 attach -r 127.0.0.1 -b 1-2 --receive-mode low-latency --once
+usbip.exe port
+usbip.exe detach -p 1
+```
+
+Use the port number that `usbip.exe port` shows, and detach before you stop the tunnel. After the network, Alpine or the receiver was away, connect again by hand. A lost connection can block the device for about a minute.
 
 ## Validation
 
@@ -235,7 +340,7 @@ The new configuration commands preview by default. Add `--apply` after reviewing
 
 On Windows, JSON output holds only ASCII and other output follows the console code page.
 
-`mcp` uses stdio. The ten `portripple_` tools are read-only or preview-only by default. Only on a trusted local agent, start `mcp --allow-write` and require user approval before passing `confirm: true`. Keep SSH pairing, driver installation, PIN entry and touch under local control.
+`mcp` uses stdio. The `portripple_` tools list and share devices, prepare USB devices, create and join pairings, connect, and switch who uses a device. They are read-only or preview-only by default. Only on a trusted local agent, start `mcp --allow-write` and require user approval before passing `confirm: true`. Connections opened by a tool end with the MCP server. Keep driver installation, PIN entry and touch under local control.
 
 ## Storage sharing
 

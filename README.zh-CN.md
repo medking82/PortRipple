@@ -32,7 +32,7 @@ YubiKey 一直插在 Mac 上，Linux 的浏览器会看到一个虚拟密钥。�
 
 ## 打印，或使用其他 USB 设备
 
-多台电脑可以通过打印服务（IPP）共用一台打印机。扫描仪等其他 USB 设备使用 USB/IP，需要另外安装驱动，同一时间只能由一台电脑使用。
+多台电脑可以通过打印服务（IPP）共用一台打印机。扫描仪等其他 USB 设备使用 USB/IP，需要另外安装驱动，同一时间只能由一台电脑使用。Linux 电脑上的键盘和鼠标还可以控制几台 Windows 电脑，不用装驱动，属于[实验功能](#几台电脑共用一套键盘和鼠标)。
 
 ## 每台电脑只能用你允许的项目
 
@@ -67,6 +67,8 @@ YubiKey 一直插在 Mac 上，Linux 的浏览器会看到一个虚拟密钥。�
 | 挂载到文件管理器 | Finder | GNOME 文件 | 文件资源管理器，实验功能 |
 | 共享安全密钥 | 支持，已用 YubiKey 测试 | 需要 HID 设备权限 | 尚未测试 |
 | 在浏览器使用共享的密钥 | 不支持 | 支持 | 不支持 |
+| 共享键盘和鼠标 | 不支持 | 支持，实验功能 | 不支持 |
+| 使用共享的键盘和鼠标 | 不支持 | 不支持 | 支持，实验功能 |
 | 其他 USB 设备 | 需另装驱动 | 需另装驱动 | 需另装驱动 |
 
 提供 Apple 芯片 Mac、Ubuntu 26.04 x64 和 Windows x64 版本。目前仍是早期版本，Windows 支持属于实验性质，已在实体 Windows 11 电脑上测试。
@@ -80,6 +82,10 @@ YubiKey 一直插在 Mac 上，Linux 的浏览器会看到一个虚拟密钥。�
 在「外观」中可以切换「内置光影」和「桌面背景」，选择「磨砂玻璃」或「液态玻璃」，并调整不透明度。macOS 使用系统窗口模糊和可用的原生液态玻璃，Windows 使用 Acrylic，Ubuntu 的「桌面背景」只显示壁纸。
 
 Ubuntu 上选择「实时背景」可以透出后面的窗口。实时磨砂和液态效果需要启用 Blur my Shell（已测试第 78 版）。只有在它的应用规则未使用且为默认值时，PortRipple 才会写入只针对自己的规则，切回其他背景后会还原。扩展不可用或已有其他规则时，只启用透明效果。应用不需要录屏权限。内嵌的中日韩字体子集使用 [SIL OFL](src/desktop/fonts/OFL.txt) 授权。
+
+## 没有桌面的电脑
+
+在服务器的终端运行 `portripple` 或 `portripple menu`，用方向键和 Enter 选择；终端不支持按键时可以输入编号。菜单可以共享设备、配对、连接和切换，语言跟随系统。Linux 文本控制台无法显示中文、日文、韩文、泰文和印地文，会改用英文。
 
 ## 安装与更新
 
@@ -105,7 +111,14 @@ cargo test --locked
 cargo build --release --locked
 ```
 
-把 `target/release/portripple`（Windows 为 `portripple.exe`）放到可信的程序目录。不带参数运行会管理 `~/.portripple`，也可以用 `portripple gui /absolute/private/directory` 指定目录。在 Mac 上打包应用：
+把 `target/release/portripple`（Windows 为 `portripple.exe`）放到可信的程序目录。不带参数运行会管理 `~/.portripple`，也可以用 `portripple gui /absolute/private/directory` 指定目录。Alpine Linux 等服务器可以编译不含桌面应用的静态程序：
+
+```sh
+rustup target add x86_64-unknown-linux-musl
+cargo build --release --locked --no-default-features --target x86_64-unknown-linux-musl
+```
+
+在 Mac 上打包应用：
 
 ```sh
 mkdir -p PortRipple.app/Contents/MacOS PortRipple.app/Contents/Resources
@@ -190,7 +203,7 @@ Host lab-printer
 
 ### 其他 USB 设备
 
-先用隔离且兼容的 [USB/IP 1.1.1 后端](https://docs.kernel.org/usb/usbip_protocol.html)导出设备，只监听本机回环地址，或阻止网络直接访问。在客户端运行 `portripple client lab-scanner 13240`，再用支持该端口的导入工具。Linux 加载 `vhci_hcd` 后的示例：
+在 Linux 上，`portripple usb on BUS_ID` 会按[下文](#alpine-共享-usb-接收器windows-11-使用)的方式准备设备。使用其他后端时，先用隔离且兼容的 [USB/IP 1.1.1 后端](https://docs.kernel.org/usb/usbip_protocol.html)导出设备，只监听本机回环地址，或阻止网络直接访问。在客户端运行 `portripple client lab-scanner 13240`，再用支持该端口的导入工具。Linux 加载 `vhci_hcd` 后的示例：
 
 ```sh
 usbip --tcp-port 13240 list -r 127.0.0.1
@@ -198,7 +211,99 @@ sudo usbip --tcp-port 13240 attach -r 127.0.0.1 -b 1-2
 usbip port
 ```
 
-停止隧道前，先用导入工具断开对应的虚拟端口。一台设备同时只能由一台客户端使用。共享端只允许列出和导入已授权的总线 ID，并核对包括设备号在内的 USB/IP 描述信息，信息变化后需要重新授权。换成完全相同的设备时，不一定能分辨出来。PortRipple 不附带驱动或内核模块，也不会自动从主机上分离设备。
+停止隧道前，先用导入工具断开对应的虚拟端口。一台设备同时只能由一台客户端使用。共享端只允许列出和导入已授权的总线 ID，并核对速度、厂商、产品、版本和设备类别。设备可以重新插回同一个口，但在同一个口换上同型号的另一个设备也会被接受。旧版本建立的共享还记录了设备号，如果被拒绝，请重新共享。PortRipple 不附带驱动或内核模块。
+
+几台已配对的电脑可以轮流使用。先在共享端允许切换，再从任意一台接管设备。被接管的电脑在 60 秒内不能靠重新连接抢回设备。
+
+```sh
+portripple switching "$D" scanner on  # 在共享的电脑上
+portripple take lab-scanner           # 在要使用设备的电脑上
+```
+
+### 几台电脑共用一套键盘和鼠标
+
+实验功能。Linux 电脑可以共享键盘、鼠标或无线接收器，由几台 Windows 电脑轮流使用。PortRipple 传送的是按键和移动，不是 USB 设备本身，所以不用装 USB 驱动。
+
+1. 在 Linux 打开「本机设备」，在接收器旁点「共享设备」，选择「键盘和鼠标」，再逐台配对 Windows 电脑。
+2. 在每台 Windows 电脑点「在此使用」，并确认提示。
+3. 在「已共享」选择交给哪台电脑使用，或打开「允许切换」。打开后，双击右 Ctrl 或 Scroll Lock，或同时按住鼠标左右键一秒，就会切换到下一台。
+
+```sh
+portripple share "$HOME/.portripple" desk input 1234 5678  # Linux，ID 用 portripple devices 查看
+portripple switching "$HOME/.portripple" desk on
+portripple input desk-studio                               # Windows
+```
+
+Linux 账号需要能读取 `/dev/input`，即 root 或 `input` 组成员。同时接着两个 ID 相同的设备时会拒绝共享。Windows 的登录界面和管理员授权窗口不接受这种输入。
+
+### Alpine 共享 USB 接收器，Windows 11 使用
+
+实验功能。已在虚拟机的 Alpine 3.25 上用虚拟 USB 鼠标和 Linux 客户端测试。尚未测试：实体飞鼠接收器，以及在 Windows 11 上用 usbip-win2 导入。需要让 Windows 看到真正的 USB 设备时才用这个方法，否则用上面的键盘和鼠标共享，不用装驱动。
+
+> **不要让其他电脑访问 TCP 3240。** usbipd 监听所有网络地址，也不需要密码。其他电脑只要能访问 3240，就能绕过 PortRipple 和 SSH 授权直接使用设备。`portripple usb on` 会先用 nftables 封住这个端口，再启动 usbipd。如果你自己启动 usbipd，请先封住端口。
+
+**在 Alpine（x86_64）上，用 root 操作。** 需要 `lts` 内核，`virt` 内核没有 USB/IP 模块。把 `PortRipple-Linux-musl-X64` 构建里的静态程序复制到 `/usr/local/bin/portripple`，然后运行：
+
+```sh
+apk add openssh nftables linux-tools-usbip
+rc-update add sshd
+rc-service sshd start
+chmod 755 /usr/local/bin/portripple
+portripple
+```
+
+在菜单里用方向键选择「添加共享」，选中接收器，再用配对码配对 Windows 电脑。「重启后保持共享」会保存全部设置。也可以用命令完成同样的步骤：
+
+```sh
+mkdir -p -m 700 /root/.portripple
+portripple usb list                    # 查看总线 ID，例如 1-2
+portripple usb on 1-2                  # 加载模块、防火墙规则、usbipd、绑定
+portripple share /root/.portripple air-mouse usbip 3240 1-2
+portripple pair invite air-mouse
+portripple usb keep                    # 重启和重插后继续共享
+```
+
+`usb on` 依次运行 `modprobe usbip-host`、添加防火墙规则、启动 `usbipd -D`、运行 `usbip bind -b 1-2`。之后接收器在 Alpine 上不能使用，直到运行 `portripple usb off 1-2`。磁盘和集线器会被拒绝。接收器重新插回同一个 USB 口，共享仍然有效；换到别的口需要重新共享。如果你有自己的 nftables 规则，请在其中放行 SSH。
+
+**无盘（ramdisk）系统**需要把设置和软件包都存到启动介质上。先设置一次，下面以挂载在 `/media/usb` 的 U 盘为例：
+
+```sh
+setup-lbu usb
+setup-apkcache /media/usb/cache
+apk cache download
+portripple usb keep
+```
+
+没有软件包缓存的话，重启后会缺少 usbip 和 nftables，设备不会共享。`usb keep` 会替你运行下面的命令。以后每次新增配对或修改设置，都要再运行一次 `lbu commit`：
+
+```sh
+lbu include /usr/local/bin/portripple  # 程序
+lbu include /root/.portripple          # 共享配置
+lbu include /root/.ssh                 # authorized_keys 和配对
+lbu commit                             # 同时保存 /etc，包括 SSH 主机密钥
+```
+
+如果没有保存主机密钥，Alpine 重启后会生成新的，Windows 会拒绝连接。保存的文件里有未加密的私钥，请保管好启动介质。
+
+**在 Windows 11 x64 上：**
+
+1. 先创建还原点，再安装 [usbip-win2](https://github.com/vadimgrn/usbip-win2/releases) 0.9.8.1 或以上版本。PortRipple 不附带这个驱动。安装程序会重启 USB 集线器，请先关闭 U 盘上的文件。如果它要求打开测试签名模式，请停止安装。
+2. 在 PortRipple 打开「配对电脑」，输入配对码，再点「在此使用」。应用会建立隧道并接上接收器，「停止」会将它断开。
+
+手动操作时，让第一条命令保持运行，在另一个终端执行其余命令：
+
+```sh
+portripple client air-mouse-alpine 13240
+```
+
+```sh
+usbip.exe -t 13240 list -r 127.0.0.1
+usbip.exe -t 13240 attach -r 127.0.0.1 -b 1-2 --receive-mode low-latency --once
+usbip.exe port
+usbip.exe detach -p 1
+```
+
+`detach` 的端口号以 `usbip.exe port` 显示的为准。停止隧道前先断开设备。断网、Alpine 重启或重插接收器后，需要手动重新连接。连接意外中断后，设备可能要等约一分钟才能再次使用。
 
 ## 验证
 
@@ -249,7 +354,7 @@ portripple client @lab 18631
 
 在 Windows 上，JSON 输出只含 ASCII，其他输出跟随控制台代码页。
 
-`mcp` 使用标准输入输出，十个 `portripple_` 工具默认只读或仅预览。仅在可信本地 Agent 上启用 `mcp --allow-write`，用户同意后才传 `confirm: true`。SSH 配对、驱动安装、PIN 输入和触摸由本机用户完成。
+`mcp` 使用标准输入输出，`portripple_` 工具可以列出和共享设备、准备 USB 设备、生成和使用配对码、连接，以及切换由谁使用，默认只读或仅预览。仅在可信本地 Agent 上启用 `mcp --allow-write`，用户同意后才传 `confirm: true`。工具打开的连接随 MCP 服务结束。驱动安装、PIN 输入和触摸由本机用户完成。
 
 ## 存储共享
 

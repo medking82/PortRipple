@@ -347,6 +347,10 @@ pub fn keep(dir: &Path) -> io::Result<String> {
     // A system that runs from a disk needs no `lbu commit`, and one without
     // saved settings has no place for it yet.
     Ok(match run("lbu", &["commit"], "") {
+        // Without a cache the USB/IP tools and nftables are gone at the next start.
+        Ok(()) if !Path::new("/etc/apk/cache").exists() => {
+            "Saved, but the packages are not. Run \"setup-apkcache\" and \"apk cache download\", then this again.".into()
+        }
         Ok(()) => String::new(),
         Err(e) => format!(
             "Not saved yet. On a diskless system, set LBU_MEDIA in /etc/lbu/lbu.conf and run \"lbu commit\". ({e})"

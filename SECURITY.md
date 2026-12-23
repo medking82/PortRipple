@@ -4,7 +4,21 @@ Use only on trusted hosts. Keep the state directory private. On Linux and macOS 
 
 A compromised FIDO client can request registrations and assertions for arbitrary site names. The server filters commands and rejects reset, PIN changes and credential management. Client software handles PIN entry. If pin-paused appears, disconnect clients and check the key locally before manually removing the marker. A VID/PID identifies a model. Identical models can be substituted. Multiple matches are refused. Never export that same authenticator via raw USB/IP.
 
-Raw USB/IP grants control of the selected device and all of its interfaces. Do not share critical hardware, mounted storage, input devices or power management controllers. IPP grants the entire configured port. Unsharing stops future sessions. End active sessions separately.
+Raw USB/IP grants control of the selected device and all of its interfaces. Do not share critical hardware, mounted storage, the keyboard or mouse of the sharing computer, or power management controllers. IPP grants the entire configured port. Unsharing stops future sessions. End active sessions separately.
+
+## Keyboards, mice and wireless receivers
+
+A dedicated receiver, such as the one of an air mouse, may be shared over USB/IP as an experiment. Many receivers also contain a keyboard. The using computer accepts all of its input, so a compromised sharing computer can type commands there, and it can read what the device sends. Pair only computers you trust equally.
+
+usbipd listens on every network address and has no authentication. Anyone who reaches TCP 3240 gets the device without the SSH key. `portripple usb on` and the app block that port with nftables before they start usbipd, and refuse to start it if the rule fails. The rule does not protect a usbipd that you started yourself before. Local processes on the sharing computer can still reach the port on loopback.
+
+A USB/IP grant records the bus ID, speed, vendor, product, version and class of the device. It leaves out the numbers that change when the device is plugged in again. Another device of the same model in the same port is therefore accepted, and a malicious device can copy these values. Grants from earlier versions stay strict and must be shared again after a change.
+
+`input` shares send key presses and pointer movements over SSH instead of the USB device. Windows cannot tell them from a local keyboard. They do not reach the sign-in screen or administrator prompts, and power and sleep keys are dropped. The sharing computer reads the device exclusively only while another computer uses it.
+
+Switching is off by default. With `switching NAME on`, every computer paired with that share can take the device from the one that uses it.
+
+On a diskless Alpine system, `lbu commit` writes the SSH host keys, pairings and authorized keys to the boot medium without encryption. Protect the medium.
 
 ## Storage grants and network volumes
 
