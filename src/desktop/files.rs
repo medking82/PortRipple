@@ -117,6 +117,9 @@ impl Files {
             unreadable: names as u32 * 2,
         });
     }
+    pub(super) fn busy(&self) -> bool {
+        self.pending.is_some()
+    }
     pub(super) fn open(&mut self, ctx: &Context, host: &str) {
         self.host = host.into();
         self.start(ctx, String::new(), None);

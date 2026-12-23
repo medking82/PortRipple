@@ -3,14 +3,21 @@ use ed25519_compact::{PublicKey, Signature};
 use eframe::egui::*;
 use sha2::{Digest, Sha256};
 use std::{
-    fs,
-    path::Path,
+    fs, io,
+    path::{Path, PathBuf},
     process::Command,
-    sync::mpsc::{self, Receiver},
-    time::{Duration, Instant},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
+        mpsc::{self, Receiver},
+    },
+    time::{Duration, Instant, SystemTime},
 };
 const ROOT: &str = "https://github.com/medking82/PortRipple/releases";
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+const SECOND: Duration = Duration::from_secs(1);
+/// The window closed so that the new version can start.
+static RESTART: AtomicBool = AtomicBool::new(false);
 #[derive(Clone)]
 struct Release {
     tag: String,
@@ -59,7 +66,8 @@ fn parse(data: &[u8], key: &[u8], asset: &'static str) -> Option<Release> {
         hash: hash.into(),
     })
 }
-fn download(url: String, path: &Path, max: u64) -> Option<()> {
+/// `got` follows the size of the file while it arrives.
+fn download(url: String, path: &Path, max: u64, got: &AtomicU64) -> Option<()> {
     #[cfg(windows)]
     let mut cmd = {
         use std::os::windows::process::CommandExt;
@@ -71,7 +79,7 @@ fn download(url: String, path: &Path, max: u64) -> Option<()> {
     };
     #[cfg(not(windows))]
     let mut cmd = Command::new("/usr/bin/curl");
-    let status = cmd
+    let mut run = cmd
         .args([
             "-q",
             "--proto",
@@ -81,22 +89,39 @@ fn download(url: String, path: &Path, max: u64) -> Option<()> {
             "-fsSL",
             "--connect-timeout",
             "10",
+            // A slow line may take long. Only one that stands still fails.
+            "--speed-limit",
+            "1000",
+            "--speed-time",
+            "30",
             "--max-time",
-            "120",
+            "1800",
             "--max-filesize",
             &max.to_string(),
             "-o",
         ])
         .arg(path)
         .arg(url)
-        .status()
+        .spawn()
         .ok()?;
+    let status = loop {
+        if let Some(status) = run.try_wait().ok()? {
+            break status;
+        }
+        got.store(fs::metadata(path).map_or(0, |m| m.len()), Relaxed);
+        std::thread::sleep(Duration::from_millis(50));
+    };
     (status.success() && fs::metadata(path).ok()?.len() <= max).then_some(())
 }
 fn check() -> Option<State> {
     let temp = tempfile::tempdir().ok()?;
     let data = temp.path().join("update.bin");
-    download(format!("{ROOT}/latest/download/update.bin"), &data, 16384)?;
+    download(
+        format!("{ROOT}/latest/download/update.bin"),
+        &data,
+        16384,
+        &AtomicU64::new(0),
+    )?;
     let r = parse(
         &fs::read(data).ok()?,
         include_bytes!("release.pub"),
@@ -110,13 +135,14 @@ fn check() -> Option<State> {
         },
     )
 }
-fn install(r: Release) -> Option<State> {
+fn install(r: Release, got: &AtomicU64) -> Option<State> {
     let dir = tempfile::tempdir().ok()?;
     let file = dir.path().join(r.asset);
     download(
         format!("{ROOT}/download/{}/{}", r.tag, r.asset),
         &file,
         100_000_000,
+        got,
     )?;
     if format!("{:x}", Sha256::digest(fs::read(&file).ok()?)) != r.hash {
         return None;
@@ -139,14 +165,8 @@ fn install(r: Release) -> Option<State> {
             .ok()?;
         next.as_file().sync_all().ok()?;
         next.persist(target).ok()?;
-        return Some(State::Complete(true));
+        return Some(State::Ready);
     }
-    #[cfg(target_os = "macos")]
-    let mut run = Command::new("/usr/bin/open");
-    #[cfg(target_os = "linux")]
-    let mut run = Command::new("/usr/bin/xdg-open");
-    #[cfg(windows)]
-    let mut run = Command::new(&file);
     // An installed copy updates in place. A copy from the ZIP file opens the
     // installer, because it may sit in any folder.
     #[cfg(windows)]
@@ -155,23 +175,47 @@ fn install(r: Release) -> Option<State> {
     {
         use std::os::windows::process::CommandExt;
         // The installer wants the folder last and without quotes.
-        run.arg("/S").raw_arg(format!("/D={}", folder.display()));
-        return run
+        return Command::new(&file)
+            .arg("/S")
+            .raw_arg(format!("/D={}", folder.display()))
             .status()
             .ok()?
             .success()
-            .then_some(State::Complete(true));
+            .then_some(State::Ready);
     }
-    #[cfg(not(windows))]
-    run.arg(&file);
-    #[cfg(not(windows))]
-    if !run.status().ok()?.success() {
-        return None;
-    }
-    #[cfg(windows)]
-    run.spawn().ok()?;
+    open(&file)?;
     let _ = dir.keep();
-    Some(State::Complete(false))
+    Some(State::Installer(file))
+}
+/// Shows the installer. The user finishes it.
+fn open(file: &Path) -> Option<()> {
+    #[cfg(windows)]
+    return Command::new(file).spawn().ok().map(drop);
+    #[cfg(not(windows))]
+    Command::new(if cfg!(target_os = "macos") {
+        "/usr/bin/open"
+    } else {
+        "/usr/bin/xdg-open"
+    })
+    .arg(file)
+    .status()
+    .ok()?
+    .success()
+    .then_some(())
+}
+/// The file that an update replaces. The system reports another name for the
+/// running program after that, so this is read at the start.
+pub fn program() -> Option<PathBuf> {
+    #[cfg(target_os = "linux")]
+    if let Some(image) = std::env::var_os("APPIMAGE") {
+        return Some(image.into());
+    }
+    std::env::current_exe().ok()
+}
+type Stamp = Option<(u64, SystemTime)>;
+fn stamp(path: &Path) -> Stamp {
+    let m = fs::metadata(path).ok()?;
+    Some((m.len(), m.modified().ok()?))
 }
 #[derive(Default)]
 enum State {
@@ -180,7 +224,10 @@ enum State {
     Current,
     Available(Release),
     Failed,
-    Complete(bool),
+    /// The installer is open or was closed again.
+    Installer(PathBuf),
+    /// The new version is in place and this one still runs.
+    Ready,
 }
 #[derive(Default)]
 pub struct Update {
@@ -189,8 +236,51 @@ pub struct Update {
     /// The running job was not asked for, so its failure stays silent.
     quiet: bool,
     next: Option<Instant>,
+    /// Bytes of the running download.
+    got: Arc<AtomicU64>,
+    /// The program file, how it was at the start and at the last look.
+    program: Option<(PathBuf, Stamp, Stamp)>,
+    looked: Option<Instant>,
+    /// The user wants the restart although it ends connections.
+    restart: bool,
 }
 impl Update {
+    pub fn new() -> Self {
+        Self {
+            program: program().map(|p| {
+                let now = stamp(&p);
+                (p, now, now)
+            }),
+            ..Self::default()
+        }
+    }
+    /// Notices the end of an installer, and says when to restart. `busy` means
+    /// that this window holds connections, so only the user may end it.
+    pub fn finish(&mut self, ctx: &Context, busy: bool) -> bool {
+        self.receive();
+        if matches!(self.state, State::Installer(_)) {
+            ctx.request_repaint_after(SECOND);
+            if self.looked.is_none_or(|t| t.elapsed() >= SECOND) {
+                self.looked = Some(Instant::now());
+                self.look();
+            }
+        }
+        matches!(self.state, State::Ready) && (self.restart || !busy)
+    }
+    /// The same new file twice means that the installer has written it.
+    fn look(&mut self) {
+        if let Some((path, first, last)) = &mut self.program {
+            let now = stamp(path);
+            if now.is_some() && now != *first && now == *last {
+                self.state = State::Ready;
+            }
+            *last = now;
+        }
+    }
+    /// Starts the new version after the window has closed.
+    pub fn relaunch(&self) {
+        RESTART.store(true, Relaxed);
+    }
     /// Looks for a new version once a day. Nothing is downloaded or installed
     /// until the user asks for it.
     pub fn poll(&mut self, ctx: &Context) {
@@ -226,9 +316,11 @@ impl Update {
         let (tx, rx) = mpsc::channel();
         self.job = Some(rx);
         let ctx = ctx.clone();
+        self.got.store(0, Relaxed);
+        let got = self.got.clone();
         std::thread::spawn(move || {
             let _ = tx.send(match release {
-                Some(r) => install(r),
+                Some(r) => install(r, &got),
                 None => check(),
             });
             ctx.request_repaint();
@@ -255,32 +347,84 @@ impl Update {
         self.receive();
         let busy = self.job.is_some() && !self.quiet;
         let text = if busy {
-            "…".into()
+            ui.ctx().request_repaint_after(Duration::from_millis(100));
+            match self.got.load(Relaxed) {
+                0 => "…".into(),
+                n => format!("{:.1} MB …", n as f64 / 1e6),
+            }
         } else {
             match &self.state {
                 State::Idle => lang::CHECK[i].into(),
                 State::Current => lang::CURRENT[i].into(),
                 State::Failed => lang::FAILED[i].into(),
-                State::Complete(true) => lang::REOPEN[i].into(),
-                State::Complete(false) => lang::INSTALLER[i].into(),
+                State::Ready => lang::REOPEN[i].into(),
+                State::Installer(_) => lang::INSTALLER[i].into(),
                 State::Available(r) => format!("{} {}", lang::UPDATE[i], r.tag),
             }
         };
-        if button(ui, a, &text, matches!(self.state, State::Available(_)))
-            && !busy
-            && !matches!(self.state, State::Complete(_))
-        {
-            self.quiet = false;
-            let release = match std::mem::take(&mut self.state) {
-                State::Available(r) => Some(r),
-                _ => None,
-            };
-            // A daily check that is already running answers this click too.
-            if self.job.is_none() {
-                self.start(ui.ctx(), release);
-            }
+        let primary = matches!(self.state, State::Available(_) | State::Ready);
+        if button(ui, a, &text, primary) {
+            self.go(ui.ctx());
         }
     }
+    /// The next step of the update: look, install, show the installer again or
+    /// restart.
+    pub fn go(&mut self, ctx: &Context) {
+        if self.job.is_some() && !self.quiet {
+            return;
+        }
+        match &self.state {
+            State::Ready => {
+                self.restart = true;
+                ctx.request_repaint();
+                return;
+            }
+            State::Installer(file) => {
+                let file = file.clone();
+                std::thread::spawn(move || open(&file));
+                return;
+            }
+            _ => (),
+        }
+        self.quiet = false;
+        let release = match std::mem::take(&mut self.state) {
+            State::Available(r) => Some(r),
+            _ => None,
+        };
+        // A daily check that is already running answers this click too.
+        if self.job.is_none() {
+            self.start(ctx, release);
+        }
+    }
+}
+/// Runs after the window has closed and everything it held is gone.
+pub fn relaunch(dir: Option<&Path>, program: Option<PathBuf>) -> io::Result<()> {
+    let (true, Some(program)) = (RESTART.load(Relaxed), program) else {
+        return Ok(());
+    };
+    #[cfg(target_os = "macos")]
+    if let Some(app) = program.ancestors().nth(3)
+        && app.extension().is_some_and(|e| e == "app")
+        && dir.is_none()
+    {
+        // macOS can refuse the first start of a program that has just changed.
+        for _ in 0..5 {
+            let mut run = Command::new("/usr/bin/open");
+            if run.arg("-n").arg(app).status()?.success() {
+                return Ok(());
+            }
+            std::thread::sleep(SECOND);
+        }
+        return Err(io::Error::other("Could not start the new version"));
+    }
+    let mut run = Command::new(program);
+    run.arg("gui").args(dir);
+    run.env_remove("PORTRIPPLE_START_MINIMIZED");
+    // The same process continues, so a system service keeps track of it.
+    #[cfg(unix)]
+    return Err(std::os::unix::process::CommandExt::exec(&mut run));
+    #[cfg(windows)]
+    run.spawn().map(drop)
 }
 pub(crate) fn agent_update(apply: bool) -> std::io::Result<serde_json::Value> {
     use serde_json::json;
@@ -288,9 +432,9 @@ pub(crate) fn agent_update(apply: bool) -> std::io::Result<serde_json::Value> {
         Some(State::Current) => Ok(json!({"state":"current"})),
         Some(State::Available(r)) => {
             let state = if apply {
-                match install(r.clone()) {
-                    Some(State::Complete(true)) => "restart_required",
-                    Some(State::Complete(false)) => "installer_opened",
+                match install(r.clone(), &AtomicU64::new(0)) {
+                    Some(State::Ready) => "restart_required",
+                    Some(State::Installer(_)) => "installer_opened",
                     _ => {
                         return Err(std::io::Error::other(
                             "Download, verification or installer failed",
@@ -327,6 +471,36 @@ mod tests {
         // A known version waits for the user without another request.
         update.poll(&Context::default());
         assert!(update.job.is_none());
+    }
+    #[test]
+    fn a_finished_installer_restarts_the_window() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("portripple");
+        fs::write(&file, "old").unwrap();
+        let first = stamp(&file);
+        let mut update = Update {
+            state: State::Installer(PathBuf::new()),
+            program: Some((file.clone(), first, first)),
+            ..Update::default()
+        };
+        update.look();
+        fs::remove_file(&file).unwrap();
+        update.look();
+        update.look();
+        // A file that still grows is not finished.
+        for text in ["newer", "newer one"] {
+            fs::write(&file, text).unwrap();
+            update.look();
+            assert!(matches!(update.state, State::Installer(_)));
+        }
+        update.look();
+        assert!(matches!(update.state, State::Ready));
+        // Connections of this window wait for the user.
+        let ctx = Context::default();
+        assert!(!update.finish(&ctx, true));
+        assert!(update.finish(&ctx, false));
+        update.go(&ctx);
+        assert!(update.finish(&ctx, true));
     }
     #[test]
     fn signed_metadata() {

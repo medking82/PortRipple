@@ -125,7 +125,7 @@ impl Console {
             sharing: sharing::Sharing::default(),
             home: home::Home::default(),
             glyphs: glyphs::Glyphs::new(ctx, lang.0),
-            update: update::Update::default(),
+            update: update::Update::new(),
             #[cfg(target_os = "macos")]
             backdrop: None,
             finish: Finish::load(&dir),
@@ -449,6 +449,7 @@ impl Console {
                 .clicked()
             {
                 self.navigate(Page::Appearance);
+                self.update.go(ui.ctx());
             }
             p.rect_filled(pill, 12, BLUE);
             if rail {
@@ -1277,6 +1278,12 @@ impl eframe::App for Console {
         if self.finish.check && !cfg!(any(test, feature = "visual-tests")) {
             self.update.poll(ctx);
         }
+        let busy = !self.tunnels.is_empty() || self.worker.is_some() || self.files.busy();
+        if !self.quitting && self.update.finish(ctx, busy) {
+            self.update.relaunch();
+            self.quitting = true;
+            ctx.send_viewport_cmd(ViewportCommand::Close);
+        }
         if self.live.changes(ctx, &self.dir) {
             self.refresh();
         }
@@ -1625,6 +1632,7 @@ pub fn run(path: Option<&Path>) -> io::Result<()> {
     } else {
         None
     };
+    let program = update::program();
     let size = SIZE;
     #[cfg(feature = "visual-tests")]
     let size = std::env::var("YS_SIZE")
@@ -1653,14 +1661,16 @@ pub fn run(path: Option<&Path>) -> io::Result<()> {
     };
     #[cfg(target_os = "linux")]
     if let Some(socket) = listener {
-        return tray::run(opts, dir, socket);
+        tray::run(opts, dir, socket)?;
+        return update::relaunch(path, program);
     }
     eframe::run_native(
         "PortRipple",
         opts,
         Box::new(move |cc| Ok(Box::new(Console::new(&cc.egui_ctx, dir)))),
     )
-    .map_err(|e| io::Error::other(e.to_string()))
+    .map_err(|e| io::Error::other(e.to_string()))?;
+    update::relaunch(path, program)
 }
 
 #[cfg(test)]
