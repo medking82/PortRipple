@@ -34,6 +34,10 @@ impl Sharing {
     pub fn closing(&self, alias: &str) -> bool {
         self.closing.iter().any(|c| c.0 == alias)
     }
+    /// A connection begins or ends, or a share is made.
+    pub fn busy(&self) -> bool {
+        self.job.is_some() || !self.opening.is_empty() || !self.closing.is_empty()
+    }
     /// Nothing that the user allowed for this pairing stays, and a connection
     /// that opens now ends at once.
     pub fn forget(&mut self, alias: &str) {

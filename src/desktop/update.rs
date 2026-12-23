@@ -136,7 +136,10 @@ fn check() -> Option<State> {
     )
 }
 fn install(r: Release, got: &AtomicU64) -> Option<State> {
-    let dir = tempfile::tempdir().ok()?;
+    let dir = tempfile::Builder::new()
+        .prefix("portripple-update-")
+        .tempdir()
+        .ok()?;
     let file = dir.path().join(r.asset);
     download(
         format!("{ROOT}/download/{}/{}", r.tag, r.asset),
@@ -144,7 +147,7 @@ fn install(r: Release, got: &AtomicU64) -> Option<State> {
         100_000_000,
         got,
     )?;
-    if format!("{:x}", Sha256::digest(fs::read(&file).ok()?)) != r.hash {
+    if !matches(&r, &file) {
         return None;
     }
     #[cfg(target_os = "linux")]
@@ -185,7 +188,18 @@ fn install(r: Release, got: &AtomicU64) -> Option<State> {
     }
     open(&file)?;
     let _ = dir.keep();
-    Some(State::Installer(file))
+    Some(State::Installer(r, file))
+}
+fn matches(r: &Release, file: &Path) -> bool {
+    fs::read(file).is_ok_and(|data| format!("{:x}", Sha256::digest(data)) == r.hash)
+}
+/// Shows the installer again. Days may have passed, so the file is checked, and
+/// downloaded once more if it is gone.
+fn reopen(r: Release, file: PathBuf, got: &AtomicU64) -> Option<State> {
+    if matches(&r, &file) && open(&file).is_some() {
+        return Some(State::Installer(r, file));
+    }
+    install(r, got)
 }
 /// Shows the installer. The user finishes it.
 fn open(file: &Path) -> Option<()> {
@@ -225,7 +239,7 @@ enum State {
     Available(Release),
     Failed,
     /// The installer is open or was closed again.
-    Installer(PathBuf),
+    Installer(Release, PathBuf),
     /// The new version is in place and this one still runs.
     Ready,
 }
@@ -241,7 +255,9 @@ pub struct Update {
     /// The program file, how it was at the start and at the last look.
     program: Option<(PathBuf, Stamp, Stamp)>,
     looked: Option<Instant>,
-    /// The user wants the restart although it ends connections.
+    /// The window had connections when the new version was ready, so the user
+    /// decides when it restarts.
+    hold: bool,
     restart: bool,
 }
 impl Update {
@@ -254,18 +270,23 @@ impl Update {
             ..Self::default()
         }
     }
-    /// Notices the end of an installer, and says when to restart. `busy` means
-    /// that this window holds connections, so only the user may end it.
-    pub fn finish(&mut self, ctx: &Context, busy: bool) -> bool {
+    /// Notices the end of an installer, and says when to restart. A window with
+    /// connections waits for the user. `working` is a short job, such as
+    /// connecting or disconnecting, that must end first in any case.
+    pub fn finish(&mut self, ctx: &Context, connected: bool, working: bool) -> bool {
         self.receive();
-        if matches!(self.state, State::Installer(_)) {
+        if matches!(self.state, State::Installer(..)) {
             ctx.request_repaint_after(SECOND);
             if self.looked.is_none_or(|t| t.elapsed() >= SECOND) {
                 self.looked = Some(Instant::now());
                 self.look();
             }
         }
-        matches!(self.state, State::Ready) && (self.restart || !busy)
+        if !matches!(self.state, State::Ready) {
+            return false;
+        }
+        self.hold |= connected;
+        (self.restart || !self.hold) && !working
     }
     /// The same new file twice means that the installer has written it.
     fn look(&mut self) {
@@ -313,16 +334,23 @@ impl Update {
         });
     }
     fn start(&mut self, ctx: &Context, release: Option<Release>) {
+        self.run(ctx, move |got| match release {
+            Some(r) => install(r, got),
+            None => check(),
+        });
+    }
+    fn run(
+        &mut self,
+        ctx: &Context,
+        job: impl FnOnce(&AtomicU64) -> Option<State> + Send + 'static,
+    ) {
         let (tx, rx) = mpsc::channel();
         self.job = Some(rx);
         let ctx = ctx.clone();
         self.got.store(0, Relaxed);
         let got = self.got.clone();
         std::thread::spawn(move || {
-            let _ = tx.send(match release {
-                Some(r) => install(r, &got),
-                None => check(),
-            });
+            let _ = tx.send(job(&got));
             ctx.request_repaint();
         });
     }
@@ -358,7 +386,7 @@ impl Update {
                 State::Current => lang::CURRENT[i].into(),
                 State::Failed => lang::FAILED[i].into(),
                 State::Ready => lang::REOPEN[i].into(),
-                State::Installer(_) => lang::INSTALLER[i].into(),
+                State::Installer(..) => lang::INSTALLER[i].into(),
                 State::Available(r) => format!("{} {}", lang::UPDATE[i], r.tag),
             }
         };
@@ -373,22 +401,18 @@ impl Update {
         if self.job.is_some() && !self.quiet {
             return;
         }
-        match &self.state {
-            State::Ready => {
-                self.restart = true;
-                ctx.request_repaint();
-                return;
-            }
-            State::Installer(file) => {
-                let file = file.clone();
-                std::thread::spawn(move || open(&file));
-                return;
-            }
-            _ => (),
+        if matches!(self.state, State::Ready) {
+            self.restart = true;
+            ctx.request_repaint();
+            return;
         }
         self.quiet = false;
         let release = match std::mem::take(&mut self.state) {
             State::Available(r) => Some(r),
+            State::Installer(r, file) => {
+                self.run(ctx, move |got| reopen(r, file, got));
+                return;
+            }
             _ => None,
         };
         // A daily check that is already running answers this click too.
@@ -434,7 +458,7 @@ pub(crate) fn agent_update(apply: bool) -> std::io::Result<serde_json::Value> {
             let state = if apply {
                 match install(r.clone(), &AtomicU64::new(0)) {
                     Some(State::Ready) => "restart_required",
-                    Some(State::Installer(_)) => "installer_opened",
+                    Some(State::Installer(..)) => "installer_opened",
                     _ => {
                         return Err(std::io::Error::other(
                             "Download, verification or installer failed",
@@ -478,8 +502,16 @@ mod tests {
         let file = dir.path().join("portripple");
         fs::write(&file, "old").unwrap();
         let first = stamp(&file);
+        let release = Release {
+            tag: "v9.9.9".into(),
+            asset: "",
+            hash: format!("{:x}", Sha256::digest("old")),
+        };
+        // A changed or missing installer is never opened again.
+        assert!(matches(&release, &file));
+        assert!(!matches(&release, dir.path()));
         let mut update = Update {
-            state: State::Installer(PathBuf::new()),
+            state: State::Installer(release.clone(), PathBuf::new()),
             program: Some((file.clone(), first, first)),
             ..Update::default()
         };
@@ -491,16 +523,21 @@ mod tests {
         for text in ["newer", "newer one"] {
             fs::write(&file, text).unwrap();
             update.look();
-            assert!(matches!(update.state, State::Installer(_)));
+            assert!(matches!(update.state, State::Installer(..)));
+            assert!(!matches(&release, &file));
         }
         update.look();
         assert!(matches!(update.state, State::Ready));
-        // Connections of this window wait for the user.
+        // A short job ends first. Then nothing is in the way.
         let ctx = Context::default();
-        assert!(!update.finish(&ctx, true));
-        assert!(update.finish(&ctx, false));
+        assert!(!update.finish(&ctx, false, true));
+        assert!(update.finish(&ctx, false, false));
+        // With a connection the user decides, also after it has ended.
+        assert!(!update.finish(&ctx, true, false));
+        assert!(!update.finish(&ctx, false, false));
         update.go(&ctx);
-        assert!(update.finish(&ctx, true));
+        assert!(!update.finish(&ctx, true, true));
+        assert!(update.finish(&ctx, true, false));
     }
     #[test]
     fn signed_metadata() {

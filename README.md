@@ -110,7 +110,7 @@ PortRipple asks GitHub for a new version when it starts and once a day. A blue v
 
 PortRipple verifies the Ed25519 signature on the GitHub Releases manifest, then checks the downloaded package against its SHA-256 hash.
 
-Restart PortRipple after an update, and restart separate background clients when they are idle. Version 0.1.0 needs one manual upgrade. The packages do not have publisher signatures.
+The window restarts itself after an update. If it holds connections, it waits until you select the restart button. Versions before 0.4.6 need a manual restart. Restart separate background clients when they are idle. Version 0.1.0 needs one manual upgrade. The packages do not have publisher signatures.
 
 ## Build
 

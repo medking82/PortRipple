@@ -22,6 +22,9 @@ impl Pairing {
             ..Self::default()
         }
     }
+    pub fn busy(&self) -> bool {
+        self.job.is_some()
+    }
     fn run(&mut self, ctx: &Context, job: impl FnOnce() -> io::Result<Done> + Send + 'static) {
         let (tx, rx) = mpsc::channel();
         let ctx = ctx.clone();
