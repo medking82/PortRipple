@@ -26,6 +26,8 @@ pub struct Row {
     pub kind: Kind,
     pub grant: Option<String>,
     pub spec: Vec<String>,
+    /// Where a USB device is plugged in, as USB/IP names it. Linux only.
+    pub bus: Option<String>,
 }
 impl Row {
     pub fn damaged(&self) -> bool {
@@ -73,6 +75,7 @@ pub fn grants(dir: &Path) -> io::Result<Vec<Row>> {
             kind: Kind::Usb,
             grant: Some(name.into()),
             spec: vec![UNREADABLE.into(), content],
+            bus: None,
         };
         let content = match fs::read(file.path()) {
             Ok(bytes) => match String::from_utf8(bytes) {
@@ -103,6 +106,7 @@ pub fn grants(dir: &Path) -> io::Result<Vec<Row>> {
                 volume: Some(crate::storage::volume(content.trim_end())),
                 grant: Some(name.into()),
                 spec: vec!["storage".into(), content],
+                bus: None,
             });
             continue;
         }
@@ -128,6 +132,7 @@ pub fn grants(dir: &Path) -> io::Result<Vec<Row>> {
             kind,
             grant: Some(name.into()),
             spec: parts.into_iter().map(String::from).collect(),
+            bus: None,
         });
     }
     rows.sort_by(|a, b| a.title.cmp(&b.title));
@@ -176,10 +181,19 @@ pub fn devices(grants: &[Row]) -> io::Result<Vec<Row>> {
         } else {
             vec![]
         };
-        let grant = grants
-            .iter()
-            .find(|g| g.spec == spec)
-            .and_then(|g| g.grant.clone());
+        #[cfg(target_os = "linux")]
+        let bus = d.sysfs_path().file_name();
+        #[cfg(target_os = "linux")]
+        let bus = bus.and_then(|n| n.to_str()).map(str::to_owned);
+        #[cfg(not(target_os = "linux"))]
+        let bus = None::<String>;
+        let (vid, pid) = (format!("{v:04x}"), format!("{p:04x}"));
+        let shares = |g: &&Row| match &g.spec[..] {
+            [op, port, at, ..] if op == "usbip" && port == "3240" => Some(at) == bus.as_ref(),
+            [op, v, p, ..] if op == "input" => *v == vid && *p == pid,
+            _ => g.spec == spec,
+        };
+        let grant = grants.iter().find(shares).and_then(|g| g.grant.clone());
         let detail = format!(
             "{}    {v:04X}:{p:04X}",
             if kind == Kind::Key { "FIDO2" } else { "USB" }
@@ -191,6 +205,7 @@ pub fn devices(grants: &[Row]) -> io::Result<Vec<Row>> {
             kind,
             spec,
             grant,
+            bus,
         });
     }
     rows.sort_by_key(|r| {

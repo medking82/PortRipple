@@ -46,6 +46,10 @@ impl Home {
             .collect();
     }
     #[cfg(feature = "visual-tests")]
+    pub fn demo_link(&self) -> Option<Link> {
+        self.links.get(2).cloned()
+    }
+    #[cfg(feature = "visual-tests")]
     pub fn demo(&mut self) {
         let link = |share: &str, computer: &str, kind, port| Link {
             alias: format!("{share}-{computer}"),
@@ -57,6 +61,8 @@ impl Home {
         self.links = vec![
             link("yubikey", "Studio", pair::Kind::Key, 18631),
             link("photos", "Studio", pair::Kind::Folder, 18632),
+            link("fly-mouse", "alpine", pair::Kind::Input, 0),
+            link("scanner", "alpine", pair::Kind::Usb, 13240),
         ];
         self.folders.clear();
         self.mounted = ["photos-Studio".to_owned()].into();
@@ -66,6 +72,8 @@ impl Home {
 #[derive(Clone)]
 enum Act {
     None,
+    /// It connects.
+    Wait,
     Open(Link),
     Browse(String),
     Stop(usize),
@@ -113,8 +121,8 @@ pub(super) fn line(p: &Painter, x: f32, y: f32, text: &str, size: f32, width: f3
 }
 /// Height of a row on the home page.
 const ROW: f32 = 52.;
-const GREEN: Color32 = Color32::from_rgb(8, 116, 68);
-const AMBER: Color32 = Color32::from_rgb(155, 77, 5);
+pub(super) const GREEN: Color32 = Color32::from_rgb(8, 116, 68);
+pub(super) const AMBER: Color32 = Color32::from_rgb(155, 77, 5);
 
 impl Console {
     fn uses(&mut self, ctx: &Context) -> Vec<Use> {
@@ -145,6 +153,7 @@ impl Console {
                 detail: format!("{}    {name}{address}", link.computer),
                 online,
                 act: match running {
+                    _ if self.sharing.opening(&link.alias) => Act::Wait,
                     Some(i) => Act::Stop(i),
                     None if key => Act::None,
                     None => Act::Open(link.clone()),
@@ -203,6 +212,11 @@ impl Console {
             self.browse(&link.alias);
             return;
         }
+        if matches!(link.kind, pair::Kind::Usb | pair::Kind::Input) {
+            self.navigate(Page::Client);
+            self.use_here(link);
+            return;
+        }
         match Tunnel::start(&link.alias, &link.port.to_string(), link.kind, self.lang) {
             Ok(t) => {
                 self.tunnels.push(t);
@@ -246,9 +260,13 @@ impl Console {
                         }
                         glyph(&p, pos2(rect.left() + 20., cy), u.kind);
                         let label = match &u.act {
-                            Act::None => "",
+                            Act::None | Act::Wait => "",
                             Act::Stop(_) => lang::STOP[l],
-                            Act::Open(link) if link.kind != pair::Kind::Folder => lang::START[l],
+                            Act::Open(link) => match link.kind {
+                                pair::Kind::Usb | pair::Kind::Input => lang::USE_HERE[l],
+                                pair::Kind::Folder => lang::FILES_OPEN[l],
+                                _ => lang::START[l],
+                            },
                             _ => lang::FILES_OPEN[l],
                         };
                         let b = if wide { 96. } else { 78. };
@@ -262,6 +280,8 @@ impl Console {
                         line(&p, x, cy - 10., &u.title, 16., room, INK);
                         let (color, state) = if u.online {
                             (GREEN, lang::CONNECTED[l])
+                        } else if matches!(u.act, Act::Wait) {
+                            (AMBER, lang::CONNECTING[l])
                         } else {
                             (MUTED, lang::OFFLINE[l])
                         };
@@ -297,14 +317,14 @@ impl Console {
                 });
         });
         match act {
-            Act::None => {}
+            Act::None | Act::Wait => {}
             Act::Open(link) => {
                 self.error.clear();
                 self.open_link(&link);
             }
             Act::Browse(host) => self.browse(&host),
             Act::Stop(i) => {
-                self.tunnels.remove(i);
+                sharing::close(self.tunnels.remove(i));
             }
         }
         uses.len()

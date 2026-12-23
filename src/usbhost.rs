@@ -194,6 +194,31 @@ pub fn share(dir: &Path, device: &Device) -> io::Result<String> {
     crate::shares::add(dir, &name, &["usbip", &port, &device.bus])?;
     Ok(name)
 }
+/// Shares a device from the list of the desktop app.
+#[cfg(feature = "desktop")]
+pub fn share_row(dir: &Path, row: &crate::model::Row, as_input: bool) -> io::Result<String> {
+    let gone = || err("USB device unavailable".into());
+    let device = list()?
+        .into_iter()
+        .find(|d| Some(&d.bus) == row.bus.as_ref());
+    let device = device.ok_or_else(gone)?;
+    if !as_input {
+        return share(dir, &device);
+    }
+    let (v, p) = device.id.split_once(':').ok_or_else(gone)?;
+    let old = crate::model::grants(dir)?;
+    let same = |g: &crate::model::Row| g.spec.len() >= 3 && g.spec[..3] == ["input", v, p];
+    if let Some(name) = old.into_iter().find(same).and_then(|g| g.grant) {
+        return Ok(name);
+    }
+    let name = crate::menu::free(dir, &format!("input-{v}-{p}"));
+    crate::shares::add(dir, &name, &["input", v, p])?;
+    Ok(name)
+}
+#[cfg(feature = "desktop")]
+pub fn ready(bus: &str) -> bool {
+    driver(bus).as_deref() == Some("usbip-host")
+}
 /// Gives the device back to this computer.
 pub fn off(bus: &str) -> io::Result<()> {
     valid(bus)?;

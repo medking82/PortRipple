@@ -6,11 +6,14 @@ use crate::{
     model::{self, Kind, Row, Tunnel},
     pair, shares, storage,
 };
+#[cfg(unix)]
+use std::io::{IsTerminal, Write};
 use std::{
-    io::{self, IsTerminal, Write},
+    io,
     path::{Path, PathBuf},
 };
 
+#[cfg(any(unix, test))]
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Key {
     Up,
@@ -26,6 +29,7 @@ enum Key {
     None,
 }
 /// One key press as a terminal sends it.
+#[cfg(any(unix, test))]
 fn key(bytes: &[u8]) -> Key {
     match bytes {
         [] => Key::None,
@@ -169,6 +173,7 @@ impl Drop for Screen {
     }
 }
 /// The part of a long list that fits, with the chosen line in it.
+#[cfg(any(unix, test))]
 fn window(at: usize, count: usize, room: usize) -> std::ops::Range<usize> {
     let room = room.max(1);
     let start = (at + 1)
@@ -190,10 +195,6 @@ impl Menu {
     #[cfg(unix)]
     fn keys(&self) -> bool {
         self.screen.is_some()
-    }
-    #[cfg(not(unix))]
-    fn keys(&self) -> bool {
-        false
     }
     /// The position of the chosen line. None goes back.
     fn choose(&mut self, title: &str, hint: &str, items: &[String]) -> Step<Option<usize>> {

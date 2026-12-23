@@ -28,6 +28,7 @@ pub const DENIED: u8 = 5;
 pub const PONG: u8 = b'P';
 pub const TAKE: u8 = b'T';
 
+#[cfg(any(target_os = "linux", test))]
 pub fn message(kind: u8, code: u16, value: i32) -> [u8; 8] {
     let (c, v) = (code.to_be_bytes(), value.to_be_bytes());
     [kind, 0, c[0], c[1], v[0], v[1], v[2], v[3]]

@@ -9,8 +9,10 @@ mod glass;
 mod gnome;
 mod home;
 mod live;
+mod motion;
 mod paint;
 mod pairing;
+mod sharing;
 #[cfg(target_os = "linux")]
 mod tray;
 use crate::{
@@ -64,6 +66,7 @@ struct Console {
     quitting: bool,
     files: files::Files,
     pairing: pairing::Pairing,
+    sharing: sharing::Sharing,
     home: home::Home,
     glyphs: glyphs::Glyphs,
     update: update::Update,
@@ -119,6 +122,7 @@ impl Console {
             quitting: false,
             files: files::Files::default(),
             pairing: pairing::Pairing::default(),
+            sharing: sharing::Sharing::default(),
             home: home::Home::default(),
             glyphs: glyphs::Glyphs::new(ctx, lang.0),
             update: update::Update::default(),
@@ -163,6 +167,9 @@ impl Console {
             worker: None,
         };
         app.refresh();
+        if !cfg!(any(test, feature = "visual-tests")) {
+            motion::respect(ctx);
+        }
         app
     }
     fn refresh(&mut self) {
@@ -267,33 +274,37 @@ impl Console {
                     label(&p, x + 17., y + top, title, 13., MUTED)
                 }
             }
-            for (i, (page, title, dy)) in [
+            let pages = [
                 (Page::Home, lang::HOME[self.lang.0], 76.),
                 (Page::Local, lang::LOCAL[self.lang.0], 134.),
                 (Page::Shared, lang::SHARED[self.lang.0], 170.),
                 (Page::Client, lang::REMOTE[self.lang.0], 228.),
                 (Page::Guide, lang::GUIDE[self.lang.0], 264.),
                 (Page::Appearance, lang::APPEARANCE[self.lang.0], 300.),
-            ]
-            .iter()
-            .enumerate()
-            {
+            ];
+            let shown = if self.page == Page::Add {
+                Page::Shared
+            } else {
+                self.page
+            };
+            if let Some((_, _, dy)) = pages.iter().find(|p| p.0 == shown) {
+                // In rows, because a spring counts in whole movements.
+                let id = ui.scope_id().with("nav");
+                let cy = y + 36. * motion::to(ui.ctx(), id, dy / 36., motion::SLIDE);
+                let rect = r(x + 8., cy - 17., side.width() - 16., 34.);
+                self.wall.pane(&p, ui.max_rect(), rect, 17, 215);
+            }
+            for (i, (page, title, dy)) in pages.iter().enumerate() {
                 let cy = y + dy;
                 let rect = r(x + 8., cy - 17., side.width() - 16., 34.);
                 let mut resp = hit(ui, rect, ("page", i), title);
                 if rail {
                     resp = resp.on_hover_text(*title);
                 }
-                let shown = if self.page == Page::Add {
-                    Page::Shared
-                } else {
-                    self.page
-                };
                 let active = *page == shown;
-                if active {
-                    self.wall.pane(&p, ui.max_rect(), rect, 17, 215)
-                } else if resp.hovered() {
-                    p.rect_filled(rect, 17, Color32::from_white_alpha(100));
+                if !active {
+                    let glow = Color32::from_white_alpha(100);
+                    p.rect_filled(rect, 17, glow.gamma_multiply(motion::lit(&resp)));
                 }
                 let col = if active { BLUE } else { INK };
                 let c = pos2(x + 26., cy);
@@ -516,6 +527,8 @@ impl Console {
         let mut change = None;
         let mut toggle = None;
         let mut add = None;
+        let (mut offer, mut open, mut move_, mut give, mut resume) =
+            (None, false, None, None, None);
         if local && self.scan.is_some() && rows.is_empty() {
             label(&p, x, y + 34., lang::WAIT[self.lang.0], 15., MUTED);
             return;
@@ -569,7 +582,8 @@ impl Console {
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         for (i, row) in rows.iter().enumerate() {
-                            let disk = row.volume.is_some();
+                            let movable = !local && sharing::movable(row);
+                            let disk = row.volume.is_some() || movable;
                             let (rect, _) = ui.allocate_exact_size(
                                 vec2(ui.available_width(), if disk { 86. } else { 54. }),
                                 Sense::hover(),
@@ -661,6 +675,57 @@ impl Console {
                                 });
                                 continue;
                             }
+                            if movable {
+                                let l = self.lang.0;
+                                let (left, low) = (x + 48., cy + 21.);
+                                let detail = home::describe(row, l);
+                                let wide = end - left;
+                                home::line(&p, left, cy - 25., &row.title, 16., wide, INK);
+                                home::line(&p, left, cy - 5., &detail, 14., wide, MUTED);
+                                let peers = self.live.clients.get(&row.title);
+                                let ready = sharing::ready(row);
+                                let names = |set: &std::collections::BTreeSet<String>| {
+                                    set.iter().cloned().collect::<Vec<_>>().join(", ")
+                                };
+                                let (state, color) = match peers {
+                                    Some(set) => (names(set), home::GREEN),
+                                    None if ready => (lang::IDLE[l].into(), MUTED),
+                                    None => (lang::MISSING[l].into(), home::AMBER),
+                                };
+                                ui.push_id(&row.title, |ui| {
+                                    let bin_at = r(end - BIN, low - BIN / 2., BIN, BIN);
+                                    if bin(ui, bin_at, lang::REMOVE[l]) {
+                                        self.removing = Some(row.clone());
+                                    }
+                                    let on = sharing::switches(row);
+                                    let b = r(bin_at.left() - 57., low - 13., 47., 26.);
+                                    let name = lang::SWITCHING[l];
+                                    if switch(ui, b, "switching", name, on) {
+                                        move_ = Some((row.title.clone(), !on));
+                                    }
+                                    let words = r(b.left() - 112., low - 13., 106., 26.);
+                                    fitted(&p, words, name, INK);
+                                    ui.interact(words, ui.scope_id().with("why"), Sense::hover())
+                                        .on_hover_text(lang::SWITCH_NOTE[l]);
+                                    let action = r(words.left() - 116., low - 14., 112., 28.);
+                                    let mut stop = words.left();
+                                    if row.spec[0] == "input" && peers.is_some() {
+                                        stop = action.left();
+                                        if button(ui, action, lang::GIVE[l], false) {
+                                            give = Some(row.title.clone());
+                                        }
+                                    } else if peers.is_none() && !ready {
+                                        stop = action.left();
+                                        if button(ui, action, lang::RESUME[l], true) {
+                                            resume = Some(row.clone());
+                                        }
+                                    }
+                                    p.circle_filled(pos2(left + 4., low), 4., color);
+                                    let room = stop - left - 24.;
+                                    home::line(&p, left + 16., low, &state, 14., room, color);
+                                });
+                                continue;
+                            }
                             let text_rect = r(x + 46., cy - 24., end - x - 180., 48.);
                             let clipped = p.with_clip_rect(text_rect.intersect(p.clip_rect()));
                             label(&clipped, x + 48., cy - 10., &row.title, 16., INK);
@@ -704,7 +769,9 @@ impl Console {
                                 });
                             } else if row.spec.is_empty() {
                                 let print = row.kind == Kind::Printer;
-                                let t = if row.kind == Kind::Drive {
+                                let t = if row.grant.is_some() {
+                                    lang::SHARED[self.lang.0]
+                                } else if row.kind == Kind::Drive {
                                     lang::FILES_CREATE[self.lang.0]
                                 } else if print {
                                     lang::IPP[self.lang.0]
@@ -712,20 +779,13 @@ impl Console {
                                     lang::USB[self.lang.0]
                                 };
                                 let b = r(end - 114., cy - 15., 114., 30.);
-                                let resp = hit(ui, b, ("backend", i), t);
-                                if resp.hovered() {
-                                    p.rect_filled(b, 17, rgb(0xdcecff));
-                                }
-                                p.text(
-                                    b.center(),
-                                    Align2::CENTER_CENTER,
-                                    t,
-                                    FontId::proportional(14.),
-                                    BLUE,
-                                );
-                                if resp.clicked() {
-                                    if row.kind == Kind::Drive {
+                                if link(ui, b, ("backend", i), t) {
+                                    if row.grant.is_some() {
+                                        open = true;
+                                    } else if row.kind == Kind::Drive {
                                         storage = Some(i)
+                                    } else if row.bus.is_some() && !print {
+                                        offer = Some(row.clone());
                                     } else {
                                         add = Some(!print)
                                     }
@@ -767,6 +827,24 @@ impl Console {
                     });
             },
         );
+        if let Some(row) = offer {
+            self.sharing.offer(row);
+        }
+        if let Some((name, on)) = move_ {
+            self.set_switching(&name, on);
+            return;
+        }
+        if let Some(name) = give {
+            self.sharing.give(&name);
+        }
+        if let Some(row) = resume {
+            self.resume(&row);
+            return;
+        }
+        if open {
+            self.navigate(Page::Shared);
+            return;
+        }
         if let Some(row) = change {
             let result = crate::storage::change_share(&self.dir, &row.title, &row.spec[1], false);
             self.refresh();
@@ -802,14 +880,15 @@ impl Console {
         let (dir, lang) = (self.dir.clone(), self.lang);
         let (tx, rx) = mpsc::channel();
         hid_job(move || {
-            let _ = tx.send(row.toggle(&dir, lang));
+            let _ = tx.send(row.toggle(&dir, lang).map(|()| row));
         });
         let result = rx
             .recv()
             .unwrap_or_else(|_| Err(io::Error::other("HID error")));
         self.refresh();
-        if let Err(e) = result {
-            self.error = e.to_string()
+        match result {
+            Ok(row) => self.give_back(&row),
+            Err(e) => self.error = e.to_string(),
         }
     }
     /// Asks before a share is removed, on every page that has the button.
@@ -872,7 +951,11 @@ impl Console {
         }
         if answer == Some(true) {
             self.error.clear();
-            self.tunnels.retain(|t| t.host != link.alias);
+            for i in (0..self.tunnels.len()).rev() {
+                if self.tunnels[i].host == link.alias {
+                    sharing::close(self.tunnels.remove(i));
+                }
+            }
             // Ejecting a volume can take seconds.
             let (tx, rx) = mpsc::channel();
             self.leave_job = Some(rx);
@@ -1179,6 +1262,7 @@ fn question(
                 answer = Some(true);
             }
         });
+    motion::unfold(ctx, modal.response.layer_id, modal.response.rect);
     if modal.should_close() && answer.is_none() {
         answer = Some(false);
     }
@@ -1263,13 +1347,12 @@ impl Console {
         }
         if !self.tunnels.is_empty() {
             let mut ended = None;
-            self.tunnels.retain_mut(|t| {
-                let alive = t.alive();
-                if !alive {
-                    ended = Some(t.reason());
+            for i in (0..self.tunnels.len()).rev() {
+                if !self.tunnels[i].alive() {
+                    ended = Some(self.tunnels[i].reason());
+                    sharing::close(self.tunnels.remove(i));
                 }
-                alive
-            });
+            }
             if let Some(reason) = ended {
                 self.error = format!("{} {reason}", lang::ENDED[self.lang.0]);
             }
@@ -1321,6 +1404,29 @@ impl Console {
                     Page::Home
                 }
                 Ok("shared") => Page::Shared,
+                Ok("switching") => {
+                    self.live.clients =
+                        [("fly-mouse".to_owned(), ["192.168.1.24".to_owned()].into())].into();
+                    Page::Shared
+                }
+                Ok("offer") => {
+                    let row = model::Row {
+                        volume: None,
+                        title: "2.4G Fly Mouse".into(),
+                        detail: "USB    0627:0001".into(),
+                        kind: Kind::Mouse,
+                        grant: None,
+                        spec: vec![],
+                        bus: Some("1-2".into()),
+                    };
+                    self.sharing.demo(Some(row), None);
+                    Page::Local
+                }
+                Ok("consent") => {
+                    self.home.demo();
+                    self.sharing.demo(None, self.home.demo_link());
+                    Page::Home
+                }
                 Ok("remove") => {
                     self.removing = self.shared.iter().find(|r| r.volume.is_some()).cloned();
                     Page::Shared
@@ -1437,6 +1543,7 @@ impl Console {
         }
         self.confirm_removal(ui.ctx());
         self.confirm_leaving(ui.ctx());
+        self.sharing(ui.ctx());
         if !self.error.is_empty() {
             let red = rgb(0x9d1c31);
             let strip = r(a.left(), a.bottom() - 42., a.width(), 42.);
@@ -1643,6 +1750,68 @@ mod tests {
         click(&mut app, 150., 500.);
         assert!(app.removing.is_none());
         assert_eq!(app.shared.len(), 1);
+    }
+    #[test]
+    fn a_switch_follows_the_pointer_and_changes_once() {
+        let t = tempfile::tempdir().unwrap();
+        let file = t.path().join("share-mouse.conf");
+        fs::write(&file, "input 0627 0001\n").unwrap();
+        let mut app = Console::new(&Context::default(), t.path().into());
+        (app.page, app.lang) = (Page::Shared, Lang(2));
+        let on = |text: &str| text.ends_with(" switching\n");
+        let read = || fs::read_to_string(&file).unwrap();
+        frame(&mut app, vec![]);
+        click(&mut app, 890., 146.);
+        assert!(on(&read()));
+        // Many frames later it is still the same answer.
+        for _ in 0..90 {
+            frame(&mut app, vec![]);
+        }
+        assert!(on(&read()));
+        let mut drag = |points: &[f32]| {
+            for (i, x) in points.iter().enumerate() {
+                let pos = pos2(*x, 146.);
+                let mut events = vec![Event::PointerMoved(pos)];
+                if i == 0 || i == points.len() - 1 {
+                    events.push(Event::PointerButton {
+                        pos,
+                        button: PointerButton::Primary,
+                        pressed: i == 0,
+                        modifiers: Modifiers::NONE,
+                    });
+                }
+                frame(&mut app, events);
+            }
+            frame(&mut app, vec![]);
+        };
+        // Back to the start before the user lets go: nothing changes.
+        drag(&[900., 890., 878., 890., 900.]);
+        assert!(on(&read()));
+        drag(&[900., 890., 878., 870., 870.]);
+        assert!(!on(&read()));
+    }
+    #[test]
+    fn a_shared_device_asks_before_it_controls_this_computer() {
+        let t = tempfile::tempdir().unwrap();
+        let mut app = Console::new(&Context::default(), t.path().into());
+        app.lang = Lang(2);
+        let link = crate::pair::Link {
+            alias: "mouse-alpine".into(),
+            share: "mouse".into(),
+            computer: "alpine".into(),
+            kind: crate::pair::Kind::Input,
+            port: 0,
+        };
+        app.open_link(&link);
+        frame(&mut app, vec![]);
+        assert!(!app.sharing.opening("mouse-alpine"));
+        // Outside of the window means no.
+        for _ in 0..40 {
+            frame(&mut app, vec![]);
+        }
+        click(&mut app, 60., 600.);
+        frame(&mut app, vec![]);
+        assert!(!app.sharing.opening("mouse-alpine") && app.tunnels.is_empty());
     }
     #[test]
     fn home_removes_only_after_a_question() {

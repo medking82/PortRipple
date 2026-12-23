@@ -1,3 +1,4 @@
+use super::motion;
 use crate::model::Kind;
 use eframe::egui::*;
 pub const INK: Color32 = Color32::from_rgb(21, 39, 68);
@@ -128,52 +129,76 @@ pub fn button(ui: &mut Ui, rect: Rect, t: &str, primary: bool) -> bool {
 }
 pub fn press(ui: &mut Ui, rect: Rect, t: &str, primary: bool) -> Response {
     let resp = hit(ui, rect, t, t);
-    let p = ui.painter();
-    let down = resp.is_pointer_button_down_on();
-    let bg = match (primary, resp.hovered()) {
-        (true, _) if down => rgb(0x023c94),
-        (false, _) if down => rgb(0xc4e2fb),
-        (true, true) => rgb(0x034cb9),
-        (true, false) => BLUE,
-        (false, true) => rgb(0xdcf0ff),
-        _ => PAPER,
+    let lit = motion::lit(&resp);
+    let bg = match (primary, resp.is_pointer_button_down_on()) {
+        (true, true) => rgb(0x023c94),
+        (false, true) => rgb(0xc4e2fb),
+        (true, false) => motion::mix(BLUE, rgb(0x034cb9), lit),
+        (false, false) => motion::mix(PAPER, rgb(0xdcf0ff), lit),
     };
-    p.rect(
-        rect,
-        22,
-        bg,
-        Stroke::new(1., if primary { BLUE } else { rgb(0xd2deef) }),
-        StrokeKind::Inside,
-    );
-    fitted(p, rect, t, if primary { PAPER } else { INK });
+    motion::elastic(ui, &resp, |ui| {
+        let p = ui.painter();
+        let edge = Stroke::new(1., if primary { BLUE } else { rgb(0xd2deef) });
+        p.rect(rect, 22, bg, edge, StrokeKind::Inside);
+        fitted(p, rect, t, if primary { PAPER } else { INK });
+    });
     resp
+}
+/// Text that acts like a button and has no edge.
+pub fn link(ui: &mut Ui, rect: Rect, id: impl std::hash::Hash + std::fmt::Debug, t: &str) -> bool {
+    let resp = hit(ui, rect, id, t);
+    let fill = rgb(0xdcecff).gamma_multiply(motion::lit(&resp));
+    motion::elastic(ui, &resp, |ui| {
+        ui.painter().rect_filled(rect, 17, fill);
+        fitted(ui.painter(), rect, t, BLUE);
+    });
+    resp.clicked()
+}
+/// A large choice with a title and a note.
+pub fn card(ui: &mut Ui, rect: Rect, t: &str, note: &str, first: bool) -> bool {
+    let resp = hit(ui, rect, ("card", t), t);
+    let fill = if resp.is_pointer_button_down_on() {
+        rgb(0xc4e2fb)
+    } else {
+        motion::mix(rgb(0xf3f7fc), rgb(0xdcf0ff), motion::lit(&resp))
+    };
+    let edge = Stroke::new(1., if first { BLUE } else { rgb(0xc3d2e4) });
+    motion::elastic(ui, &resp, |ui| {
+        let p = ui.painter();
+        p.rect(rect, 16, fill, edge, StrokeKind::Inside);
+        let room = rect.width() - 32.;
+        super::home::line(p, rect.left() + 16., rect.top() + 20., t, 15., room, BLUE);
+        paragraph(p, rect.min + vec2(16., 36.), note, room, 3, INK);
+    });
+    resp.on_hover_text(note).clicked()
 }
 /// Side of the square button with a waste bin.
 pub const BIN: f32 = 30.;
 /// A waste bin without text. `t` names it in the tooltip and for screen readers.
 pub fn bin(ui: &mut Ui, rect: Rect, t: &str) -> bool {
     let resp = hit(ui, rect, "bin", t);
-    let lit = resp.hovered() || resp.has_focus();
-    let (fill, edge, ink) = if resp.is_pointer_button_down_on() {
-        (rgb(0xf9d3d9), rgb(0xeeb4be), rgb(0x9d1c31))
-    } else if lit {
-        (rgb(0xfdebee), rgb(0xeeb4be), rgb(0x9d1c31))
+    let lit = motion::lit(&resp);
+    let fill = if resp.is_pointer_button_down_on() {
+        rgb(0xf9d3d9)
     } else {
-        (PAPER, rgb(0xd2deef), rgb(0x3f5876))
+        motion::mix(PAPER, rgb(0xfdebee), lit)
     };
-    let p = ui.painter();
-    p.rect(rect, 15, fill, Stroke::new(1., edge), StrokeKind::Inside);
-    let c = rect.center();
-    let pen = Stroke::new(1.5, ink);
-    let path = |points: &[(f32, f32)]| {
-        let points = points.iter().map(|(x, y)| c + vec2(*x, *y)).collect();
-        p.add(Shape::line(points, pen));
-    };
-    path(&[(-6.5, -4.), (6.5, -4.)]);
-    path(&[(-2.5, -4.), (-2.5, -6.5), (2.5, -6.5), (2.5, -4.)]);
-    path(&[(-5., -4.), (-4.2, 6.5), (4.2, 6.5), (5., -4.)]);
-    path(&[(-1.6, -1.2), (-1.6, 3.8)]);
-    path(&[(1.6, -1.2), (1.6, 3.8)]);
+    let edge = motion::mix(rgb(0xd2deef), rgb(0xeeb4be), lit);
+    let pen = Stroke::new(1.5, motion::mix(rgb(0x3f5876), rgb(0x9d1c31), lit));
+    motion::elastic(ui, &resp, |ui| {
+        let p = ui.painter();
+        p.rect(rect, 15, fill, Stroke::new(1., edge), StrokeKind::Inside);
+        let c = rect.center();
+        let path = |points: &[(f32, f32)]| {
+            let points = points.iter().map(|(x, y)| c + vec2(*x, *y)).collect();
+            p.add(Shape::line(points, pen));
+        };
+        path(&[(-6.5, -4.), (6.5, -4.)]);
+        path(&[(-2.5, -4.), (-2.5, -6.5), (2.5, -6.5), (2.5, -4.)]);
+        path(&[(-5., -4.), (-4.2, 6.5), (4.2, 6.5), (5., -4.)]);
+        path(&[(-1.6, -1.2), (-1.6, 3.8)]);
+        path(&[(1.6, -1.2), (1.6, 3.8)]);
+    });
     resp.on_hover_text(t).clicked()
 }
 /// The name in front of an input. It stays clear of the input.
@@ -195,7 +220,7 @@ pub fn fitted(p: &Painter, rect: Rect, t: &str, c: Color32) {
     }
     p.galley(rect.center() - text.size() / 2., text, c);
 }
-/// Returns whether it was clicked.
+/// Returns whether the user changed it, with a click or by moving the knob.
 pub fn switch(
     ui: &mut Ui,
     b: Rect,
@@ -203,37 +228,59 @@ pub fn switch(
     name: &str,
     on: bool,
 ) -> bool {
+    let id = ui.scope_id().with(("switch", id));
     let resp = ui
-        .interact(
-            b.expand(4.),
-            ui.scope_id().with(("switch", id)),
-            Sense::click(),
-        )
+        .interact(b.expand(4.), id, Sense::click_and_drag())
         .on_hover_cursor(CursorIcon::PointingHand);
     resp.widget_info(|| WidgetInfo::selected(Role::Switch, true, on, name));
+    let ctx = ui.ctx().clone();
+    let (knob, start) = (id.with("knob"), id.with("start"));
+    let rest = f32::from(u8::from(on));
+    let track = b.width() - 26.;
+    let mut moved = false;
+    // The knob keeps its distance from the pointer.
+    let at = if let Some(x) = resp.interact_pointer_pos().filter(|_| resp.dragged()) {
+        let from = x.x - rest * track;
+        let from = ctx.data_mut(|d| *d.get_temp_mut_or(start, from));
+        motion::hold(&ctx, knob, ((x.x - from) / track).clamp(0., 1.))
+    } else {
+        if resp.drag_stopped() {
+            let last = ctx.data(|d| d.get_temp::<motion::Spring>(knob));
+            moved = last.is_some_and(|s| (s.at > 0.5) != on);
+        }
+        ctx.data_mut(|d| d.remove::<f32>(start));
+        let goal = if moved { 1. - rest } else { rest };
+        motion::to(&ctx, knob, goal, motion::SLIDE)
+    };
+    let held = f32::from(u8::from(resp.is_pointer_button_down_on()));
+    let wide = motion::to(&ctx, id.with("wide"), held, motion::SLIDE);
+    let idle = motion::mix(rgb(0xc6d0dc), rgb(0xa4b3c5), motion::lit(&resp));
     let p = ui.painter();
     if resp.has_focus() {
         p.rect_stroke(b.expand(3.), 20, Stroke::new(2., BLUE), StrokeKind::Outside);
     }
-    let fill = match (on, resp.hovered()) {
-        (true, _) => 0x28b966,
-        (false, true) => 0xa4b3c5,
-        (false, false) => 0xc6d0dc,
-    };
-    p.rect_filled(b, 13, rgb(fill));
-    let x = if on { b.right() - 13. } else { b.left() + 13. };
-    let dot = pos2(x, b.center().y);
-    p.circle_filled(dot + vec2(0., 1.), 11.5, Color32::from_black_alpha(28));
-    p.circle_filled(dot, 11., PAPER);
-    resp.clicked()
+    p.rect_filled(b, 13, motion::mix(idle, rgb(0x28b966), at));
+    // It grows towards the free side, so it never leaves the track.
+    let size = vec2(22. + 5. * wide.clamp(0., 1.), 22.);
+    let room = b.width() - 4. - size.x;
+    let left = b.left() + 2. + room * at.clamp(-0.04, 1.04);
+    let dot = Rect::from_min_size(pos2(left, b.center().y - 11.), size);
+    p.rect_filled(
+        dot.translate(vec2(0., 1.)).expand(0.5),
+        12,
+        Color32::from_black_alpha(28),
+    );
+    p.rect_filled(dot, 11, PAPER);
+    resp.clicked() || moved
 }
 /// An action that cannot be undone.
 pub fn danger(ui: &mut Ui, rect: Rect, t: &str) -> bool {
     let resp = hit(ui, rect, ("danger", t), t);
-    let bg = if resp.hovered() { 0x9d1c31 } else { 0xbf2a41 };
-    let p = ui.painter();
-    p.rect_filled(rect, 22, rgb(bg));
-    fitted(p, rect, t, PAPER);
+    let bg = motion::mix(rgb(0xbf2a41), rgb(0x9d1c31), motion::lit(&resp));
+    motion::elastic(ui, &resp, |ui| {
+        ui.painter().rect_filled(rect, 22, bg);
+        fitted(ui.painter(), rect, t, PAPER);
+    });
     resp.clicked()
 }
 /// One choice out of a few. It looks different from `button`, so filled blue
@@ -248,24 +295,27 @@ pub fn segmented(ui: &mut Ui, rect: Rect, options: &[&str], selected: usize) -> 
         StrokeKind::Inside,
     );
     let w = rect.width() / options.len() as f32;
+    let part = |i: f32| r(rect.left() + w * i, rect.top(), w, rect.height());
+    let id = ui.scope_id().with(("segmented", options.len(), options[0]));
+    let at = motion::to(ui.ctx(), id, selected as f32, motion::SLIDE);
+    let last = options.len() as f32 - 1.;
+    let pill = part(at.clamp(-0.02, last + 0.02)).shrink(3.);
+    let shade = Color32::from_black_alpha(30);
+    p.rect_filled(pill.translate(vec2(0., 1.)), 16, shade);
+    p.rect_filled(pill, 16, PAPER);
     let mut picked = None;
     for (i, text) in options.iter().enumerate() {
-        let part = r(rect.left() + w * i as f32, rect.top(), w, rect.height());
+        let part = part(i as f32);
         let on = i == selected;
         let resp = hit(ui, part, ("option", *text), text);
         resp.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, on, *text));
-        let pill = part.shrink(3.);
-        if on {
-            p.rect_filled(
-                pill.translate(vec2(0., 1.)),
-                16,
-                Color32::from_black_alpha(30),
-            );
-            p.rect_filled(pill, 16, PAPER);
-        } else if resp.hovered() {
-            p.rect_filled(pill, 16, Color32::from_white_alpha(120));
+        if !on {
+            let glow = Color32::from_white_alpha(120).gamma_multiply(motion::lit(&resp));
+            p.rect_filled(part.shrink(3.), 16, glow);
         }
-        fitted(&p, part, text, if on { BLUE } else { INK });
+        let near = 1. - (at - i as f32).abs();
+        let ink = motion::mix(INK, BLUE, near);
+        motion::elastic(ui, &resp, |ui| fitted(ui.painter(), part, text, ink));
         if resp.clicked() {
             picked = Some(i);
         }
