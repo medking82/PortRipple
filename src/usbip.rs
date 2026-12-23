@@ -9,6 +9,9 @@ use std::{
 const LIST: [u8; 8] = [1, 17, 128, 5, 0, 0, 0, 0];
 const IMPORT: [u8; 8] = [1, 17, 128, 3, 0, 0, 0, 0];
 const SIZE: usize = 312;
+/// Marks the current form of a fingerprint in a grant.
+const NOW: &str = "v2-";
+pub const OUTDATED: &str = "This USB share was made by an older version and no longer matches its device. On the computer that shares, remove it and share the device again under the same name. Pairings stay.";
 
 fn read<const N: usize>(r: &mut impl Read) -> io::Result<[u8; N]> {
     let mut bytes = [0; N];
@@ -34,8 +37,31 @@ fn id(d: &[u8]) -> io::Result<&str> {
     }
     Ok(name)
 }
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+/// What stays the same when the device is used or plugged in again: speed,
+/// vendor, product, release, class and number of configurations. The device
+/// number, active configuration and number of interfaces do not.
 fn fingerprint(d: &[u8]) -> String {
-    d[288..SIZE].iter().map(|b| format!("{b:02x}")).collect()
+    format!("{NOW}{}{}", hex(&d[296..309]), hex(&d[310..311]))
+}
+/// Grants made up to 0.4.4 hold everything from byte 288 on.
+fn old_fingerprint(d: &[u8]) -> String {
+    hex(&d[288..SIZE])
+}
+pub fn old(pin: &str) -> bool {
+    !pin.starts_with(NOW)
+}
+/// An old grant whose device differs only in what changes with use.
+fn outdated(d: &[u8], pin: &str) -> bool {
+    let (now, len) = (old_fingerprint(d), 2 * (SIZE - 288));
+    // The same bytes as in `fingerprint`, as places in the old text.
+    pin.len() == len
+        && pin.is_ascii()
+        && pin != now
+        && pin[16..42] == now[16..42]
+        && pin[44..46] == now[44..46]
 }
 fn parse(r: &mut impl Read) -> io::Result<Vec<Vec<u8>>> {
     if read::<8>(r)? != response(LIST) {
@@ -88,7 +114,23 @@ pub fn pin(port: u16, bus: &str) -> io::Result<String> {
     Ok(fingerprint(&select(devices(port)?, bus)?))
 }
 fn matches(d: &[u8], bus: &str, pin: &str) -> bool {
-    id(d).ok() == Some(bus) && fingerprint(d) == pin
+    let found = if old(pin) {
+        old_fingerprint(d)
+    } else {
+        fingerprint(d)
+    };
+    id(d).ok() == Some(bus) && found == pin
+}
+/// The device is there and is the one that was approved.
+fn check(port: u16, bus: &str, pin: &str) -> io::Result<()> {
+    let d = select(devices(port)?, bus)?;
+    if matches(&d, bus, pin) {
+        Ok(())
+    } else if outdated(&d, pin) {
+        Err(io::Error::other(OUTDATED))
+    } else {
+        Err(io::Error::other("USB device changed, review share"))
+    }
 }
 fn listing(ds: Vec<Vec<u8>>, bus: &str, pin: &str) -> Vec<u8> {
     let mut out = response(LIST).to_vec();
@@ -116,9 +158,7 @@ fn import_id(request: [u8; 32], bus: &str) -> io::Result<()> {
     Ok(())
 }
 pub fn serve(port: u16, bus: &str, pin: &str, dir: &Path) -> io::Result<()> {
-    if self::pin(port, bus)? != pin {
-        return Err(io::Error::other("USB device unavailable or changed"));
-    }
+    check(port, bus, pin)?;
     crate::eprint!("PortRipple/USBIP {bus}");
     let mut input = io::stdin();
     let mut out = io::stdout();
@@ -128,9 +168,7 @@ pub fn serve(port: u16, bus: &str, pin: &str, dir: &Path) -> io::Result<()> {
             let requested = read(&mut input)?;
             import_id(requested, bus)?;
             let _hold = lease(dir, &format!("usb-{port}-{bus}"))?;
-            if self::pin(port, bus)? != pin {
-                return Err(io::Error::other("device changed, review share"));
-            }
+            check(port, bus, pin)?;
             let mut s = backend(port)?;
             s.set_read_timeout(Some(Duration::from_secs(5)))?;
             s.write_all(&IMPORT)?;
@@ -177,6 +215,57 @@ mod tests {
         let mut changed = filtered;
         changed[0][301] = 99;
         assert_eq!(listing(changed, "1-2", &pin).len(), 12);
+    }
+    /// A mouse as usbipd reports it right after `usbip bind`.
+    fn mouse() -> Vec<u8> {
+        let mut d = vec![0; SIZE];
+        d[256..259].copy_from_slice(b"1-2");
+        d[288..].copy_from_slice(&[
+            0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 1, 6, 0x27, 0, 1, 1, 0, 0, 0, 0, 0, 1, 0,
+        ]);
+        d
+    }
+    #[test]
+    fn a_grant_survives_use_and_reconnecting() {
+        let d = mouse();
+        let pin = fingerprint(&d);
+        assert_eq!(pin, "v2-0000000106270001010000000001");
+        let mut again = d.clone();
+        again[295] = 9; // device number
+        (again[309], again[311]) = (1, 1); // configured by a client
+        assert!(matches(&again, "1-2", &pin));
+        assert!(!matches(&again, "1-3", &pin));
+        // Speed, vendor, product, release, class, subclass, protocol, configurations.
+        for i in [299, 300, 301, 302, 303, 304, 305, 306, 307, 308, 310] {
+            let mut other = again.clone();
+            other[i] ^= 1;
+            assert!(!matches(&other, "1-2", &pin), "byte {i}");
+        }
+        again[258] = b'3';
+        assert!(!matches(&again, "1-2", &pin));
+    }
+    #[test]
+    fn old_grants_stay_strict() {
+        let d = mouse();
+        let pin = old_fingerprint(&d);
+        assert!(matches(&d, "1-2", &pin));
+        assert!(!outdated(&d, &pin));
+        for i in [291, 295, 309, 311] {
+            let mut again = d.clone();
+            again[i] ^= 1;
+            assert!(!matches(&again, "1-2", &pin), "byte {i}");
+            assert!(outdated(&again, &pin), "byte {i}");
+        }
+        // Another device gets no advice to share it again.
+        for i in [299, 301, 303, 305, 308, 310] {
+            let mut other = d.clone();
+            other[i] ^= 1;
+            assert!(!matches(&other, "1-2", &pin), "byte {i}");
+            assert!(!outdated(&other, &pin), "byte {i}");
+        }
+        for bad in ["", "v2-", "é"] {
+            assert!(!matches(&d, "1-2", bad) && !outdated(&d, bad));
+        }
     }
     #[test]
     fn reject_unlisted_and_ambiguous() {

@@ -121,10 +121,12 @@ pub fn list(dir: &Path) -> io::Result<()> {
         {
             let summary = match load(path(dir, name)?) {
                 Ok(spec) => crate::storage::summary(&spec).unwrap_or_else(|| {
-                    spec.split_whitespace()
-                        .take(3)
-                        .collect::<Vec<_>>()
-                        .join(" ")
+                    let words: Vec<_> = spec.split_whitespace().collect();
+                    let note = match words[..] {
+                        ["usbip", _, _, pin] if usbip::old(pin) => " (old form, share it again)",
+                        _ => "",
+                    };
+                    words[..words.len().min(3)].join(" ") + note
                 }),
                 Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
                 Err(_) => "unreadable".into(),
