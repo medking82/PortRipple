@@ -86,17 +86,38 @@ fn migrate(home: &Path, app: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Starts the menu helper anew. After a login launchd only accepts the program
+/// it knew then. It refuses a restart with kickstart once an update has
+/// replaced the file, so the helper is removed and registered again.
 pub fn refresh_menu() {
-    if let Some(home) = std::env::home_dir()
-        && let Ok(meta) = home.metadata()
-    {
-        let _ = Command::new("/bin/launchctl")
-            .args([
-                "kickstart",
-                "-k",
-                &format!("gui/{}/io.github.medking82.PortRipple.menu", meta.uid()),
-            ])
-            .output();
+    const LABEL: &str = "io.github.medking82.PortRipple.menu";
+    let Some(home) = std::env::home_dir() else {
+        return;
+    };
+    let file = home.join(format!("Library/LaunchAgents/{LABEL}.plist"));
+    let Ok(uid) = file
+        .metadata()
+        .and_then(|_| home.metadata())
+        .map(|m| m.uid())
+    else {
+        return;
+    };
+    let domain = format!("gui/{uid}");
+    let launchctl = |args: &[&std::ffi::OsStr]| {
+        Command::new("/bin/launchctl")
+            .args(args)
+            .output()
+            .is_ok_and(|out| out.status.success())
+    };
+    let service = format!("{domain}/{LABEL}");
+    let loaded = launchctl(&["print".as_ref(), service.as_ref()]);
+    launchctl(&["bootout".as_ref(), service.as_ref()]);
+    // bootout ends asynchronously, so the first tries can collide with it.
+    for _ in 0..if loaded { 10 } else { 1 } {
+        if launchctl(&["bootstrap".as_ref(), domain.as_ref(), file.as_ref()]) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(300));
     }
 }
 
