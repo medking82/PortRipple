@@ -10,13 +10,13 @@ Raw USB/IP grants control of the selected device and all of its interfaces. Do n
 
 A dedicated receiver, such as the one of an air mouse, may be shared over USB/IP as an experiment. Many receivers also contain a keyboard. The using computer accepts all of its input, so a compromised sharing computer can type commands there, and it can read what the device sends. Pair only computers you trust equally.
 
-usbipd listens on every network address and has no authentication. Anyone who reaches TCP 3240 gets the device without the SSH key. `portripple usb on` and the app block that port with nftables before they start usbipd, and refuse to start it if the rule fails. The rule does not protect a usbipd that you started yourself before. Local processes on the sharing computer can still reach the port on loopback.
+usbipd listens on every network address and has no authentication. Anyone who reaches TCP 3240 gets the device without the SSH key. `portripple usb on` and the app block that port with nftables before they start usbipd, and refuse to start it if the rule fails. A usbipd that you start yourself is open to the network until then, and one on another port is not covered. Reloading or stopping the nftables service deletes the rule. `usb keep` checks every two seconds and restores it, or takes the devices back from usbipd if that fails. For a block without such a gap, add the rule to your own nftables configuration too. Local processes on the sharing computer can still reach the port on loopback.
 
 A USB/IP grant records the bus ID, speed, vendor, product, version and class of the device. It leaves out the numbers that change when the device is plugged in again. Another device of the same model in the same port is therefore accepted, and a malicious device can copy these values. Grants from earlier versions stay strict and must be shared again after a change.
 
 `input` shares send key presses and pointer movements over SSH instead of the USB device. Windows cannot tell them from a local keyboard. They do not reach the sign-in screen or administrator prompts, and power and sleep keys are dropped. The sharing computer reads the device exclusively only while another computer uses it.
 
-Switching is off by default. With `switching NAME on`, every computer paired with that share can take the device from the one that uses it.
+Switching is off by default. With `switching NAME on`, every computer paired with that share can take the device from the one that uses it, and the key and button gestures move a keyboard and mouse to the next computer.
 
 On a diskless Alpine system, `lbu commit` writes the SSH host keys, pairings and authorized keys to the boot medium without encryption. Protect the medium.
 

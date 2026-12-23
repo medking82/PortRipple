@@ -57,11 +57,12 @@ pub fn admit(dir: &Path, device: &str) -> io::Result<()> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
         text => text?,
     };
+    let me = sessions::peer();
     if let Some((until, peer)) = text.trim_end().split_once(' ')
         && let Ok(until) = until.parse::<u64>()
         // A clock that was set back must not reserve the device for long.
         && (now()..=now() + RESERVED).contains(&until)
-        && peer != sessions::peer()
+        && (peer != me || me == sessions::UNKNOWN)
     {
         return Err(denied("Another computer has just taken this device."));
     }

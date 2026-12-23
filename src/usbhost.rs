@@ -47,6 +47,10 @@ fn driver(bus: &str) -> Option<String> {
     let link = fs::read_link(Path::new(DEVICES).join(bus).join("driver")).ok()?;
     Some(link.file_name()?.to_str()?.to_owned())
 }
+/// Drives and hubs stay. A mounted drive that disappears loses data.
+fn fixed(bus: &str) -> bool {
+    classes(bus).iter().any(|c| c == "08" || c == "09")
+}
 /// The class of the device and of each interface.
 fn classes(bus: &str) -> Vec<String> {
     let mut found: Vec<_> = attr(bus, "bDeviceClass").into_iter().collect();
@@ -115,9 +119,25 @@ fn run(program: &str, args: &[&str], input: &str) -> io::Result<()> {
 fn listening() -> bool {
     TcpStream::connect_timeout(&(Ipv4Addr::LOCALHOST, PORT).into(), Duration::from_secs(1)).is_ok()
 }
+/// Whether a process waits on the port. It does not connect, because usbipd
+/// writes every connection to the system log.
+fn served() -> bool {
+    let end = format!(":{PORT:04X}");
+    ["/proc/net/tcp", "/proc/net/tcp6"].iter().any(|file| {
+        let text = fs::read_to_string(file).unwrap_or_default();
+        text.lines().any(|line| {
+            let words: Vec<_> = line.split_whitespace().take(4).collect();
+            matches!(words[..], [_, at, _, "0A"] if at.ends_with(&end))
+        })
+    })
+}
+/// Keeps other computers out. Replaces the rule in one step, without a gap.
+fn protect() -> io::Result<()> {
+    run("nft", &["-f", "-"], RULE)
+}
 fn start() -> io::Result<()> {
     run("modprobe", &["usbip-host"], "")?;
-    run("nft", &["-f", "-"], RULE)?;
+    protect()?;
     if !listening() {
         run("usbipd", &["-D"], "")?;
         let ready = (0..20).any(|_| {
@@ -150,32 +170,43 @@ pub fn on(bus: &str) -> io::Result<()> {
     if driver(bus).is_none() {
         return Err(err(format!("No USB device at {bus}.")));
     }
-    // A mounted drive that disappears loses data. Folders have their own share.
-    if classes(bus).iter().any(|c| c == "08" || c == "09") {
+    // Folders have their own share.
+    if fixed(bus) {
         return Err(err("Drives and hubs cannot be shared this way.".into()));
     }
     if !administrator() {
         return elevated("on", bus);
     }
     start()?;
+    let _ = fs::remove_file(rest(bus));
     if driver(bus).as_deref() != Some("usbip-host") {
         run("usbip", &["bind", "-b", bus], "")?;
     }
     Ok(())
 }
-/// Prepares a device and shares it under a free name. A share of the same place
-/// with another device gets a new fingerprint and keeps its pairings.
+/// Tells `usb stay` that the user wants the device back until `usb on` or the
+/// next start of the computer.
+fn rest(bus: &str) -> PathBuf {
+    PathBuf::from(format!("/run/portripple-off-{bus}"))
+}
+/// Prepares a device and shares it under a free name. An older share of the same
+/// device gets a new fingerprint and keeps its pairings. Computers that were
+/// paired for another device in this place do not get this one.
 pub fn share(dir: &Path, device: &Device) -> io::Result<String> {
     let port = PORT.to_string();
     on(&device.bus)?;
+    let (pin, renews) = usbip::renew(PORT, &device.bus)?;
     let same = |g: &crate::model::Row| {
-        g.spec.len() >= 4 && g.spec[0] == "usbip" && g.spec[1] == port && g.spec[2] == device.bus
+        g.spec.len() >= 4
+            && g.spec[0] == "usbip"
+            && g.spec[1] == port
+            && g.spec[2] == device.bus
+            && renews(&g.spec[3])
     };
     let old = crate::model::grants(dir).unwrap_or_default();
     if let Some(grant) = old.into_iter().find(same)
         && let Some(name) = grant.grant
     {
-        let pin = usbip::pin(PORT, &device.bus)?;
         let file = crate::shares::path(dir, &name)?;
         let mut line = format!("usbip {port} {} {pin}", device.bus);
         // The permission to switch was given for the share and stays with it.
@@ -219,16 +250,38 @@ pub fn share_row(dir: &Path, row: &crate::model::Row, as_input: bool) -> io::Res
 pub fn ready(bus: &str) -> bool {
     driver(bus).as_deref() == Some("usbip-host")
 }
+/// Gives the device of a share to usbipd again after it was plugged in, but not
+/// another device in the same place.
+#[cfg(feature = "desktop")]
+pub fn resume(bus: &str, pin: &str) -> io::Result<()> {
+    if usbip::old(pin) {
+        return Err(err(usbip::OUTDATED.into()));
+    }
+    if fingerprint(bus).is_none_or(|f| f != pin) {
+        return Err(err(usbip::OTHER.into()));
+    }
+    on(bus)
+}
 /// Gives the device back to this computer.
 pub fn off(bus: &str) -> io::Result<()> {
     valid(bus)?;
-    if driver(bus).as_deref() != Some("usbip-host") {
+    let bound = driver(bus).as_deref() == Some("usbip-host");
+    if !administrator() {
+        return if bound { elevated("off", bus) } else { Ok(()) };
+    }
+    fs::write(rest(bus), "")?;
+    if bound {
+        run("usbip", &["unbind", "-b", bus], "")?;
+    }
+    Ok(())
+}
+/// Call this after a share of the device was removed. Another share may still
+/// need it.
+pub fn release(dir: &Path, bus: &str) -> io::Result<()> {
+    if grants(dir).0.iter().any(|g| g.0 == bus) {
         return Ok(());
     }
-    if !administrator() {
-        return elevated("off", bus);
-    }
-    run("usbip", &["unbind", "-b", bus], "")
+    off(bus)
 }
 /// The fingerprint of a grant, from what the kernel knows about the device.
 fn fingerprint(bus: &str) -> Option<String> {
@@ -281,20 +334,31 @@ pub fn stay(dir: &Path) -> io::Result<()> {
         return Err(err("Run this as root. It changes USB drivers.".into()));
     }
     let _one = crate::lease(dir, "usb-stay")?;
-    let (mut started, mut input, mut last) = (false, false, String::new());
+    let (mut input, mut last) = (false, String::new());
     loop {
         let (shared, reads) = grants(dir);
         if reads && !input {
             input = run("modprobe", &["evdev"], "").is_ok();
         }
         let mut result = Ok(());
-        if !shared.is_empty() && !started {
-            result = start();
-            started = result.is_ok();
-        }
+        // A reload of nftables removes every rule, also ours. Without the rule
+        // nobody gets a device.
+        let safe = if shared.is_empty() {
+            false
+        } else {
+            result = if served() { protect() } else { start() };
+            result.is_ok()
+        };
         for (bus, pin) in &shared {
-            if started
-                && driver(bus).is_some_and(|d| d != "usbip-host")
+            let bound = driver(bus).as_deref() == Some("usbip-host");
+            if !safe && bound {
+                let _ = run("usbip", &["unbind", "-b", bus], "");
+            }
+            if safe
+                && !bound
+                && driver(bus).is_some()
+                && !rest(bus).exists()
+                && !fixed(bus)
                 && fingerprint(bus).as_ref() == Some(pin)
             {
                 result = result.and(run("usbip", &["bind", "-b", bus], ""));

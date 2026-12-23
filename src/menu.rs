@@ -8,6 +8,8 @@ use crate::{
 };
 #[cfg(unix)]
 use std::io::{IsTerminal, Write};
+#[cfg(unix)]
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::{
     io,
     path::{Path, PathBuf},
@@ -65,8 +67,31 @@ type Step<T> = Result<T, Closed>;
 struct Screen {
     old: libc::termios,
 }
+/// The settings to restore if this program crashes while a page is shown.
+#[cfg(unix)]
+static SAVED: std::sync::Mutex<Option<libc::termios>> = std::sync::Mutex::new(None);
+/// Somebody asked this program to end.
+#[cfg(unix)]
+static ENDED: AtomicBool = AtomicBool::new(false);
+#[cfg(unix)]
+extern "C" fn end(_: libc::c_int) {
+    ENDED.store(true, Relaxed);
+}
 #[cfg(unix)]
 impl Screen {
+    /// The menu then closes as with Ctrl+C, so the terminal and the devices get
+    /// back to normal.
+    fn signals(action: libc::sighandler_t) {
+        for signal in [libc::SIGTERM, libc::SIGHUP, libc::SIGINT] {
+            // SAFETY: the handler only stores one atomic value.
+            unsafe { libc::signal(signal, action) };
+        }
+    }
+    fn restore(old: &libc::termios) {
+        Self::put("\x1b[?7h\x1b[?25h\x1b[?1049l");
+        // SAFETY: these are the settings that tcgetattr returned.
+        unsafe { libc::tcsetattr(0, libc::TCSANOW, old) };
+    }
     fn open() -> Option<Self> {
         if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
             return None;
@@ -85,6 +110,8 @@ impl Screen {
             if libc::tcsetattr(0, libc::TCSANOW, &raw) != 0 {
                 return None;
             }
+            *SAVED.lock().unwrap() = Some(old);
+            Self::signals(end as extern "C" fn(libc::c_int) as libc::sighandler_t);
             Self::put("\x1b[?1049h\x1b[?25l\x1b[?7l");
             Some(Self { old })
         }
@@ -132,8 +159,14 @@ impl Screen {
             // SAFETY: room for the one byte that is asked for.
             (unsafe { libc::read(0, (&raw mut b).cast(), 1) } == 1).then_some(b)
         };
-        if !ready(wait) {
-            return Key::None;
+        // Short waits, so a signal just before one is not missed.
+        while !ENDED.load(Relaxed) && !ready(if wait < 0 { 500 } else { wait }) {
+            if wait >= 0 {
+                return Key::None;
+            }
+        }
+        if ENDED.load(Relaxed) {
+            return Key::Quit;
         }
         let Some(first) = byte() else {
             return Key::Quit;
@@ -167,9 +200,9 @@ impl Screen {
 #[cfg(unix)]
 impl Drop for Screen {
     fn drop(&mut self) {
-        Self::put("\x1b[?7h\x1b[?25h\x1b[?1049l");
-        // SAFETY: these are the settings that tcgetattr returned.
-        unsafe { libc::tcsetattr(0, libc::TCSANOW, &self.old) };
+        *SAVED.lock().unwrap() = None;
+        Self::restore(&self.old);
+        Self::signals(libc::SIG_DFL);
     }
 }
 /// The part of a long list that fits, with the chosen line in it.
@@ -195,6 +228,31 @@ impl Menu {
     #[cfg(unix)]
     fn keys(&self) -> bool {
         self.screen.is_some()
+    }
+    /// Runs something that may ask for a password in the terminal.
+    fn plain<T>(&mut self, job: impl FnOnce(&mut Self) -> T) -> T {
+        // SAFETY: geteuid has no preconditions.
+        #[cfg(unix)]
+        if self.keys() && unsafe { libc::geteuid() } != 0 {
+            self.screen = None;
+            let result = job(self);
+            self.screen = Screen::open();
+            return result;
+        }
+        job(self)
+    }
+    /// Ends the connections to this computer.
+    fn close(&mut self, alias: &str) {
+        let (gone, open) = std::mem::take(&mut self.open)
+            .into_iter()
+            .partition(|t| t.host == alias);
+        self.open = open;
+        self.end(gone);
+    }
+    fn end(&mut self, gone: Vec<Tunnel>) {
+        if gone.iter().any(|t| t.attached.is_some()) {
+            self.plain(|_| drop(gone));
+        }
     }
     /// The position of the chosen line. None goes back.
     fn choose(&mut self, title: &str, hint: &str, items: &[String]) -> Step<Option<usize>> {
@@ -312,7 +370,16 @@ impl Menu {
             let l = self.l;
             let grants = model::grants(&self.dir).unwrap_or_default();
             let links = pair::links();
-            self.open.retain_mut(Tunnel::alive);
+            let mut gone = vec![];
+            for mut tunnel in std::mem::take(&mut self.open) {
+                let list = if tunnel.alive() {
+                    &mut self.open
+                } else {
+                    &mut gone
+                };
+                list.push(tunnel);
+            }
+            self.end(gone);
             let mut items: Vec<_> = grants
                 .iter()
                 .map(|g| format!("{}    {}    {}", lang::SERVER[l], g.title, g.detail))
@@ -392,7 +459,7 @@ impl Menu {
                         #[cfg(target_os = "linux")]
                         let removed = removed.and_then(|()| match spec.split(' ').nth(2) {
                             Some(bus) if spec.starts_with("usbip 3240 ") => {
-                                crate::usbhost::off(bus)
+                                crate::usbhost::release(&self.dir, bus)
                             }
                             _ => Ok(()),
                         });
@@ -487,7 +554,7 @@ impl Menu {
             let items = [first.to_owned(), lang::FORGET[l].into()];
             match self.choose(&link.computer, &hint, &items)? {
                 None => return Ok(()),
-                Some(0) if on => self.open.retain(|t| t.host != link.alias),
+                Some(0) if on => self.close(&link.alias),
                 Some(0) => {
                     if link.kind == pair::Kind::Input {
                         let hint = lang::INPUT_ASK[l].replace("{}", &link.computer);
@@ -496,9 +563,13 @@ impl Menu {
                             continue;
                         }
                     }
+                    self.close(&link.alias);
                     self.busy(lang::CONNECTING[l]);
-                    self.open.retain(|t| t.host != link.alias);
-                    let done = attach::open(link, Lang(l));
+                    let done = if link.kind == pair::Kind::Usb {
+                        self.plain(|_| attach::open(link, Lang(l)))
+                    } else {
+                        attach::open(link, Lang(l))
+                    };
                     if let Some(tunnel) = self.tell(done, lang::CONNECTED[l]) {
                         self.open.push(tunnel);
                     }
@@ -506,7 +577,7 @@ impl Menu {
                 _ => {
                     let sure = [lang::FORGET[l].into(), lang::CANCEL_REMOVE[l].into()];
                     if self.choose(&link.computer, lang::FORGET_NOTE[l], &sure)? == Some(0) {
-                        self.open.retain(|t| t.host != link.alias);
+                        self.close(&link.alias);
                         let done = pair::forget(&self.dir, &link.alias);
                         self.tell(done, "");
                         return Ok(());
@@ -676,7 +747,21 @@ pub fn run() -> io::Result<()> {
         #[cfg(unix)]
         screen: Screen::open(),
     };
+    #[cfg(unix)]
+    {
+        // The release build ends at once after a panic, without any cleanup.
+        let report = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            if let Ok(Some(old)) = SAVED.try_lock().map(|saved| *saved) {
+                Screen::restore(&old);
+            }
+            report(info);
+        }));
+    }
     let _ = menu.home();
+    // Detaching may ask for a password, so the terminal is normal again first.
+    #[cfg(unix)]
+    drop(menu.screen.take());
     Ok(())
 }
 

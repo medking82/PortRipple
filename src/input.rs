@@ -7,6 +7,7 @@
 use std::{
     io::{self, Read, Write},
     path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering::Relaxed},
 };
 #[cfg(target_os = "linux")]
 #[path = "input/evdev.rs"]
@@ -132,6 +133,13 @@ pub enum Act {
 fn key(code: u16) -> Option<(u16, bool)> {
     Some(match code {
         1..=83 | 86..=88 => (code, false),
+        // Brazilian and Japanese keyboards
+        89 => (0x73, false),
+        92 => (0x79, false),
+        93 => (0x70, false),
+        94 => (0x7b, false),
+        121 => (0x7e, false),
+        124 => (0x7d, false),
         183..=193 => (code - 183 + 0x64, false),
         194 => (0x76, false),
         // OK on a remote control
@@ -240,29 +248,84 @@ impl Decoder {
     }
 }
 #[cfg(not(windows))]
-fn inject(_: &[Act]) -> io::Result<()> {
-    Ok(())
+mod windows {
+    pub fn inject(acts: &[super::Act]) -> usize {
+        acts.len()
+    }
+    pub fn down(_: super::Act) -> bool {
+        false
+    }
 }
-#[cfg(windows)]
-use windows::inject;
+use windows::{down, inject};
+
+/// Keys and buttons that went up. Windows refuses input while it asks for
+/// permission, so a release counts only when the key is really up.
+#[derive(Default)]
+struct Releases(Vec<(Act, bool)>);
+impl Releases {
+    fn inject(&mut self, acts: &[Act]) {
+        let done = inject(acts);
+        for (i, act) in acts.iter().enumerate() {
+            let up = match *act {
+                Act::Key(scan, extended, _) => Act::Key(scan, extended, false),
+                Act::Button(n, _) => Act::Button(n, false),
+                _ => continue,
+            };
+            self.0.retain(|r| r.0 != up);
+            if *act == up {
+                self.0.push((up, i < done));
+            }
+        }
+    }
+    /// Repeats what did not work. Returns whether every key is up.
+    fn check(&mut self) -> bool {
+        self.0.retain(|(act, sent)| !sent || down(*act));
+        for (act, sent) in &mut self.0 {
+            *sent = inject(&[*act]) == 1;
+        }
+        self.0.is_empty()
+    }
+}
+/// The user or the app that started this process wants it to end.
+static STOP: AtomicBool = AtomicBool::new(false);
+/// No key is down any more.
+static DONE: AtomicBool = AtomicBool::new(false);
+/// For the app: this process ends when its input closes.
+pub const UNTIL_EOF: &str = "--until-eof";
 
 /// Lets the keyboard and mouse of another computer control this one.
-pub fn client(host: &str) -> io::Result<()> {
+pub fn client(host: &str, until_eof: bool) -> io::Result<()> {
     if !cfg!(windows) {
         return Err(io::Error::other(
             "Only Windows can use the keyboard and mouse of another computer yet.",
         ));
     }
+    #[cfg(windows)]
+    windows::catch_close();
+    if until_eof {
+        std::thread::spawn(|| {
+            let _ = io::copy(&mut io::stdin(), &mut io::sink());
+            STOP.store(true, Relaxed);
+        });
+    }
     let mut child = crate::direct(host)?;
     let mut to = child.stdin.take().ok_or_else(crate::invalid)?;
     let from = child.stdout.take().ok_or_else(crate::invalid)?;
-    let result = to.write_all(&[TAKE]).and_then(|()| receive(from, to));
+    let result = to
+        .write_all(&[TAKE])
+        .and_then(|()| receive(from, to, &STOP));
+    DONE.store(true, Relaxed);
     let _ = child.kill();
     let _ = child.wait();
     result
 }
-fn receive(mut from: impl Read + Send + 'static, mut to: impl Write) -> io::Result<()> {
+fn receive(
+    mut from: impl Read + Send + 'static,
+    mut to: impl Write,
+    stop: &AtomicBool,
+) -> io::Result<()> {
     use std::sync::mpsc::{RecvTimeoutError::Timeout, sync_channel};
+    use std::time::{Duration, Instant};
     let (tx, rx) = sync_channel(64);
     std::thread::spawn(move || {
         let mut buf = [0; 4096];
@@ -273,10 +336,19 @@ fn receive(mut from: impl Read + Send + 'static, mut to: impl Write) -> io::Resu
         }
     });
     let (mut decoder, mut rest, mut acts) = (Decoder::default(), vec![], vec![]);
+    let mut releases = Releases::default();
+    let mut heard = Instant::now();
     let result = loop {
-        match rx.recv_timeout(std::time::Duration::from_secs(3)) {
-            Ok(bytes) => rest.extend(bytes),
+        if stop.load(Relaxed) {
+            break Ok(());
+        }
+        match rx.recv_timeout(Duration::from_millis(100)) {
+            Ok(bytes) => {
+                heard = Instant::now();
+                rest.extend(bytes);
+            }
             // The server says something every second.
+            Err(Timeout) if heard.elapsed() < Duration::from_secs(3) => continue,
             Err(Timeout) => break Err(io::Error::other("The other computer does not answer.")),
             Err(_) => break Err(io::Error::other("SSH session failed")),
         }
@@ -293,14 +365,24 @@ fn receive(mut from: impl Read + Send + 'static, mut to: impl Write) -> io::Resu
             }
             decoder.add(*m, &mut acts)
         });
-        let sent = inject(&acts);
+        if pong {
+            releases.check();
+        }
+        releases.inject(&acts);
         acts.clear();
         let answer = if pong { to.write_all(&[PONG]) } else { Ok(()) };
-        if let Err(e) = step.and(sent).and(answer) {
+        if let Err(e) = step.and(answer) {
             break Err(e);
         }
     };
-    let _ = inject(&decoder.release());
+    releases.inject(&decoder.release());
+    for _ in 0..100 {
+        std::thread::sleep(Duration::from_millis(5));
+        if releases.check() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(15));
+    }
     result
 }
 
@@ -376,7 +458,21 @@ mod tests {
     fn a_silent_or_closed_connection_ends() {
         let input = [message(HERE, 0, 0), message(PING, 0, 0)].concat();
         let mut sent = vec![];
-        assert!(receive(io::Cursor::new(input), &mut sent).is_err());
+        let stop = AtomicBool::new(false);
+        assert!(receive(io::Cursor::new(input.clone()), &mut sent, &stop).is_err());
         assert_eq!(sent, [PONG]);
+        // The user stops it. That is not an error.
+        let stop = AtomicBool::new(true);
+        receive(io::Cursor::new(input), &mut vec![], &stop).unwrap();
+    }
+    // On Windows this would press real keys.
+    #[cfg(not(windows))]
+    #[test]
+    fn a_key_pressed_again_is_not_released_later() {
+        let mut r = Releases::default();
+        r.inject(&[Act::Key(30, false, true), Act::Key(30, false, false)]);
+        assert_eq!(r.0, [(Act::Key(30, false, false), true)]);
+        r.inject(&[Act::Key(30, false, true)]);
+        assert!(r.0.is_empty() && r.check());
     }
 }

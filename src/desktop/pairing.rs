@@ -53,6 +53,8 @@ impl Console {
                 Ok(Done::Joined(link)) => {
                     self.pairing.typed.clear();
                     self.home.reload();
+                    // The same name can be a different computer now.
+                    self.sharing.forget(&link.alias);
                     self.open_link(&link);
                     return;
                 }

@@ -16,6 +16,8 @@ const NOW: &str = "v2-";
 const UNAVAILABLE: &str = "USB device unavailable. If it was plugged in again, run \"portripple usb on BUS_ID\" on the computer that shares.";
 pub const OUTDATED: &str = "This USB share was made by an older version and no longer matches its device. On the computer that shares, remove it and share the device again under the same name. Pairings stay.";
 
+pub const OTHER: &str = "USB device changed, review share";
+
 fn read<const N: usize>(r: &mut impl Read) -> io::Result<[u8; N]> {
     let mut bytes = [0; N];
     r.read_exact(&mut bytes)?;
@@ -125,6 +127,22 @@ pub fn offered(port: u16) -> io::Result<String> {
 pub fn pin(port: u16, bus: &str) -> io::Result<String> {
     Ok(fingerprint(&select(devices(port)?, bus)?))
 }
+/// The fingerprint of a device, and whether an existing one stands for the same
+/// device.
+#[cfg(target_os = "linux")]
+pub fn renew(port: u16, bus: &str) -> io::Result<(String, impl Fn(&str) -> bool)> {
+    let d = select(devices(port)?, bus)?;
+    let bus = bus.to_owned();
+    let pin = fingerprint(&d);
+    Ok((pin, move |old: &str| {
+        matches(&d, &bus, old) || outdated(&d, old)
+    }))
+}
+/// The vendor and product in a fingerprint of either form.
+pub fn ids(pin: &str) -> Option<(&str, &str)> {
+    let at = pin.strip_prefix(NOW).map_or(24, |_| NOW.len() + 8);
+    Some((pin.get(at..at + 4)?, pin.get(at + 4..at + 8)?))
+}
 fn matches(d: &[u8], bus: &str, pin: &str) -> bool {
     let found = if old(pin) {
         old_fingerprint(d)
@@ -141,7 +159,7 @@ fn check(port: u16, bus: &str, pin: &str) -> io::Result<()> {
     } else if outdated(&d, pin) {
         Err(io::Error::other(OUTDATED))
     } else {
-        Err(io::Error::other("USB device changed, review share"))
+        Err(io::Error::other(OTHER))
     }
 }
 fn listing(ds: Vec<Vec<u8>>, bus: &str, pin: &str) -> Vec<u8> {
@@ -190,7 +208,8 @@ pub fn serve(port: u16, bus: &str, pin: &str, switching: bool, dir: &Path) -> io
     match ready {
         Ok(()) => crate::eprint!("PortRipple/USBIP {bus}"),
         Err(e) if !busy => return Err(e),
-        Err(_) => {}
+        // The scheduler goes on to the next computer at once.
+        Err(_) => crate::eprint!("PortRipple/BUSY"),
     }
     let mut input = io::stdin();
     let mut out = io::stdout();
@@ -250,6 +269,16 @@ mod tests {
             data.extend(d);
         }
         data
+    }
+    #[test]
+    fn both_forms_of_a_fingerprint_name_the_model() {
+        let mut d = [0; SIZE + 4];
+        d[299] = 1;
+        d[300..304].copy_from_slice(&[0x06, 0x27, 0x00, 0x01]);
+        for pin in [fingerprint(&d), old_fingerprint(&d)] {
+            assert_eq!(ids(&pin), Some(("0627", "0001")), "{pin}");
+        }
+        assert_eq!(ids("v2-12"), None);
     }
     #[test]
     fn only_selected_device_visible() {

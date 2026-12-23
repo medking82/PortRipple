@@ -85,7 +85,7 @@ Ubuntu 上选择「实时背景」可以透出后面的窗口。实时磨砂和�
 
 ## 没有桌面的电脑
 
-在服务器的终端运行 `portripple` 或 `portripple menu`，用方向键和 Enter 选择；终端不支持按键时可以输入编号。菜单可以共享设备、配对、连接和切换，语言跟随系统。Linux 文本控制台无法显示中文、日文、韩文、泰文和印地文，会改用英文。
+在服务器的终端运行 `portripple menu`，用方向键和 Enter 选择；终端不支持按键时可以输入编号。菜单可以共享设备、配对、连接和切换，语言跟随系统。Linux 文本控制台无法显示中文、日文、韩文、泰文和印地文，会改用英文。
 
 ## 安装与更新
 
@@ -226,7 +226,7 @@ portripple take lab-scanner           # 在要使用设备的电脑上
 
 1. 在 Linux 打开「本机设备」，在接收器旁点「共享设备」，选择「键盘和鼠标」，再逐台配对 Windows 电脑。
 2. 在每台 Windows 电脑点「在此使用」，并确认提示。
-3. 在「已共享」选择交给哪台电脑使用，或打开「允许切换」。打开后，双击右 Ctrl 或 Scroll Lock，或同时按住鼠标左右键一秒，就会切换到下一台。
+3. 在「已共享」选择交给哪台电脑使用。如果打开「允许切换」，还可以双击右 Ctrl 或 Scroll Lock，或同时按住鼠标左右键一秒，切换到下一台。
 
 ```sh
 portripple share "$HOME/.portripple" desk input 1234 5678  # Linux，ID 用 portripple devices 查看
@@ -263,7 +263,9 @@ portripple pair invite air-mouse
 portripple usb keep                    # 重启和重插后继续共享
 ```
 
-`usb on` 依次运行 `modprobe usbip-host`、添加防火墙规则、启动 `usbipd -D`、运行 `usbip bind -b 1-2`。之后接收器在 Alpine 上不能使用，直到运行 `portripple usb off 1-2`。磁盘和集线器会被拒绝。接收器重新插回同一个 USB 口，共享仍然有效；换到别的口需要重新共享。如果你有自己的 nftables 规则，请在其中放行 SSH。
+`usb on` 依次运行 `modprobe usbip-host`、添加防火墙规则、启动 `usbipd -D`、运行 `usbip bind -b 1-2`。之后接收器在 Alpine 上不能使用，直到运行 `portripple usb off 1-2`。磁盘和集线器会被拒绝。接收器重新插回同一个 USB 口，共享仍然有效；换到别的口需要重新共享。要让 Alpine 长期收回接收器，请移除共享。只运行 `usb off` 的话，效果到下次 `usb on` 或重启为止。
+
+如果你有自己的 nftables 规则，请在其中放行 SSH，并加上 `iifname != "lo" tcp dport 3240 drop`。重新加载或停止 nftables 服务会删除所有规则，包括 PortRipple 的那一条。`usb keep` 会在约两秒内把它补回来；没有运行 `usb keep` 时，请重新运行 `portripple usb on 1-2`。
 
 **无盘（ramdisk）系统**需要把设置和软件包都存到启动介质上。先设置一次，下面以挂载在 `/media/usb` 的 U 盘为例：
 

@@ -129,6 +129,12 @@ pub fn set_switching(dir: &Path, name: &str, on: bool) -> io::Result<()> {
     }
     crate::pair::replace(&file, format!("{}\n", words.join(" ")).as_bytes())
 }
+/// Whether the user allows switching now, also for connections that are open.
+#[cfg(target_os = "linux")]
+pub fn switching(dir: &Path, name: &str) -> bool {
+    let spec = path(dir, name).and_then(load).unwrap_or_default();
+    spec.split_whitespace().last() == Some(SWITCHING)
+}
 pub fn remove(dir: &Path, name: &str) -> io::Result<()> {
     // Read bytes: a damaged grant must still be removable.
     let content = fs::read(path(dir, name)?)?;
@@ -185,9 +191,9 @@ pub fn serve(dir: &Path, name: &str) -> io::Result<()> {
         ["usbip", p, bus, pin, SWITCHING] => usbip::serve(port(p)?, bus, pin, true, dir),
         ["fido", v, p] => fido::serve(hex(v)?, hex(p)?, dir),
         #[cfg(target_os = "linux")]
-        ["input", v, p] => crate::input::serve(hex(v)?, hex(p)?, false, dir, name),
-        #[cfg(target_os = "linux")]
-        ["input", v, p, SWITCHING] => crate::input::serve(hex(v)?, hex(p)?, true, dir, name),
+        ["input", v, p] | ["input", v, p, SWITCHING] => {
+            crate::input::serve(hex(v)?, hex(p)?, dir, name)
+        }
         _ => Err(invalid()),
     }
 }

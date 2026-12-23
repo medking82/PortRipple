@@ -83,7 +83,7 @@ Desktop uses macOS window blur with Liquid Glass where available, Windows Acryli
 
 ## Computers without a desktop
 
-On a server, run `portripple` or `portripple menu` in a terminal. Choose with the arrow keys and Enter, or type a number if the terminal does not support keys. The menu shares devices, pairs computers, connects and switches. It follows the system language. The Linux text console cannot show Chinese, Japanese, Korean, Thai and Hindi and uses English there.
+On a server, run `portripple menu` in a terminal. Choose with the arrow keys and Enter, or type a number if the terminal does not support keys. The menu shares devices, pairs computers, connects and switches. It follows the system language. The Linux text console cannot show Chinese, Japanese, Korean, Thai and Hindi and uses English there.
 
 ## Installation and updates
 
@@ -212,7 +212,7 @@ Experimental. A Linux computer can share a keyboard, a mouse or a wireless recei
 
 1. On Linux open **Devices**, choose **Share device** next to the receiver and pick **Keyboard and mouse**. Pair each Windows computer.
 2. On each Windows computer choose **Use here** and accept the question.
-3. Under **Shared**, choose who uses it, or turn on **Allow switching**. Then tap Right Ctrl or Scroll Lock twice, or hold both mouse buttons for a second, to move to the next computer.
+3. Under **Shared**, choose who uses it. If you turn on **Allow switching**, you can also tap Right Ctrl or Scroll Lock twice, or hold both mouse buttons for a second, to move to the next computer.
 
 ```sh
 portripple share "$HOME/.portripple" desk input 1234 5678  # Linux, IDs from "portripple devices"
@@ -249,7 +249,9 @@ portripple pair invite air-mouse
 portripple usb keep                    # after a restart and after replugging
 ```
 
-`usb on` runs `modprobe usbip-host`, adds the firewall rule, starts `usbipd -D` and runs `usbip bind -b 1-2`. The receiver stops working on Alpine until `portripple usb off 1-2`. Drives and hubs are refused. Plug the receiver into the same port again and the share stays valid. A different port needs a new share. If you have your own nftables rules, allow SSH in them.
+`usb on` runs `modprobe usbip-host`, adds the firewall rule, starts `usbipd -D` and runs `usbip bind -b 1-2`. The receiver stops working on Alpine until `portripple usb off 1-2`. Drives and hubs are refused. Plug the receiver into the same port again and the share stays valid. A different port needs a new share. To use it on Alpine again for good, remove the share. `usb off` alone lasts until the next `usb on` or restart.
+
+If you have your own nftables rules, allow SSH in them and add `iifname != "lo" tcp dport 3240 drop`. Reloading or stopping the nftables service deletes all rules, also the one of PortRipple. `usb keep` puts it back within about two seconds. Without `usb keep`, run `portripple usb on 1-2` again.
 
 **On a diskless system,** the settings and the packages have to be on the boot medium. Set both up once, here for a stick that Alpine mounts at `/media/usb`:
 

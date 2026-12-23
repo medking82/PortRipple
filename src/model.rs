@@ -188,8 +188,12 @@ pub fn devices(grants: &[Row]) -> io::Result<Vec<Row>> {
         #[cfg(not(target_os = "linux"))]
         let bus = None::<String>;
         let (vid, pid) = (format!("{v:04x}"), format!("{p:04x}"));
+        // Security keys and printers have their own kind of share here.
+        let plain = !matches!(kind, Kind::Key | Kind::Printer);
         let shares = |g: &&Row| match &g.spec[..] {
-            [op, port, at, ..] if op == "usbip" && port == "3240" => Some(at) == bus.as_ref(),
+            [op, port, at, pin, ..] if plain && op == "usbip" && port == "3240" => {
+                Some(at) == bus.as_ref() && crate::usbip::ids(pin) == Some((&vid, &pid))
+            }
             [op, v, p, ..] if op == "input" => *v == vid && *p == pid,
             _ => g.spec == spec,
         };
@@ -225,6 +229,8 @@ pub struct Tunnel {
     /// The local port and the bus ID of a USB device that is attached.
     pub attached: Option<(u16, String)>,
     proc: Child,
+    /// The process ends by itself when this closes, also if this one crashes.
+    until: Option<std::process::ChildStdin>,
     status: std::sync::mpsc::Receiver<String>,
     last: std::sync::Arc<std::sync::Mutex<String>>,
 }
@@ -239,7 +245,7 @@ impl Tunnel {
             cmd.creation_flags(0x08000000);
         }
         let endpoint = if kind == Way::Input {
-            cmd.args(["input", host]);
+            cmd.args(["input", host, crate::input::UNTIL_EOF]);
             "Input".to_string()
         } else if kind == Way::Key {
             if !cfg!(target_os = "linux") {
@@ -253,10 +259,15 @@ impl Tunnel {
             format!("127.0.0.1:{n}")
         };
         let mut proc = cmd
-            .stdin(Stdio::null())
+            .stdin(if kind == Way::Input {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
             .spawn()?;
+        let until = proc.stdin.take();
         let (tx, status) = std::sync::mpsc::sync_channel(4);
         let stderr = proc.stderr.take().unwrap();
         let last = std::sync::Arc::<std::sync::Mutex<String>>::default();
@@ -275,6 +286,7 @@ impl Tunnel {
         });
         Ok(Self {
             attached: None,
+            until,
             status,
             last,
             host: host.to_string(),
@@ -298,6 +310,15 @@ impl Drop for Tunnel {
     fn drop(&mut self) {
         if let Some((port, bus)) = self.attached.take() {
             crate::attach::detach(port, &bus);
+        }
+        // It first releases the keys that are down.
+        if self.until.take().is_some() {
+            for _ in 0..60 {
+                if !matches!(self.proc.try_wait(), Ok(None)) {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
         }
         let _ = self.proc.kill();
         let _ = self.proc.wait();

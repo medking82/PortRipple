@@ -6,12 +6,13 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{self, Read},
     os::{fd::AsRawFd, unix::fs::OpenOptionsExt},
-    path::Path,
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 const TICK: Duration = Duration::from_millis(100);
 /// The client answers every second.
 const SILENCE: Duration = Duration::from_secs(6);
+const SETTLE: Duration = Duration::from_secs(5);
 const EVENT: usize = size_of::<libc::input_event>();
 const KEYS: usize = 96;
 
@@ -28,6 +29,7 @@ fn ioctl(file: &File, request: u32, data: &mut [u8]) -> io::Result<()> {
     }
 }
 struct Device {
+    path: PathBuf,
     file: File,
     /// The wheel also reports parts of a step.
     fine: bool,
@@ -94,6 +96,7 @@ fn open(vendor: u16, product: u16) -> io::Result<Vec<Device>> {
             return Err(io::Error::other("Two input devices have this ID."));
         }
         found.push(Device {
+            path,
             file,
             fine: axes[1] & 0b1000 != 0,
             grabbed: false,
@@ -226,13 +229,7 @@ fn release(held: &mut Vec<u16>, out: &mut Vec<u8>) {
     }
 }
 
-pub fn serve(
-    vendor: u16,
-    product: u16,
-    switching: bool,
-    dir: &Path,
-    share: &str,
-) -> io::Result<()> {
+pub fn serve(vendor: u16, product: u16, dir: &Path, share: &str) -> io::Result<()> {
     let mut devices = open(vendor, product)?;
     crate::eprint!("PortRipple/INPUT {vendor:04x}:{product:04x}");
     let me = std::process::id();
@@ -241,7 +238,9 @@ pub fn serve(
     let (mut mine, mut watch) = (false, false);
     let start = Instant::now();
     let (mut checked, mut pinged, mut heard) = (None::<Instant>, None::<Instant>, start);
-    let mut retry = start;
+    // The parts of a receiver appear one after another, so look a bit longer.
+    let (mut retry, mut until) = (start, start + SETTLE);
+    let mut refused = 0;
     loop {
         let now = Instant::now();
         let mut out = vec![];
@@ -249,18 +248,40 @@ pub fn serve(
             checked = Some(now);
             let (active, live) = choice.read();
             let chosen = active == Some(me);
+            let before = (mine, watch);
             // While nobody has the devices, one process looks for the gesture.
             watch = active.is_none() && live.first().is_some_and(|l| l.0 == me);
-            if chosen && !mine {
-                // A key that is down must first come up where it went down.
-                if devices.iter().all(Device::idle)
-                    && devices.iter_mut().all(|d| d.grab(true).is_ok())
-                {
-                    mine = true;
-                    for d in &mut devices {
+            // A key that is down must first come up where it went down.
+            if chosen && !devices.is_empty() && (mine || devices.iter().all(Device::idle)) {
+                let mut taken = true;
+                // Also a part that appeared later.
+                for d in devices.iter_mut().filter(|d| !d.grabbed) {
+                    if d.idle() {
+                        taken &= d.grab(true).is_ok();
                         events(&mut d.file);
                     }
-                    out.extend(message(HERE, 0, 0));
+                }
+                if taken {
+                    refused = 0;
+                    if !mine {
+                        mine = true;
+                        out.extend(message(HERE, 0, 0));
+                    }
+                } else {
+                    // The last user may need a moment. Until then every part
+                    // works here, not only some of them.
+                    refused += 1;
+                    if !mine {
+                        for d in &mut devices {
+                            let _ = d.grab(false);
+                        }
+                    }
+                    if refused > 20 {
+                        choice.write(None)?;
+                        return Err(io::Error::other(
+                            "Another program on the sharing computer keeps this device for itself.",
+                        ));
+                    }
                 }
             } else if !chosen && (mine || devices.iter().any(|d| d.grabbed)) {
                 release(&mut held, &mut out);
@@ -268,10 +289,13 @@ pub fn serve(
                     out.extend(message(AWAY, 0, 0));
                 }
                 mine = false;
-                gesture = Gesture::default();
                 for d in &mut devices {
                     let _ = d.grab(false);
                 }
+            }
+            // Events that nobody watched are missing in the old state.
+            if (mine, watch) != before {
+                gesture = Gesture::default();
             }
         }
         if pinged.is_none_or(|t| now - t >= Duration::from_secs(1)) {
@@ -284,12 +308,16 @@ pub fn serve(
         if now - heard > SILENCE {
             return Err(io::Error::other("The other computer does not answer."));
         }
-        if devices.is_empty() && now >= retry {
+        if now >= retry && (devices.is_empty() || now < until) {
             // Somebody plugged the receiver in again.
             retry = now + Duration::from_millis(500);
-            devices = open(vendor, product).unwrap_or_default();
-            if mine && !devices.iter_mut().all(|d| d.grab(true).is_ok()) {
-                devices.clear();
+            if devices.is_empty() {
+                until = now + SETTLE;
+            }
+            for d in open(vendor, product).unwrap_or_default() {
+                if devices.iter().all(|old| old.path != d.path) {
+                    devices.push(d);
+                }
             }
         }
 
@@ -322,7 +350,9 @@ pub fn serve(
             heard = now;
             if buf[..n as usize].contains(&TAKE) {
                 match choice.read().0 {
-                    Some(other) if other != me && !switching => send(&message(DENIED, 0, 0))?,
+                    Some(other) if other != me && !crate::shares::switching(dir, share) => {
+                        send(&message(DENIED, 0, 0))?
+                    }
                     _ => choice.write(Some(me))?,
                 }
                 checked = None;
@@ -339,20 +369,25 @@ pub fn serve(
                     switch |= gesture.key(e.code, e.value, now);
                 }
             }
-            if mine {
+            if mine && d.grabbed {
                 encode(&list, d.fine, &mut held, &mut out);
             }
         }
-        switch |= gesture.held(now);
+        switch |= (mine || watch) && gesture.held(now);
         if gone {
             devices.clear();
             gesture = Gesture::default();
             release(&mut held, &mut out);
+            // When it returns, it starts like a device that was just chosen.
+            if mine {
+                mine = false;
+                out.extend(message(AWAY, 0, 0));
+            }
         }
         if !out.is_empty() {
             send(&out)?;
         }
-        if switch {
+        if switch && crate::shares::switching(dir, share) {
             choice.next()?;
             checked = None;
         }

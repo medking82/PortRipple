@@ -325,6 +325,14 @@ fn run(args: &[&str]) -> io::Result<()> {
         ["key-auto", hosts, socket] if Path::new(socket).is_absolute() => {
             scheduler::key(hosts, Path::new(socket))
         }
+        // A server that has the package with the desktop app.
+        #[cfg(all(feature = "desktop", target_os = "linux"))]
+        [] if ["WAYLAND_DISPLAY", "WAYLAND_SOCKET", "DISPLAY"]
+            .iter()
+            .all(|name| std::env::var_os(name).is_none_or(|v| v.is_empty())) =>
+        {
+            menu::run()
+        }
         #[cfg(feature = "desktop")]
         [] | ["gui"] => desktop::run(None),
         #[cfg(feature = "desktop")]
@@ -340,7 +348,8 @@ fn run(args: &[&str]) -> io::Result<()> {
         ["usb", rest @ ..] => usbhost::cli(rest),
         ["switching", d, name, "on"] => shares::set_switching(Path::new(d), name, true),
         ["switching", d, name, "off"] => shares::set_switching(Path::new(d), name, false),
-        ["input", host] => input::client(host),
+        ["input", host] => input::client(host, false),
+        ["input", host, input::UNTIL_EOF] => input::client(host, true),
         ["take", hosts @ ..] if !hosts.is_empty() => take::take(hosts),
         ["serve", d, name] => shares::serve(Path::new(d), name),
         ["key-stdio", host] => {

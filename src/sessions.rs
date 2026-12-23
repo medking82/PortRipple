@@ -6,12 +6,24 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub const UNKNOWN: &str = "unknown";
 /// The address of the computer that OpenSSH serves.
 pub fn peer() -> String {
-    std::env::var("SSH_CONNECTION")
-        .ok()
-        .and_then(|s| s.split_whitespace().next()?.parse::<IpAddr>().ok())
-        .map_or_else(|| "local".into(), |p| p.to_string())
+    std::env::var("SSH_CONNECTION").map_or_else(|_| "local".into(), |s| address(&s))
+}
+fn address(connection: &str) -> String {
+    let first = connection.split_whitespace().next().unwrap_or_default();
+    // Link-local addresses name the network interface: fe80::1%eth0
+    let plain = first.split('%').next().unwrap_or_default();
+    plain
+        .parse::<IpAddr>()
+        .map_or_else(|_| UNKNOWN.into(), |p| p.to_string())
+}
+#[test]
+fn computers_have_different_addresses() {
+    assert_eq!(address("192.168.1.9 5 192.168.1.2 22"), "192.168.1.9");
+    assert_eq!(address("fe80::2%eth0 5 fe80::1%eth0 22"), "fe80::2");
+    assert_eq!(address("UNKNOWN 65535 UNKNOWN 65535"), UNKNOWN);
 }
 pub struct Session(PathBuf, Option<File>);
 impl Session {

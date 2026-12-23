@@ -168,7 +168,7 @@ impl Console {
         };
         app.refresh();
         if !cfg!(any(test, feature = "visual-tests")) {
-            motion::respect(ctx);
+            motion::respect();
         }
         app
     }
@@ -951,9 +951,10 @@ impl Console {
         }
         if answer == Some(true) {
             self.error.clear();
+            self.sharing.forget(&link.alias);
             for i in (0..self.tunnels.len()).rev() {
                 if self.tunnels[i].host == link.alias {
-                    sharing::close(self.tunnels.remove(i));
+                    self.close(i);
                 }
             }
             // Ejecting a volume can take seconds.
@@ -1350,7 +1351,7 @@ impl Console {
             for i in (0..self.tunnels.len()).rev() {
                 if !self.tunnels[i].alive() {
                     ended = Some(self.tunnels[i].reason());
-                    sharing::close(self.tunnels.remove(i));
+                    self.close(i);
                 }
             }
             if let Some(reason) = ended {
@@ -1804,14 +1805,14 @@ mod tests {
         };
         app.open_link(&link);
         frame(&mut app, vec![]);
-        assert!(!app.sharing.opening("mouse-alpine"));
+        assert!(!app.sharing.busy("mouse-alpine"));
         // Outside of the window means no.
         for _ in 0..40 {
             frame(&mut app, vec![]);
         }
         click(&mut app, 60., 600.);
         frame(&mut app, vec![]);
-        assert!(!app.sharing.opening("mouse-alpine") && app.tunnels.is_empty());
+        assert!(!app.sharing.busy("mouse-alpine") && app.tunnels.is_empty());
     }
     #[test]
     fn home_removes_only_after_a_question() {

@@ -2,6 +2,7 @@
 //! moves, so a new target in the middle of a movement never makes it jump.
 //! Actions happen on the click and never wait for a movement.
 use eframe::egui::{emath::TSTransform, *};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 /// How long a movement takes, and how much of it swings back. A damping of 1
 /// does not swing.
@@ -39,17 +40,13 @@ impl Spring {
         (self.at - target).abs() < 0.002 && self.speed.abs() < 0.02
     }
 }
-fn off() -> Id {
-    Id::unique("motion-off")
-}
-/// Whether the user asked the system for less movement.
-fn still(ctx: &Context) -> bool {
-    ctx.data(|d| d.get_temp(off())).unwrap_or(false)
-}
+/// Whether the user asked the system for less movement. One value for all
+/// windows, because a new window gets a new context.
+static STILL: AtomicBool = AtomicBool::new(false);
 /// Moves the value of `id` towards `target`. A length of 1 is a whole
 /// movement, whatever it means on the screen. New values start at `from`.
 fn follow(ctx: &Context, id: Id, from: f32, target: f32, feel: Feel, kick: f32) -> f32 {
-    if still(ctx) {
+    if STILL.load(Relaxed) {
         return target;
     }
     let now = ctx.cumulative_frame_nr();
@@ -163,13 +160,8 @@ pub fn unfold(ctx: &Context, layer: LayerId, rect: Rect) {
     ctx.set_transform_layer(layer, TSTransform::new(shift, scale));
 }
 /// Asks the system once whether the user wants less movement.
-pub fn respect(ctx: &Context) {
-    let ctx = ctx.clone();
-    std::thread::spawn(move || {
-        if reduced() {
-            ctx.data_mut(|d| d.insert_temp(off(), true));
-        }
-    });
+pub fn respect() {
+    std::thread::spawn(|| STILL.store(reduced(), Relaxed));
 }
 #[cfg(target_os = "linux")]
 fn reduced() -> bool {

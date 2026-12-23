@@ -52,8 +52,7 @@ jobs:
       - name: Check that the program is static
         run: |
           file "target/$TARGET/release/portripple"
-          ! readelf -l "target/$TARGET/release/portripple" | grep INTERP
-          ! readelf -d "target/$TARGET/release/portripple" | grep NEEDED
+          if readelf -ld "target/$TARGET/release/portripple" | grep -E "INTERP|NEEDED"; then exit 1; fi
       - name: Run it on Alpine
         run: docker run --rm -v "$PWD/target/$TARGET/release:/app:ro" alpine /app/portripple --version
       - uses: actions/upload-artifact@v4

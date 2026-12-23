@@ -16,6 +16,8 @@ pub(super) struct Sharing {
     ask: Option<Link>,
     allowed: BTreeSet<String>,
     opening: Vec<(String, Receiver<io::Result<Tunnel>>)>,
+    /// Connections that still give their device back. They hold the local port.
+    closing: Vec<(String, Receiver<()>)>,
     /// The input share for which the user chooses a computer.
     giving: Option<String>,
 }
@@ -26,8 +28,16 @@ impl Sharing {
     pub fn give(&mut self, share: &str) {
         self.giving = Some(share.to_owned());
     }
-    pub fn opening(&self, alias: &str) -> bool {
-        self.opening.iter().any(|o| o.0 == alias)
+    /// Whether a connection opens or closes at the moment.
+    pub fn busy(&self, alias: &str) -> bool {
+        self.opening.iter().any(|o| o.0 == alias) || self.closing.iter().any(|c| c.0 == alias)
+    }
+    /// Nothing that the user allowed for this pairing stays, and a connection
+    /// that opens now ends at once.
+    pub fn forget(&mut self, alias: &str) {
+        self.allowed.remove(alias);
+        self.opening.retain(|o| o.0 != alias);
+        self.ask.take_if(|link| link.alias == alias);
     }
     #[cfg(feature = "visual-tests")]
     pub fn demo(&mut self, row: Option<Row>, link: Option<Link>) {
@@ -53,10 +63,6 @@ pub(super) fn ready(row: &Row) -> bool {
     let _ = row;
     true
 }
-/// Detaching asks the operating system and can take a moment.
-pub(super) fn close(tunnel: Tunnel) {
-    std::thread::spawn(move || drop(tunnel));
-}
 fn dialog<T>(
     ctx: &Context,
     id: &str,
@@ -77,9 +83,21 @@ fn dialog<T>(
     (modal.inner, close)
 }
 impl Console {
+    /// Detaching asks the operating system and can take a moment.
+    pub(super) fn close(&mut self, i: usize) {
+        let tunnel = self.tunnels.remove(i);
+        let (tx, rx) = mpsc::channel();
+        self.sharing.closing.push((tunnel.host.clone(), rx));
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            drop(tunnel);
+            let _ = tx.send(());
+            ctx.request_repaint();
+        });
+    }
     /// Uses a USB device or a keyboard and mouse of another computer here.
     pub(super) fn use_here(&mut self, link: &Link) {
-        if self.sharing.opening(&link.alias) {
+        if self.sharing.busy(&link.alias) {
             return;
         }
         // The other computer types and clicks here from then on.
@@ -112,10 +130,11 @@ impl Console {
     /// Gives the device to usbipd again after it was plugged in.
     pub(super) fn resume(&mut self, row: &Row) {
         #[cfg(target_os = "linux")]
-        if let Some(bus) = row.spec.get(2).cloned()
+        if let [_, _, bus, pin, ..] = &row.spec[..]
             && self.leave_job.is_none()
         {
-            self.background(move || crate::usbhost::on(&bus));
+            let (bus, pin) = (bus.clone(), pin.clone());
+            self.background(move || crate::usbhost::resume(&bus, &pin));
         }
         let _ = row;
     }
@@ -125,10 +144,9 @@ impl Console {
         if let [kind, port, bus, ..] = &row.spec[..]
             && kind == "usbip"
             && port == "3240"
-            && !self.shared.iter().any(|g| g.spec.get(2) == Some(bus))
         {
-            let bus = bus.clone();
-            self.background(move || crate::usbhost::off(&bus));
+            let (dir, bus) = (self.dir.clone(), bus.clone());
+            self.background(move || crate::usbhost::release(&dir, &bus));
         }
         let _ = row;
     }
@@ -164,6 +182,8 @@ impl Console {
                 Err(e) => self.error = lang::error(&e, self.lang),
             }
         }
+        let over = |rx: &Receiver<()>| rx.try_recv() != Err(mpsc::TryRecvError::Empty);
+        self.sharing.closing.retain(|c| !over(&c.1));
         let mut done = vec![];
         self.sharing.opening.retain(|(_, rx)| match rx.try_recv() {
             Ok(result) => {
