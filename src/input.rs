@@ -1,0 +1,381 @@
+//! One keyboard and mouse for several computers. The computer that shares them
+//! reads the events, and only the chosen computer gets them.
+//!
+//! Every message is 8 bytes: kind, zero, code (16 bits) and value (32 bits).
+//! Codes and values are those of the Linux input system. The client answers a
+//! PING with one byte, and sends TAKE when its user wants the devices.
+use std::{
+    io::{self, Read, Write},
+    path::{Path, PathBuf},
+};
+#[cfg(target_os = "linux")]
+#[path = "input/evdev.rs"]
+mod evdev;
+#[cfg(target_os = "linux")]
+pub use evdev::{check, serve};
+#[cfg(windows)]
+#[path = "input/windows.rs"]
+mod windows;
+
+pub const PING: u8 = 0;
+pub const KEY: u8 = 1;
+pub const MOVE: u8 = 2;
+/// The events come to this computer from now on, or no longer.
+pub const HERE: u8 = 3;
+pub const AWAY: u8 = 4;
+pub const DENIED: u8 = 5;
+/// From the client.
+pub const PONG: u8 = b'P';
+pub const TAKE: u8 = b'T';
+
+pub fn message(kind: u8, code: u16, value: i32) -> [u8; 8] {
+    let (c, v) = (code.to_be_bytes(), value.to_be_bytes());
+    [kind, 0, c[0], c[1], v[0], v[1], v[2], v[3]]
+}
+/// A keyboard, mouse or receiver of this computer.
+pub struct Device {
+    pub id: String,
+    pub name: String,
+}
+/// This list needs no rights, unlike reading the devices.
+pub fn devices() -> Vec<Device> {
+    let text = std::fs::read_to_string("/proc/bus/input/devices").unwrap_or_default();
+    parse(&text)
+}
+fn parse(text: &str) -> Vec<Device> {
+    let mut found: Vec<Device> = vec![];
+    for part in text.split("\n\n") {
+        let line = |mark: &str| part.lines().find_map(|l| l.strip_prefix(mark));
+        let field = |name: &str| {
+            let mut words = line("I: ")?.split_whitespace();
+            words.find_map(|w| w.strip_prefix(name).map(str::to_owned))
+        };
+        let kinds = line("B: EV=").and_then(|v| u32::from_str_radix(v, 16).ok());
+        let kinds = kinds.unwrap_or(0);
+        // USB and Bluetooth devices that move or repeat keys. A power button does neither.
+        let wanted = kinds & 0b100 != 0 || kinds & 0x10_0000 != 0;
+        let (Some(bus), Some(v), Some(p)) = (field("Bus="), field("Vendor="), field("Product="))
+        else {
+            continue;
+        };
+        if !wanted || !matches!(&bus[..], "0003" | "0005") {
+            continue;
+        }
+        let id = format!("{v}:{p}");
+        if found.iter().all(|d| d.id != id) {
+            let name = line("N: Name=").unwrap_or_default().trim_matches('"');
+            found.push(Device {
+                name: crate::printable(name),
+                id,
+            });
+        }
+    }
+    found
+}
+/// Who has the devices of a share: a session, or None for this computer.
+pub struct Choice {
+    file: PathBuf,
+    dir: PathBuf,
+    share: String,
+}
+impl Choice {
+    pub fn new(dir: &Path, share: &str) -> Self {
+        Self {
+            file: dir.join(format!("input-{share}.active")),
+            dir: dir.into(),
+            share: share.into(),
+        }
+    }
+    /// The chosen session, and all of them with the addresses of their clients.
+    pub fn read(&self) -> (Option<u32>, Vec<(u32, String)>) {
+        let live = crate::sessions::live(&self.dir, &self.share);
+        let named = std::fs::read_to_string(&self.file).ok();
+        let named = named.and_then(|s| s.trim().parse().ok());
+        (named.filter(|p| live.iter().any(|l| l.0 == *p)), live)
+    }
+    pub fn write(&self, to: Option<u32>) -> io::Result<()> {
+        let text = to.map_or("local\n".into(), |p| format!("{p}\n"));
+        crate::pair::replace(&self.file, text.as_bytes())
+    }
+    /// This computer, then every connected one in the order they came.
+    #[cfg(target_os = "linux")]
+    fn next(&self) -> io::Result<()> {
+        let (now, live) = self.read();
+        let at = now.and_then(|n| live.iter().position(|l| l.0 == n));
+        self.write(live.get(at.map_or(0, |i| i + 1)).map(|l| l.0))
+    }
+    /// Gives the devices to a connected computer, or to this one ("local").
+    pub fn give(&self, to: &str) -> io::Result<()> {
+        if to == "local" {
+            return self.write(None);
+        }
+        let live = self.read().1;
+        let found = live.iter().rev().find(|l| l.1 == to);
+        let found = found.ok_or_else(|| io::Error::other("That computer is not connected."))?;
+        self.write(Some(found.0))
+    }
+}
+/// What the operating system has to do.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Act {
+    /// A scan code of set 1, and whether it has the prefix E0.
+    Key(u16, bool, bool),
+    /// 0 left, 1 right, 2 middle, 3 back, 4 forward.
+    Button(u8, bool),
+    Move(i32, i32),
+    /// 120 for one step of the wheel.
+    Wheel(i32),
+    Tilt(i32),
+}
+/// Power, sleep and unknown keys have no entry, so nobody can press them.
+fn key(code: u16) -> Option<(u16, bool)> {
+    Some(match code {
+        1..=83 | 86..=88 => (code, false),
+        183..=193 => (code - 183 + 0x64, false),
+        194 => (0x76, false),
+        // OK on a remote control
+        352 => (0x1c, false),
+        _ => {
+            let scan = match code {
+                96 => 0x1c,
+                97 => 0x1d,
+                98 => 0x35,
+                99 => 0x37,
+                100 => 0x38,
+                102 => 0x47,
+                103 => 0x48,
+                104 => 0x49,
+                105 => 0x4b,
+                106 => 0x4d,
+                107 => 0x4f,
+                108 => 0x50,
+                109 => 0x51,
+                110 => 0x52,
+                111 => 0x53,
+                113 => 0x20,
+                114 => 0x2e,
+                115 => 0x30,
+                125 => 0x5b,
+                126 => 0x5c,
+                127 | 139 => 0x5d,
+                140 => 0x21,
+                155 => 0x6c,
+                158 => 0x6a,
+                159 => 0x69,
+                163 => 0x19,
+                164 => 0x22,
+                165 => 0x10,
+                166 => 0x24,
+                172 => 0x32,
+                173 => 0x67,
+                217 => 0x65,
+                _ => return None,
+            };
+            (scan, true)
+        }
+    })
+}
+fn press(code: u16, down: bool) -> Option<Act> {
+    match code {
+        272..=276 => Some(Act::Button((code - 272) as u8, down)),
+        _ => key(code).map(|(scan, extended)| Act::Key(scan, extended, down)),
+    }
+}
+/// Turns messages into actions and knows which keys are down.
+#[derive(Default)]
+pub struct Decoder {
+    held: Vec<u16>,
+    here: bool,
+}
+impl Decoder {
+    /// Releases everything, so no key stays down after a switch or an error.
+    pub fn release(&mut self) -> Vec<Act> {
+        let held = std::mem::take(&mut self.held);
+        held.iter().filter_map(|c| press(*c, false)).collect()
+    }
+    pub fn add(&mut self, m: [u8; 8], out: &mut Vec<Act>) -> io::Result<()> {
+        let code = u16::from_be_bytes([m[2], m[3]]);
+        let value = i32::from_be_bytes([m[4], m[5], m[6], m[7]]);
+        match (m[0], code) {
+            (PING | DENIED, _) => {}
+            (HERE, _) => self.here = true,
+            (AWAY, _) => {
+                self.here = false;
+                out.extend(self.release());
+            }
+            (KEY | MOVE, _) if !self.here => return Err(crate::invalid()),
+            (KEY, _) => {
+                if let Some(act) = press(code, value != 0) {
+                    self.held.retain(|c| *c != code);
+                    if value != 0 {
+                        self.held.push(code);
+                    }
+                    out.push(act);
+                }
+            }
+            (MOVE, 0 | 1) => {
+                let value = value.clamp(-10_000, 10_000);
+                let (x, y) = if code == 0 { (value, 0) } else { (0, value) };
+                // Both directions of one report are one movement.
+                if let Some(Act::Move(a, b)) = out.last_mut() {
+                    (*a, *b) = (a.saturating_add(x), b.saturating_add(y));
+                } else {
+                    out.push(Act::Move(x, y));
+                }
+            }
+            (MOVE, 6 | 8 | 11 | 12) => {
+                let value = value.clamp(-10_000, 10_000);
+                out.push(match code {
+                    6 => Act::Tilt(value * 120),
+                    12 => Act::Tilt(value),
+                    8 => Act::Wheel(value * 120),
+                    _ => Act::Wheel(value),
+                });
+            }
+            (MOVE, _) => {}
+            _ => return Err(crate::invalid()),
+        }
+        Ok(())
+    }
+}
+#[cfg(not(windows))]
+fn inject(_: &[Act]) -> io::Result<()> {
+    Ok(())
+}
+#[cfg(windows)]
+use windows::inject;
+
+/// Lets the keyboard and mouse of another computer control this one.
+pub fn client(host: &str) -> io::Result<()> {
+    if !cfg!(windows) {
+        return Err(io::Error::other(
+            "Only Windows can use the keyboard and mouse of another computer yet.",
+        ));
+    }
+    let mut child = crate::direct(host)?;
+    let mut to = child.stdin.take().ok_or_else(crate::invalid)?;
+    let from = child.stdout.take().ok_or_else(crate::invalid)?;
+    let result = to.write_all(&[TAKE]).and_then(|()| receive(from, to));
+    let _ = child.kill();
+    let _ = child.wait();
+    result
+}
+fn receive(mut from: impl Read + Send + 'static, mut to: impl Write) -> io::Result<()> {
+    use std::sync::mpsc::{RecvTimeoutError::Timeout, sync_channel};
+    let (tx, rx) = sync_channel(64);
+    std::thread::spawn(move || {
+        let mut buf = [0; 4096];
+        while let Ok(n) = from.read(&mut buf) {
+            if n == 0 || tx.send(buf[..n].to_vec()).is_err() {
+                break;
+            }
+        }
+    });
+    let (mut decoder, mut rest, mut acts) = (Decoder::default(), vec![], vec![]);
+    let result = loop {
+        match rx.recv_timeout(std::time::Duration::from_secs(3)) {
+            Ok(bytes) => rest.extend(bytes),
+            // The server says something every second.
+            Err(Timeout) => break Err(io::Error::other("The other computer does not answer.")),
+            Err(_) => break Err(io::Error::other("SSH session failed")),
+        }
+        let whole = rest.len() / 8 * 8;
+        let mut pong = false;
+        let step = rest.drain(..whole).collect::<Vec<u8>>();
+        let step = step.as_chunks::<8>().0.iter().try_for_each(|m| {
+            match m[0] {
+                PING => pong = true,
+                HERE => crate::eprint!("PortRipple/INPUT here"),
+                AWAY => crate::eprint!("PortRipple/INPUT away"),
+                DENIED => crate::eprint!("{}", crate::take::NOT_ALLOWED),
+                _ => {}
+            }
+            decoder.add(*m, &mut acts)
+        });
+        let sent = inject(&acts);
+        acts.clear();
+        let answer = if pong { to.write_all(&[PONG]) } else { Ok(()) };
+        if let Err(e) = step.and(sent).and(answer) {
+            break Err(e);
+        }
+    };
+    let _ = inject(&decoder.release());
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn decode(d: &mut Decoder, messages: &[[u8; 8]]) -> io::Result<Vec<Act>> {
+        let mut out = vec![];
+        for m in messages {
+            d.add(*m, &mut out)?;
+        }
+        Ok(out)
+    }
+    #[test]
+    fn a_report_becomes_one_movement() {
+        let mut d = Decoder::default();
+        let report = [
+            message(HERE, 0, 0),
+            message(MOVE, 0, 5),
+            message(MOVE, 1, -3),
+            message(MOVE, 11, 120),
+            message(MOVE, 6, -1),
+            message(KEY, 272, 1),
+        ];
+        assert_eq!(
+            decode(&mut d, &report).unwrap(),
+            [
+                Act::Move(5, -3),
+                Act::Wheel(120),
+                Act::Tilt(-120),
+                Act::Button(0, true)
+            ]
+        );
+    }
+    #[test]
+    fn nothing_stays_down_after_a_switch() {
+        let mut d = Decoder::default();
+        // Left Shift, A twice as a repeating key, then Right Ctrl.
+        let keys = [(42, 1), (30, 1), (30, 2), (97, 1), (30, 0)];
+        let mut all = vec![message(HERE, 0, 0)];
+        all.extend(keys.map(|(c, v)| message(KEY, c, v)));
+        assert_eq!(decode(&mut d, &all).unwrap().len(), 5);
+        assert_eq!(
+            decode(&mut d, &[message(AWAY, 0, 0)]).unwrap(),
+            [Act::Key(42, false, false), Act::Key(0x1d, true, false)]
+        );
+        assert!(d.release().is_empty());
+        // Events for another computer are an error, not input.
+        assert!(decode(&mut d, &[message(KEY, 30, 1)]).is_err());
+        assert!(decode(&mut d, &[message(9, 0, 0)]).is_err());
+    }
+    #[test]
+    fn power_keys_cannot_be_pressed() {
+        // KEY_POWER, KEY_SLEEP, KEY_WAKEUP, KEY_SUSPEND
+        for code in [116, 142, 143, 205, 0, 84, 600] {
+            assert_eq!(press(code, true), None, "{code}");
+        }
+    }
+    #[test]
+    fn lists_keyboards_and_mice_once() {
+        let text = "I: Bus=0003 Vendor=0627 Product=0001 Version=0111\nN: Name=\"Fly Mouse\"\nB: EV=120013\n\n\
+            I: Bus=0003 Vendor=0627 Product=0001 Version=0111\nN: Name=\"Fly Mouse Consumer\"\nB: EV=17\n\n\
+            I: Bus=0019 Vendor=0000 Product=0001 Version=0000\nN: Name=\"Power Button\"\nB: EV=3\n\n\
+            I: Bus=0003 Vendor=046d Product=c52b Version=0111\nN: Name=\"Receiver\"\nB: EV=17\n";
+        let found = parse(text);
+        let found: Vec<_> = found.iter().map(|d| (&d.id[..], &d.name[..])).collect();
+        assert_eq!(
+            found,
+            [("0627:0001", "Fly Mouse"), ("046d:c52b", "Receiver")]
+        );
+    }
+    #[test]
+    fn a_silent_or_closed_connection_ends() {
+        let input = [message(HERE, 0, 0), message(PING, 0, 0)].concat();
+        let mut sent = vec![];
+        assert!(receive(io::Cursor::new(input), &mut sent).is_err());
+        assert_eq!(sent, [PONG]);
+    }
+}

@@ -1,5 +1,5 @@
-use super::lang::{self, Lang};
-use crate::{invalid, port, shares};
+use crate::lang::{self, Lang};
+use crate::{invalid, pair::Kind as Way, port, shares};
 use nusb::MaybeFuture;
 use std::{
     fs, io,
@@ -113,6 +113,9 @@ pub fn grants(dir: &Path) -> io::Result<Vec<Row>> {
                 (Kind::Usb, format!("USB/IP    {bus}    127.0.0.1:{p}"))
             }
             ["fido", v, p] => (Kind::Key, format!("FIDO2    {v}:{p}")),
+            ["input", v, p] | ["input", v, p, shares::SWITCHING] => {
+                (Kind::Mouse, format!("Input    {v}:{p}"))
+            }
             _ => {
                 rows.push(unreadable(content));
                 continue;
@@ -204,12 +207,14 @@ pub struct Tunnel {
     pub host: String,
     pub label: String,
     pub endpoint: String,
+    /// The local port and the bus ID of a USB device that is attached.
+    pub attached: Option<(u16, String)>,
     proc: Child,
     status: std::sync::mpsc::Receiver<String>,
     last: std::sync::Arc<std::sync::Mutex<String>>,
 }
 impl Tunnel {
-    pub fn start(host: &str, p: &str, key: bool, language: Lang) -> io::Result<Self> {
+    pub fn start(host: &str, p: &str, kind: Way, language: Lang) -> io::Result<Self> {
         crate::scheduler::Pool::new(host)
             .map_err(|_| io::Error::other(lang::BADALIAS[language.0]))?;
         let mut cmd = Command::new(std::env::current_exe()?);
@@ -218,7 +223,10 @@ impl Tunnel {
             use std::os::windows::process::CommandExt;
             cmd.creation_flags(0x08000000);
         }
-        let endpoint = if key {
+        let endpoint = if kind == Way::Input {
+            cmd.args(["input", host]);
+            "Input".to_string()
+        } else if kind == Way::Key {
             if !cfg!(target_os = "linux") {
                 return Err(io::Error::other(lang::LINUX[language.0]));
             }
@@ -251,6 +259,7 @@ impl Tunnel {
             }
         });
         Ok(Self {
+            attached: None,
             status,
             last,
             host: host.to_string(),
@@ -272,6 +281,9 @@ impl Tunnel {
 }
 impl Drop for Tunnel {
     fn drop(&mut self) {
+        if let Some((port, bus)) = self.attached.take() {
+            crate::attach::detach(port, &bus);
+        }
         let _ = self.proc.kill();
         let _ = self.proc.wait();
     }

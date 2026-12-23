@@ -159,12 +159,10 @@ pub fn summary(spec: &str) -> Option<String> {
         if active == spec { "" } else { " (paused)" }
     ))
 }
-#[cfg(feature = "desktop")]
 pub fn detail(spec: &str) -> io::Result<(bool, PathBuf)> {
     decode(spec).map(|(rw, root)| (rw, root.path))
 }
 
-#[cfg(feature = "desktop")]
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Volume {
     Online,
@@ -172,7 +170,6 @@ pub enum Volume {
     Verify,
     Paused,
 }
-#[cfg(feature = "desktop")]
 pub fn volume(spec: &str) -> Volume {
     if spec.starts_with("paused ") {
         return Volume::Paused;
@@ -769,7 +766,6 @@ fn take(host: &str) -> Option<Link> {
     found
 }
 /// Closes the sessions that wait for the next request.
-#[cfg(feature = "desktop")]
 pub fn close_idle(host: &str) {
     let idle = pool().idle.remove(host).unwrap_or_default();
     idle.into_iter().for_each(Link::close);

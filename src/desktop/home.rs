@@ -92,6 +92,7 @@ pub(super) fn describe(row: &Row, l: usize) -> String {
     match row.spec.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["ipp", port, ..] => format!("{}    {port}", lang::PRINTER[l]),
         ["usbip", _, bus, ..] => format!("{}    {bus}", lang::USB_DEVICE[l]),
+        ["input", v, p, ..] => format!("{}    {v}:{p}", lang::INPUT[l]),
         ["fido", v, p] => format!("{}    {v}:{p}", lang::SECURITY_KEY[l]),
         _ => row.detail.clone(),
     }
@@ -127,6 +128,7 @@ impl Console {
                 pair::Kind::Usb => (Kind::Usb, lang::USB_DEVICE[l]),
                 pair::Kind::Key => (Kind::Key, lang::SECURITY_KEY[l]),
                 pair::Kind::Folder => (Kind::Drive, lang::FILES[l]),
+                pair::Kind::Input => (Kind::Mouse, lang::INPUT[l]),
             };
             let running = tunnel(&link.alias);
             let key = self.live.remote.iter().any(|k| k.0 == link.alias && k.2);
@@ -201,8 +203,7 @@ impl Console {
             self.browse(&link.alias);
             return;
         }
-        let key = link.kind == pair::Kind::Key;
-        match Tunnel::start(&link.alias, &link.port.to_string(), key, self.lang) {
+        match Tunnel::start(&link.alias, &link.port.to_string(), link.kind, self.lang) {
             Ok(t) => {
                 self.tunnels.push(t);
                 self.navigate(Page::Client);

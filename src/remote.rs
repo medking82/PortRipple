@@ -69,7 +69,6 @@ pub fn run(host: &str) -> io::Result<ExitStatus> {
     result
 }
 
-#[cfg(any(feature = "desktop", test))]
 pub fn keys(dir: &Path) -> Vec<(String, String, bool)> {
     let mut keys = vec![];
     for item in std::fs::read_dir(dir).into_iter().flatten().flatten() {

@@ -146,6 +146,7 @@ pub enum Kind {
     Usb,
     Key,
     Folder,
+    Input,
 }
 impl Kind {
     fn parse(text: &str) -> io::Result<Self> {
@@ -154,15 +155,17 @@ impl Kind {
             "usbip" => Self::Usb,
             "fido" => Self::Key,
             "storage" => Self::Folder,
+            "input" => Self::Input,
             _ => return Err(err(WRONG_CODE)),
         })
     }
-    fn name(self) -> &'static str {
+    pub fn name(self) -> &'static str {
         match self {
             Self::Printer => "ipp",
             Self::Usb => "usbip",
             Self::Key => "fido",
             Self::Folder => "storage",
+            Self::Input => "input",
         }
     }
 }
@@ -257,7 +260,7 @@ fn computer() -> String {
     let name = name.trim_matches('-');
     if name.is_empty() { "computer" } else { name }.to_owned()
 }
-fn ssh_folder() -> io::Result<PathBuf> {
+pub(crate) fn ssh_folder() -> io::Result<PathBuf> {
     let home = std::env::home_dir().filter(|h| h.is_absolute());
     Ok(home
         .ok_or_else(|| err("Missing home directory"))?
@@ -330,7 +333,7 @@ fn server_port(etc: &Path) -> u16 {
 }
 /// The program that OpenSSH starts. An AppImage runs from a temporary mount, so
 /// use the file itself.
-fn program() -> io::Result<PathBuf> {
+pub(crate) fn program() -> io::Result<PathBuf> {
     let path = match std::env::var_os("APPIMAGE") {
         Some(image) if cfg!(target_os = "linux") => PathBuf::from(image),
         _ => std::env::current_exe()?,
@@ -344,7 +347,7 @@ fn program() -> io::Result<PathBuf> {
     Ok(path)
 }
 /// A path as the shell of the SSH server reads it, inside `command="..."`.
-fn quoted(path: &Path) -> io::Result<String> {
+pub(crate) fn quoted(path: &Path) -> io::Result<String> {
     // Between double quotes, cmd still replaces %NAME%.
     #[cfg(windows)]
     let (bad, mark) = (['"', '%', '\n', '\r'], r#"\""#);
@@ -558,6 +561,10 @@ fn reachable(host: &str, port: u16) -> bool {
         .flatten()
         .any(|to| TcpStream::connect_timeout(&to, Duration::from_secs(3)).is_ok())
 }
+/// Whether this can be a code. It connects to nothing.
+pub fn check(code: &str) -> io::Result<()> {
+    Code::parse(code).map(drop)
+}
 /// Takes a code and prepares this computer to use the share.
 pub fn join(code: &str) -> io::Result<Link> {
     let code = Code::parse(code)?;
@@ -769,20 +776,18 @@ fn links_in(ssh: &Path) -> Vec<Link> {
     links.sort_by(|a, b| a.alias.cmp(&b.alias));
     links
 }
-#[cfg(feature = "desktop")]
 pub fn links() -> Vec<Link> {
     ssh_folder().map(|ssh| links_in(&ssh)).unwrap_or_default()
 }
 
 /// Ends the use of a share of another computer. An entry that was set up by
 /// hand only leaves the list, because its SSH settings belong to the user.
-#[cfg(feature = "desktop")]
 pub fn forget(dir: &Path, host: &str) -> io::Result<()> {
+    #[cfg(feature = "desktop")]
     crate::mount::stop(host)?;
     crate::storage::close_idle(host);
     forget_in(&ssh_folder()?, dir, host)
 }
-#[cfg(feature = "desktop")]
 fn forget_in(ssh: &Path, dir: &Path, host: &str) -> io::Result<()> {
     alias(host)?;
     let folder = ssh.join(FOLDER);

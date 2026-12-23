@@ -1,8 +1,13 @@
 //! CLI and stdio MCP share a single allowlist. No subprocess command strings.
+#[cfg(feature = "desktop")]
+use crate::desktop::update;
 use crate::{
-    desktop::{model, update},
+    attach, input,
+    lang::Lang,
+    model::{self, Tunnel},
+    pair,
     scheduler::Pool,
-    sessions, shares,
+    sessions, shares, take,
 };
 use serde_json::{Map, Value, json};
 use std::{
@@ -140,6 +145,17 @@ fn report(base: &Path, cmd: &str) -> io::Result<Value> {
     let mut result = json!({"version":VERSION,"platform":std::env::consts::OS,"arch":std::env::consts::ARCH,
     "shares":grants.iter().map(|g|json!({"name":g.title,"endpoint":g.detail})).collect::<Vec<_>>(),
     "clients":sessions::clients(base)});
+    let given = |g: &model::Row| {
+        let name = g
+            .grant
+            .as_ref()
+            .filter(|_| g.spec.first().is_some_and(|s| s == "input"))?;
+        let (now, live) = input::Choice::new(base, name).read();
+        let peers: Vec<_> = live.iter().map(|l| &l.1).collect();
+        let user = live.iter().find(|l| Some(l.0) == now).map(|l| &l.1[..]);
+        Some(json!({"name":name,"used_by":user.unwrap_or("local"),"connected":peers}))
+    };
+    result["input_shares"] = json!(grants.iter().filter_map(given).collect::<Vec<_>>());
     #[cfg(target_os = "linux")]
     {
         result["remote_keys"] = json!(
@@ -155,7 +171,26 @@ fn report(base: &Path, cmd: &str) -> io::Result<Value> {
         let rows = model::devices(&grants)?;
         result["devices"]=json!(rows.iter().map(|r|json!({"name":r.title,"kind":format!("{:?}",r.kind),"detail":r.detail,"share":r.grant})).collect::<Vec<_>>());
     }
+    if cmd == "devices" {
+        let inputs = input::devices();
+        result["input_devices"] = json!(
+            inputs
+                .iter()
+                .map(|d| json!({"id":d.id,"name":d.name}))
+                .collect::<Vec<_>>()
+        );
+        #[cfg(target_os = "linux")]
+        {
+            let usb = crate::usbhost::list().unwrap_or_default();
+            result["usb"] = json!(
+                usb.iter()
+                    .map(|d| json!({"bus_id":d.bus,"id":d.id,"name":d.name,"ready":d.ready}))
+                    .collect::<Vec<_>>()
+            );
+        }
+    }
     if cmd == "doctor" {
+        result["usbip_client"] = json!(attach::program());
         result["ssh_found"] =
             json!(
                 std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|p| p
@@ -202,7 +237,7 @@ const OPS: &[Op] = &[
     ),
     Op(
         "configure",
-        "Create a local grant. Set spec to fido VID PID, ipp PORT, or usbip PORT BUS_ID. SSH pairing is separate",
+        "Create a local grant. Set spec to fido VID PID, ipp PORT, usbip PORT BUS_ID, or input VID PID (Linux keyboard and mouse for several computers). SSH pairing is separate",
         &["name", "spec"],
         true,
     ),
@@ -210,6 +245,67 @@ const OPS: &[Op] = &[
         "revoke",
         "Remove a local grant for new sessions",
         &["name"],
+        true,
+    ),
+    Op(
+        "switching",
+        "Set state to on or off: whether paired computers may take a USB/IP or input grant from each other",
+        &["name", "state"],
+        true,
+    ),
+    Op(
+        "give",
+        "Choose who uses an input grant. Set to to local or to a connected address from status",
+        &["name", "to"],
+        true,
+    ),
+    #[cfg(target_os = "linux")]
+    Op(
+        "usb",
+        "Set state to on to give a USB device to usbipd, or off to return it to this computer. Needs administrator rights and blocks port 3240 for other computers",
+        &["bus_id", "state"],
+        true,
+    ),
+    Op(
+        "invite",
+        "Make a pairing code for a grant. It works once, for ten minutes. Give it only to the user",
+        &["name"],
+        true,
+    ),
+    Op(
+        "join",
+        "Pair this computer with a code from the computer that shares",
+        &["code"],
+        true,
+    ),
+    Op(
+        "links",
+        "List the shares of other computers that this one is paired with",
+        &[],
+        false,
+    ),
+    Op(
+        "forget",
+        "End the pairing with a share of another computer",
+        &["alias"],
+        true,
+    ),
+    Op(
+        "take",
+        "Move USB devices or a keyboard and mouse from another computer to this one. Set aliases to comma-separated SSH aliases. All of them move, or none",
+        &["aliases"],
+        true,
+    ),
+    Op(
+        "connect",
+        "Use a paired share while this MCP server runs. A USB device is attached with the installed USB/IP client. An input share lets the other computer control the keyboard and pointer here",
+        &["alias"],
+        true,
+    ),
+    Op(
+        "disconnect",
+        "End a connection that this MCP server started",
+        &["alias"],
         true,
     ),
     Op(
@@ -224,6 +320,7 @@ const OPS: &[Op] = &[
         &[],
         true,
     ),
+    #[cfg(feature = "desktop")]
     Op(
         "update",
         "Check signed desktop updates. Applying opens an installer or replaces the running AppImage",
@@ -231,7 +328,25 @@ const OPS: &[Op] = &[
         true,
     ),
 ];
-fn execute(op: &Op, args: &JsonObject, allow: bool) -> io::Result<Value> {
+fn link(alias: &str) -> io::Result<pair::Link> {
+    let found = pair::links().into_iter().find(|l| l.alias == alias);
+    found.ok_or_else(|| io::Error::other("Not paired with this alias. See links"))
+}
+fn state(text: &str) -> io::Result<bool> {
+    match text {
+        "on" => Ok(true),
+        "off" => Ok(false),
+        _ => Err(bad()),
+    }
+}
+/// `open` holds the connections of an MCP server. A command ends at once and
+/// has none.
+fn execute(
+    op: &Op,
+    args: &JsonObject,
+    allow: bool,
+    mut open: Option<&mut Vec<Tunnel>>,
+) -> io::Result<Value> {
     let apply = match args.get("confirm") {
         None => false,
         Some(Value::Bool(v)) if op.3 && allow => *v,
@@ -285,7 +400,132 @@ fn execute(op: &Op, args: &JsonObject, allow: bool) -> io::Result<Value> {
             }
             json!({"grant":name})
         }
+        "switching" => {
+            let (name, on) = (get("name")?, state(get("state")?)?);
+            let grants = model::grants(&base)?;
+            let grant = grants.iter().find(|g| g.grant.as_deref() == Some(name));
+            let grant = grant.ok_or_else(|| io::Error::other("Unknown grant"))?;
+            if !matches!(grant.spec.first().map(|s| &s[..]), Some("usbip" | "input")) {
+                return Err(io::Error::other(
+                    "Only a USB device or an input device can be switched.",
+                ));
+            }
+            if apply {
+                shares::set_switching(&base, name, on)?;
+            }
+            json!({"grant":name,"switching":on})
+        }
+        "give" => {
+            let (name, to) = (get("name")?, get("to")?);
+            let grants = model::grants(&base)?;
+            let input = |g: &model::Row| g.spec.first().is_some_and(|s| s == "input");
+            if !grants
+                .iter()
+                .any(|g| g.grant.as_deref() == Some(name) && input(g))
+            {
+                return Err(io::Error::other("Unknown input grant"));
+            }
+            if apply {
+                input::Choice::new(&base, name).give(to)?;
+            }
+            json!({"grant":name,"used_by":to})
+        }
+        #[cfg(target_os = "linux")]
+        "usb" => {
+            let (bus, on) = (get("bus_id")?, state(get("state")?)?);
+            let found = crate::usbhost::list()?.into_iter().find(|d| d.bus == bus);
+            let found = found.ok_or_else(|| io::Error::other("No USB device at this bus ID"))?;
+            if apply {
+                if on {
+                    crate::usbhost::on(bus)?;
+                } else {
+                    crate::usbhost::off(bus)?;
+                }
+            }
+            json!({"bus_id":bus,"name":found.name,"ready":if apply { on } else { found.ready }})
+        }
+        "invite" => {
+            let name = get("name")?;
+            if !model::grants(&base)?
+                .iter()
+                .any(|g| g.grant.as_deref() == Some(name))
+            {
+                return Err(io::Error::other("Unknown grant"));
+            }
+            let mut data = json!({"grant":name});
+            if apply {
+                data["code"] = json!(pair::invite(&base, name)?);
+            }
+            data
+        }
+        "join" => {
+            let code = get("code")?;
+            pair::check(code)?;
+            if apply {
+                describe(&pair::join(code)?, false)
+            } else {
+                json!({})
+            }
+        }
+        "links" => {
+            let mut running = |alias: &str| match &mut open {
+                Some(list) => list.iter_mut().any(|t| t.host == alias && t.alive()),
+                None => false,
+            };
+            let links = pair::links();
+            let links: Vec<_> = links
+                .iter()
+                .map(|l| describe(l, running(&l.alias)))
+                .collect();
+            json!({"links":links})
+        }
+        "forget" => {
+            let alias = get("alias")?;
+            link(alias)?;
+            if apply {
+                if let Some(list) = &mut open {
+                    list.retain(|t| t.host != alias);
+                }
+                pair::forget(&base, alias)?;
+            }
+            json!({"alias":alias})
+        }
+        "take" => {
+            let hosts: Vec<_> = get("aliases")?.split(',').map(str::trim).collect();
+            for host in &hosts {
+                crate::alias(host).map_err(|_| bad())?;
+            }
+            if apply {
+                take::take(&hosts)?;
+            }
+            json!({"aliases":hosts})
+        }
+        "connect" => {
+            let link = link(get("alias")?)?;
+            let list = open.ok_or_else(|| {
+                io::Error::other("Only the MCP server and the apps keep connections open. Use client, key or input")
+            })?;
+            if apply {
+                list.retain_mut(Tunnel::alive);
+                if !list.iter().any(|t| t.host == link.alias) {
+                    list.push(attach::open(&link, Lang(2))?);
+                }
+            }
+            describe(&link, apply)
+        }
+        "disconnect" => {
+            let alias = get("alias")?;
+            let list = open.ok_or_else(bad)?;
+            if !list.iter().any(|t| t.host == alias) {
+                return Err(io::Error::other("This MCP server has no such connection"));
+            }
+            if apply {
+                list.retain(|t| t.host != alias);
+            }
+            json!({"alias":alias})
+        }
         "install" | "rollback" => install(&base, op.0 == "rollback", apply)?,
+        #[cfg(feature = "desktop")]
         "update" => update::agent_update(apply)?,
         _ => return Err(bad()),
     };
@@ -293,6 +533,10 @@ fn execute(op: &Op, args: &JsonObject, allow: bool) -> io::Result<Value> {
         data["mode"] = json!(if apply { "apply" } else { "preview" });
     }
     Ok(data)
+}
+fn describe(link: &pair::Link, connected: bool) -> Value {
+    json!({"alias":link.alias,"share":link.share,"computer":link.computer,
+        "kind":link.kind.name(),"port":link.port,"connected":connected})
 }
 fn message(e: io::Error) -> String {
     let text = e.to_string();
@@ -332,7 +576,7 @@ fn command(args: &[&str]) -> io::Result<Value> {
     if apply {
         input.insert("confirm".into(), json!(true));
     }
-    execute(op, &input, true)
+    execute(op, &input, true, None)
 }
 pub fn cli(args: &[&str]) -> io::Result<()> {
     match command(args) {
@@ -360,6 +604,8 @@ type Failure = (i32, String, Option<Value>);
 struct Server {
     write: bool,
     ready: bool,
+    /// They end with the server.
+    open: Vec<Tunnel>,
 }
 impl Server {
     /// The response to one message, or None for notifications and noise.
@@ -456,7 +702,7 @@ impl Server {
         };
         OPS.iter().map(tool).collect()
     }
-    fn call(&self, params: &Value) -> Result<Value, Failure> {
+    fn call(&mut self, params: &Value) -> Result<Value, Failure> {
         let invalid = |detail: &str| {
             let text = "invalid parameters for tools/call".into();
             (-32602, text, Some(json!({"detail":detail})))
@@ -474,7 +720,7 @@ impl Server {
             .iter()
             .find(|o| name.strip_prefix("portripple_") == Some(o.0))
             .ok_or_else(|| (-32602, "Unknown tool".into(), None))?;
-        let (value, failed) = match execute(op, args, self.write) {
+        let (value, failed) = match execute(op, args, self.write, Some(&mut self.open)) {
             Ok(value) => (value, false),
             Err(e) => (json!({"error":message(e)}), true),
         };
@@ -490,6 +736,7 @@ pub fn serve(write: bool) -> io::Result<()> {
     let mut server = Server {
         write,
         ready: false,
+        open: vec![],
     };
     let (mut input, mut out) = (io::stdin().lock(), io::stdout().lock());
     let mut line = vec![];

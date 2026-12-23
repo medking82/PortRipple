@@ -8,17 +8,17 @@ mod glass;
 #[cfg(target_os = "linux")]
 mod gnome;
 mod home;
-mod lang;
 mod live;
-#[cfg(target_os = "linux")]
-mod tray;
-use lang::{Lang, NAMES};
-pub(crate) mod model;
 mod paint;
 mod pairing;
-use crate::shares;
+#[cfg(target_os = "linux")]
+mod tray;
+use crate::{
+    lang::{self, Lang, NAMES},
+    model::{self, Kind, Row, Tunnel},
+    shares,
+};
 use eframe::egui::*;
-use model::{Kind, Row, Tunnel};
 use paint::*;
 use std::{
     fs, io,
@@ -908,7 +908,11 @@ impl Console {
             match Tunnel::start(
                 self.host.trim(),
                 self.local_port.trim(),
-                self.key,
+                if self.key {
+                    crate::pair::Kind::Key
+                } else {
+                    crate::pair::Kind::Printer
+                },
                 self.lang,
             ) {
                 Ok(t) => {

@@ -1,0 +1,326 @@
+//! Prepares USB devices of this Linux computer for USB/IP: the kernel module,
+//! a firewall rule, usbipd and `usbip bind`. usbipd listens on every address,
+//! so it starts only after the rule that keeps other computers out.
+use crate::usbip;
+use std::{
+    fs,
+    io::{self, Write},
+    net::{Ipv4Addr, TcpStream},
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    thread,
+    time::Duration,
+};
+pub const PORT: u16 = 3240;
+const DEVICES: &str = "/sys/bus/usb/devices";
+const RULE: &str = "table inet portripple {}
+delete table inet portripple
+table inet portripple {
+	chain input {
+		type filter hook input priority -10; policy accept;
+		iifname != \"lo\" tcp dport 3240 drop
+	}
+}
+";
+pub struct Device {
+    pub bus: String,
+    pub id: String,
+    pub name: String,
+    /// usbipd offers it. It does not work on this computer meanwhile.
+    pub ready: bool,
+}
+fn err(text: String) -> io::Error {
+    io::Error::other(text)
+}
+fn attr(bus: &str, name: &str) -> Option<String> {
+    let text = fs::read_to_string(Path::new(DEVICES).join(bus).join(name)).ok()?;
+    Some(text.trim().to_owned())
+}
+fn valid(bus: &str) -> io::Result<()> {
+    let good = |b: u8| b.is_ascii_digit() || b == b'-' || b == b'.';
+    if bus.is_empty() || bus.len() > 31 || !bus.bytes().all(good) || bus.starts_with(['-', '.']) {
+        return Err(crate::invalid());
+    }
+    Ok(())
+}
+fn driver(bus: &str) -> Option<String> {
+    let link = fs::read_link(Path::new(DEVICES).join(bus).join("driver")).ok()?;
+    Some(link.file_name()?.to_str()?.to_owned())
+}
+/// The class of the device and of each interface.
+fn classes(bus: &str) -> Vec<String> {
+    let mut found: Vec<_> = attr(bus, "bDeviceClass").into_iter().collect();
+    for entry in fs::read_dir(DEVICES).into_iter().flatten().flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.split_once(':').is_some_and(|(front, _)| front == bus) {
+            found.extend(attr(&name, "bInterfaceClass"));
+        }
+    }
+    found
+}
+pub fn list() -> io::Result<Vec<Device>> {
+    let mut found = vec![];
+    for entry in fs::read_dir(DEVICES)?.flatten() {
+        let bus = entry.file_name().to_string_lossy().into_owned();
+        // Interfaces have a colon, and hubs stay with this computer.
+        if valid(&bus).is_err() || attr(&bus, "bDeviceClass").as_deref() == Some("09") {
+            continue;
+        }
+        let (Some(vendor), Some(product)) = (attr(&bus, "idVendor"), attr(&bus, "idProduct"))
+        else {
+            continue;
+        };
+        let id = format!("{vendor}:{product}");
+        let name = attr(&bus, "product").filter(|n| !n.is_empty());
+        found.push(Device {
+            name: crate::printable(&name.unwrap_or_else(|| format!("USB {id}"))),
+            ready: driver(&bus).as_deref() == Some("usbip-host"),
+            id,
+            bus,
+        });
+    }
+    found.sort_by(|a, b| a.bus.cmp(&b.bus));
+    Ok(found)
+}
+fn run(program: &str, args: &[&str], input: &str) -> io::Result<()> {
+    // Cron and SSH commands often have a short PATH.
+    let path = std::env::var("PATH").unwrap_or_default();
+    let mut child = Command::new(program)
+        .args(args)
+        .env("PATH", format!("{path}:/usr/sbin:/sbin:/usr/bin:/bin"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| match e.kind() {
+            io::ErrorKind::NotFound => err(match program {
+                "nft" => "Install nftables. It keeps other computers away from usbipd.".into(),
+                "usbip" | "usbipd" => "Install the USB/IP tools: linux-tools-usbip on Alpine, usbip or linux-tools on others.".into(),
+                _ => format!("{program} is missing."),
+            }),
+            _ => e,
+        })?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(input.as_bytes());
+    }
+    let out = child.wait_with_output()?;
+    if out.status.success() {
+        return Ok(());
+    }
+    let text = String::from_utf8_lossy(&out.stderr);
+    Err(err(format!("{program}: {}", crate::printable(text.trim()))))
+}
+fn listening() -> bool {
+    TcpStream::connect_timeout(&(Ipv4Addr::LOCALHOST, PORT).into(), Duration::from_secs(1)).is_ok()
+}
+fn start() -> io::Result<()> {
+    run("modprobe", &["usbip-host"], "")?;
+    run("nft", &["-f", "-"], RULE)?;
+    if !listening() {
+        run("usbipd", &["-D"], "")?;
+        let ready = (0..20).any(|_| {
+            thread::sleep(Duration::from_millis(100));
+            listening()
+        });
+        if !ready {
+            return Err(err("usbipd does not answer on 127.0.0.1:3240.".into()));
+        }
+    }
+    Ok(())
+}
+fn administrator() -> bool {
+    // SAFETY: geteuid has no preconditions.
+    unsafe { libc::geteuid() == 0 }
+}
+/// Runs `usb on|off BUS` with the rights it needs. The desktop asks the user.
+fn elevated(way: &str, bus: &str) -> io::Result<()> {
+    let window = ["WAYLAND_DISPLAY", "DISPLAY"];
+    if !window.iter().any(|name| std::env::var_os(name).is_some()) {
+        return Err(err("Run this as root. It changes USB drivers.".into()));
+    }
+    let program = crate::pair::program()?;
+    let program = program.to_str().ok_or_else(crate::invalid)?;
+    run("pkexec", &[program, "usb", way, bus], "")
+}
+/// Gives the device to usbipd.
+pub fn on(bus: &str) -> io::Result<()> {
+    valid(bus)?;
+    if driver(bus).is_none() {
+        return Err(err(format!("No USB device at {bus}.")));
+    }
+    // A mounted drive that disappears loses data. Folders have their own share.
+    if classes(bus).iter().any(|c| c == "08" || c == "09") {
+        return Err(err("Drives and hubs cannot be shared this way.".into()));
+    }
+    if !administrator() {
+        return elevated("on", bus);
+    }
+    start()?;
+    if driver(bus).as_deref() != Some("usbip-host") {
+        run("usbip", &["bind", "-b", bus], "")?;
+    }
+    Ok(())
+}
+/// Gives the device back to this computer.
+pub fn off(bus: &str) -> io::Result<()> {
+    valid(bus)?;
+    if driver(bus).as_deref() != Some("usbip-host") {
+        return Ok(());
+    }
+    if !administrator() {
+        return elevated("off", bus);
+    }
+    run("usbip", &["unbind", "-b", bus], "")
+}
+/// The fingerprint of a grant, from what the kernel knows about the device.
+fn fingerprint(bus: &str) -> Option<String> {
+    let speed = match attr(bus, "speed")?.as_str() {
+        "1.5" => 1,
+        "12" => 2,
+        "480" => 3,
+        "5000" => 5,
+        "10000" => 6,
+        _ => return None,
+    };
+    let hex = |name| attr(bus, name);
+    let number = |name| hex(name)?.parse::<u8>().ok();
+    Some(usbip::text(&[
+        format!("{speed:08x}"),
+        hex("idVendor")?,
+        hex("idProduct")?,
+        hex("bcdDevice")?,
+        hex("bDeviceClass")?,
+        hex("bDeviceSubClass")?,
+        hex("bDeviceProtocol")?,
+        format!("{:02x}", number("bNumConfigurations")?),
+    ]))
+}
+/// The bus IDs and fingerprints of the USB/IP shares, and whether an input
+/// device is shared.
+fn grants(dir: &Path) -> (Vec<(String, String)>, bool) {
+    let (mut found, mut input) = (vec![], false);
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = entry.file_name();
+        let name = name.to_str().unwrap_or_default();
+        if !name.starts_with("share-") || !name.ends_with(".conf") {
+            continue;
+        }
+        let Ok(spec) = crate::shares::load(entry.path()) else {
+            continue;
+        };
+        match spec.split_whitespace().collect::<Vec<_>>()[..] {
+            ["usbip", "3240", bus, pin, ..] => found.push((bus.into(), pin.into())),
+            ["input", ..] => input = true,
+            _ => {}
+        }
+    }
+    (found, input)
+}
+/// Keeps the shared devices ready, also after they were plugged in again. Only
+/// the approved model at the approved place goes to usbipd.
+pub fn stay(dir: &Path) -> io::Result<()> {
+    crate::state_dir(dir)?;
+    if !administrator() {
+        return Err(err("Run this as root. It changes USB drivers.".into()));
+    }
+    let (mut started, mut input, mut last) = (false, false, String::new());
+    loop {
+        let (shared, reads) = grants(dir);
+        if reads && !input {
+            input = run("modprobe", &["evdev"], "").is_ok();
+        }
+        let mut result = Ok(());
+        if !shared.is_empty() && !started {
+            result = start();
+            started = result.is_ok();
+        }
+        for (bus, pin) in &shared {
+            if started
+                && driver(bus).is_some_and(|d| d != "usbip-host")
+                && fingerprint(bus).as_ref() == Some(pin)
+            {
+                result = result.and(run("usbip", &["bind", "-b", bus], ""));
+            }
+        }
+        // The same problem is one line, not one every two seconds.
+        let text = result.err().map(|e| e.to_string()).unwrap_or_default();
+        if text != last && !text.is_empty() {
+            crate::eprint!("{text}");
+        }
+        last = text;
+        thread::sleep(Duration::from_secs(2));
+    }
+}
+/// Starts `usb stay` with Alpine Linux and saves what a diskless system needs.
+/// Returns what the user still has to do.
+pub fn keep(dir: &Path) -> io::Result<String> {
+    if !Path::new("/etc/alpine-release").exists() {
+        return Err(err("Only Alpine Linux is supported here yet.".into()));
+    }
+    if !administrator() {
+        return Err(err("Run this as root.".into()));
+    }
+    let program = crate::pair::program()?;
+    let (p, d) = (crate::pair::quoted(&program)?, crate::pair::quoted(dir)?);
+    let script = PathBuf::from("/etc/local.d/portripple.start");
+    fs::create_dir_all("/etc/local.d")?;
+    let text = format!(
+        "#!/bin/sh\n# PortRipple: shared USB devices\n{p} usb stay {d} >/dev/null 2>&1 &\n"
+    );
+    crate::pair::replace(&script, text.as_bytes())?;
+    #[allow(clippy::permissions_set_readonly_false)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755))?;
+    }
+    run("rc-update", &["-q", "add", "local", "default"], "")?;
+    if !Path::new("/usr/sbin/lbu").exists() && !Path::new("/sbin/lbu").exists() {
+        return Ok(String::new());
+    }
+    let text = |p: &Path| p.to_str().map(str::to_owned).ok_or_else(crate::invalid);
+    let ssh = crate::pair::ssh_folder()?;
+    run(
+        "lbu",
+        &["include", &text(&program)?, &text(dir)?, &text(&ssh)?],
+        "",
+    )?;
+    // A system that runs from a disk needs no `lbu commit`, and one without
+    // saved settings has no place for it yet.
+    Ok(match run("lbu", &["commit"], "") {
+        Ok(()) => String::new(),
+        Err(e) => format!(
+            "Not saved yet. On a diskless system, set LBU_MEDIA in /etc/lbu/lbu.conf and run \"lbu commit\". ({e})"
+        ),
+    })
+}
+pub fn cli(args: &[&str]) -> io::Result<()> {
+    match args {
+        ["list"] => {
+            for d in list()? {
+                let state = if d.ready { "ready" } else { "-" };
+                crate::print!("{} {} {state} {}", d.bus, d.id, d.name);
+            }
+            Ok(())
+        }
+        ["on", bus] => on(bus),
+        ["off", bus] => off(bus),
+        ["stay", dir] => stay(Path::new(dir)),
+        ["keep"] => {
+            let left = keep(&crate::profile::default_dir()?)?;
+            if !left.is_empty() {
+                crate::eprint!("{left}");
+            }
+            Ok(())
+        }
+        _ => Err(crate::invalid()),
+    }
+}
+#[test]
+fn bus_ids_are_not_paths() {
+    for good in ["1-2", "3-1.4.2"] {
+        assert!(valid(good).is_ok(), "{good}");
+    }
+    for bad in ["", "-1", "../1", "1-2:1.0", "usb1", "1-2/x", ".."] {
+        assert!(valid(bad).is_err(), "{bad}");
+    }
+}

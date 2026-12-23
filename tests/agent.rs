@@ -1,4 +1,3 @@
-#![cfg(feature = "desktop")]
 use serde_json::{Value, json};
 use std::{
     io::{BufRead, BufReader, Write},
@@ -119,6 +118,39 @@ fn stdio_tools_and_permissions() {
         drop(input);
         assert!(p.wait().unwrap().success());
     }
+}
+
+#[test]
+fn a_preview_changes_nothing_and_shows_no_code() {
+    let tmp = tempfile::tempdir().unwrap();
+    let run = |args: &[&str], ok: bool| {
+        let out = bin(tmp.path()).args(args).arg("--json").output().unwrap();
+        assert_eq!(out.status.success(), ok, "{args:?} {out:?}");
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    run(&["configure", "queue", "ipp", "631", "--apply"], true);
+    let state = |tmp: &Path| {
+        let files = std::fs::read_dir(tmp.join(".portripple")).unwrap();
+        let mut names: Vec<_> = files.map(|f| f.unwrap().file_name()).collect();
+        names.sort();
+        names
+    };
+    let before = state(tmp.path());
+    let invite = run(&["plan", "invite", "queue"], true);
+    assert_eq!(invite["mode"], "preview");
+    assert!(invite.get("code").is_none(), "{invite}");
+    run(&["plan", "invite", "other"], false);
+    run(&["plan", "join", "not a code"], false);
+    // A printer has no single user, and a command keeps nothing open.
+    run(&["plan", "switching", "queue", "on"], false);
+    run(&["plan", "give", "queue", "local"], false);
+    run(&["plan", "take", "one,-oProxyCommand=x"], false);
+    run(&["plan", "connect", "nobody"], false);
+    run(&["plan", "disconnect", "nobody"], false);
+    run(&["forget", "nobody", "--apply"], false);
+    assert_eq!(run(&["links"], true)["links"], json!([]));
+    assert_eq!(state(tmp.path()), before);
+    assert!(!tmp.path().join(".ssh").exists());
 }
 
 #[test]

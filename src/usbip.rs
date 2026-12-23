@@ -11,6 +11,9 @@ const IMPORT: [u8; 8] = [1, 17, 128, 3, 0, 0, 0, 0];
 const SIZE: usize = 312;
 /// Marks the current form of a fingerprint in a grant.
 const NOW: &str = "v2-";
+/// After it was plugged in again, a device belongs to its computer until the
+/// next `usbip bind`.
+const UNAVAILABLE: &str = "USB device unavailable. If it was plugged in again, run \"portripple usb on BUS_ID\" on the computer that shares.";
 pub const OUTDATED: &str = "This USB share was made by an older version and no longer matches its device. On the computer that shares, remove it and share the device again under the same name. Pairings stay.";
 
 fn read<const N: usize>(r: &mut impl Read) -> io::Result<[u8; N]> {
@@ -44,7 +47,11 @@ fn hex(bytes: &[u8]) -> String {
 /// vendor, product, release, class and number of configurations. The device
 /// number, active configuration and number of interfaces do not.
 fn fingerprint(d: &[u8]) -> String {
-    format!("{NOW}{}{}", hex(&d[296..309]), hex(&d[310..311]))
+    text(&[hex(&d[296..309]), hex(&d[310..311])])
+}
+/// The fields of a fingerprint in the order of the protocol.
+pub fn text(fields: &[String]) -> String {
+    format!("{NOW}{}", fields.concat())
 }
 /// Grants made up to 0.4.4 hold everything from byte 288 on.
 fn old_fingerprint(d: &[u8]) -> String {
@@ -102,13 +109,18 @@ pub fn list(port: u16) -> io::Result<()> {
 }
 fn select(ds: Vec<Vec<u8>>, bus: &str) -> io::Result<Vec<u8>> {
     let mut found = ds.into_iter().filter(|d| id(d).ok() == Some(bus));
-    let d = found
-        .next()
-        .ok_or_else(|| io::Error::other("device unavailable"))?;
+    let d = found.next().ok_or_else(|| io::Error::other(UNAVAILABLE))?;
     if found.next().is_some() {
         return Err(invalid());
     }
     Ok(d)
+}
+/// The bus ID of the only device that a tunnel offers.
+pub fn offered(port: u16) -> io::Result<String> {
+    match &devices(port)?[..] {
+        [d] => id(d).map(str::to_owned),
+        _ => Err(io::Error::other(UNAVAILABLE)),
+    }
 }
 pub fn pin(port: u16, bus: &str) -> io::Result<String> {
     Ok(fingerprint(&select(devices(port)?, bus)?))

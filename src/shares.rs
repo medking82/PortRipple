@@ -75,11 +75,22 @@ fn prepare(dir: &Path, name: &str, args: &[&str], apply: bool) -> io::Result<Str
                 format!("usbip {p} {bus}")
             }
         }
+        ["input", v, p] => {
+            let (vid, pid) = (hex(v)?, hex(p)?);
+            if apply {
+                #[cfg(target_os = "linux")]
+                crate::input::check(vid, pid)?;
+                #[cfg(not(target_os = "linux"))]
+                return Err(io::Error::other(
+                    "Only Linux can share a keyboard and mouse as input yet.",
+                ));
+            }
+            format!("input {vid:04x} {pid:04x}")
+        }
         _ => return Err(invalid()),
     };
     Ok(spec)
 }
-#[cfg(feature = "desktop")]
 pub fn preview(dir: &Path, name: &str, args: &[&str]) -> io::Result<String> {
     prepare(dir, name, args, false)
 }
@@ -108,8 +119,10 @@ pub fn set_switching(dir: &Path, name: &str, on: bool) -> io::Result<()> {
     if words.last() == Some(&SWITCHING) {
         words.pop();
     }
-    if !matches!(words[..], ["usbip", _, _, _]) {
-        return Err(io::Error::other("Only a USB device can be switched."));
+    if !matches!(words[..], ["usbip", _, _, _] | ["input", _, _]) {
+        return Err(io::Error::other(
+            "Only a USB device or an input device can be switched.",
+        ));
     }
     if on {
         words.push(SWITCHING);
@@ -171,6 +184,10 @@ pub fn serve(dir: &Path, name: &str) -> io::Result<()> {
         ["usbip", p, bus, pin] => usbip::serve(port(p)?, bus, pin, false, dir),
         ["usbip", p, bus, pin, SWITCHING] => usbip::serve(port(p)?, bus, pin, true, dir),
         ["fido", v, p] => fido::serve(hex(v)?, hex(p)?, dir),
+        #[cfg(target_os = "linux")]
+        ["input", v, p] => crate::input::serve(hex(v)?, hex(p)?, false, dir, name),
+        #[cfg(target_os = "linux")]
+        ["input", v, p, SWITCHING] => crate::input::serve(hex(v)?, hex(p)?, true, dir, name),
         _ => Err(invalid()),
     }
 }

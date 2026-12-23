@@ -1,4 +1,4 @@
-use super::model::Kind;
+use crate::model::Kind;
 use eframe::egui::*;
 pub const INK: Color32 = Color32::from_rgb(21, 39, 68);
 pub const MUTED: Color32 = Color32::from_rgb(56, 75, 104);

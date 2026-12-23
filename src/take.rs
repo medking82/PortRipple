@@ -18,6 +18,7 @@ pub const YES: [u8; 8] = *b"PRtake\0\x02";
 /// USB/IP for Windows reconnects after 30 and again after 45 seconds.
 const RESERVED: u64 = 60;
 pub const IN_USE: &str = "Another computer is using this device.";
+pub const OLD: &str = "The computer that shares needs a newer PortRipple.";
 pub const NOT_ALLOWED: &str = "Another computer is using this device, and this share does not allow switching. Allow it on the computer that shares.";
 
 fn denied(text: &str) -> io::Error {
@@ -98,7 +99,7 @@ fn send(host: &str, message: [u8; 8]) -> io::Result<()> {
     Err(match lines.next() {
         // An older version answers with its help text.
         Some(line) if !line.starts_with("PortRipple: LAN") => io::Error::other(line.to_owned()),
-        _ => io::Error::other("The computer that shares needs a newer PortRipple."),
+        _ => io::Error::other(OLD),
     })
 }
 /// Takes every device or, if one is not free to take, none.

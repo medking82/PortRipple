@@ -31,11 +31,20 @@ impl Lang {
         saved
             .and_then(|s| CODES.iter().position(|c| *c == s.trim()))
             .map(Self)
-            .unwrap_or_else(|| Self::detect(&sys_locale::get_locale().unwrap_or_default()))
+            .unwrap_or_else(|| Self::detect(&locale()))
     }
     pub fn save(self, dir: &Path) -> std::io::Result<()> {
         std::fs::write(dir.join("language"), CODES[self.0])
     }
+}
+fn locale() -> String {
+    #[cfg(feature = "desktop")]
+    return sys_locale::get_locale().unwrap_or_default();
+    #[cfg(not(feature = "desktop"))]
+    ["LC_ALL", "LC_MESSAGES", "LANG"]
+        .iter()
+        .find_map(|name| std::env::var(name).ok().filter(|v| !v.is_empty()))
+        .unwrap_or_default()
 }
 #[test]
 fn locales() {

@@ -63,7 +63,29 @@ impl Drop for Session {
         let _ = fs::remove_file(&self.0);
     }
 }
-#[cfg(any(feature = "desktop", test))]
+/// The processes that serve a share now and their clients, oldest first.
+pub fn live(dir: &Path, share: &str) -> Vec<(u32, String)> {
+    let mut found: Vec<(u128, u32, String)> = vec![];
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = entry.file_name();
+        let Some(rest) = name.to_str().and_then(|s| s.strip_prefix(".client-")) else {
+            continue;
+        };
+        if let [pid, since, peer, name] = rest.splitn(4, '-').collect::<Vec<_>>()[..]
+            && name == share
+            && let (Ok(pid), Ok(since)) = (pid.parse(), since.parse())
+            && let Ok(f) = File::open(entry.path())
+            && matches!(f.try_lock_shared(), Err(fs::TryLockError::WouldBlock))
+        {
+            found.push((since, pid, peer.replace('_', ":")));
+        }
+    }
+    found.sort_unstable();
+    found
+        .into_iter()
+        .map(|(_, pid, peer)| (pid, peer))
+        .collect()
+}
 pub fn clients(
     dir: &Path,
 ) -> std::collections::BTreeMap<String, std::collections::BTreeSet<String>> {

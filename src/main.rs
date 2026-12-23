@@ -1,13 +1,16 @@
-#[cfg(feature = "desktop")]
 mod agent;
+mod attach;
 mod console;
 #[cfg(feature = "desktop")]
 mod desktop;
 mod fido;
+mod input;
+mod lang;
 #[cfg(target_os = "macos")]
 mod mac;
 #[cfg(target_os = "macos")]
 mod mac_install;
+mod model;
 #[cfg(feature = "desktop")]
 mod mount;
 #[cfg(target_os = "linux")]
@@ -19,6 +22,8 @@ mod storage;
 mod take;
 #[cfg(target_os = "linux")]
 mod uhid;
+#[cfg(target_os = "linux")]
+mod usbhost;
 mod usbip;
 use std::{
     fs::{File, OpenOptions},
@@ -51,7 +56,7 @@ fn endpoint(hid: bool) -> &'static Path {
 fn invalid() -> io::Error {
     io::Error::other(
         "PortRipple: LAN device sharing
-Agent (desktop build): status | doctor | devices --json | pools | pool NAME HOSTS | configure NAME fido VID PID | configure NAME ipp PORT | configure NAME usbip PORT BUS_ID | revoke NAME | install | rollback | update\n  Changes preview by default. Add --apply to commit. Use --json for automation.\n  mcp [--allow-write] | client @POOL PORT | key-auto @POOL [SOCKET] (Linux)
+Agent: status | doctor | devices --json | pools | pool NAME HOSTS | configure NAME fido VID PID | configure NAME ipp PORT | configure NAME usbip PORT BUS_ID | revoke NAME | install | rollback | update\n  Changes preview by default. Add --apply to commit. Use --json for automation.\n  mcp [--allow-write] | client @POOL PORT | key-auto @POOL [SOCKET] (Linux)
 Pairing:
   pair invite SHARE (on the computer that shares) | pair join CODE (on the other one)
 Storage:
@@ -65,10 +70,13 @@ Server:
   share DIR NAME fido VID PID
   share DIR NAME ipp PORT
   share DIR NAME usbip PORT BUS_ID
+  share DIR NAME input VID PID (Linux: keyboard and mouse for several computers)
+  usb list | usb on BUS_ID | usb off BUS_ID | usb keep (Linux: prepare devices for USB/IP)
   shares DIR | unshare DIR NAME | serve DIR NAME
-  switching DIR NAME on|off (USB/IP: may paired computers take the device?)
+  switching DIR NAME on|off (USB/IP and input: may paired computers take the device?)
 Client:
   client SSH_ALIAS[,BACKUP...] LOCAL_PORT
+  input SSH_ALIAS (Windows: use the keyboard and mouse of another computer)
   take SSH_ALIAS... (USB/IP: take the devices from another computer)
   key SSH_ALIAS[,BACKUP...] (Linux) | key-auto SSH_ALIAS[,BACKUP...] (Linux system socket) | key-stdio SSH_ALIAS (raw CTAPHID)
 DIR must be an absolute, private directory. See README for SSH pairing.",
@@ -300,18 +308,15 @@ fn run(args: &[&str]) -> io::Result<()> {
         ["storage", "unmount", host] => mount::stop(host),
         ["storage", rest @ ..] => storage::cli(rest),
         ["pair", rest @ ..] => pair::cli(rest),
-        #[cfg(feature = "desktop")]
         ["mcp"] => agent::serve(false),
-        #[cfg(feature = "desktop")]
         ["mcp", "--allow-write"] => agent::serve(true),
-        #[cfg(feature = "desktop")]
         ["devices", "--json"]
         | [
             "status" | "doctor" | "pools" | "pool" | "configure" | "revoke" | "install"
-            | "rollback" | "update" | "plan",
+            | "rollback" | "update" | "plan" | "links" | "give" | "forget",
             ..,
         ] => agent::cli(args),
-        #[cfg(all(feature = "desktop", target_os = "linux"))]
+        #[cfg(target_os = "linux")]
         ["key-auto", hosts, socket] if Path::new(socket).is_absolute() => {
             scheduler::key(hosts, Path::new(socket))
         }
@@ -326,8 +331,11 @@ fn run(args: &[&str]) -> io::Result<()> {
         ["share", d, name, spec @ ..] => shares::add(Path::new(d), name, spec),
         ["shares", d] => shares::list(Path::new(d)),
         ["unshare", d, name] => shares::remove(Path::new(d), name),
+        #[cfg(target_os = "linux")]
+        ["usb", rest @ ..] => usbhost::cli(rest),
         ["switching", d, name, "on"] => shares::set_switching(Path::new(d), name, true),
         ["switching", d, name, "off"] => shares::set_switching(Path::new(d), name, false),
+        ["input", host] => input::client(host),
         ["take", hosts @ ..] if !hosts.is_empty() => take::take(hosts),
         ["serve", d, name] => shares::serve(Path::new(d), name),
         ["key-stdio", host] => {
