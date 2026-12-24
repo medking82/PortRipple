@@ -12,6 +12,8 @@ pub struct Finish {
     pub opacity: u8,
     /// Look for updates at the start and once a day.
     pub check: bool,
+    /// Closing the window minimizes it. macOS has no such option.
+    pub shrink: bool,
 }
 impl Default for Finish {
     fn default() -> Self {
@@ -22,6 +24,7 @@ impl Default for Finish {
             liquid: true,
             opacity: 70,
             check: true,
+            shrink: false,
         }
     }
 }
@@ -41,6 +44,7 @@ impl Finish {
                 .unwrap_or(70u8)
                 .clamp(45, 95),
             check: fields.next() != Some("manual"),
+            shrink: fields.next() == Some("shrink"),
         }
     }
     fn save(self, dir: &Path) -> std::io::Result<()> {
@@ -50,11 +54,16 @@ impl Finish {
         fs::write(
             dir.join("appearance"),
             format!(
-                "{} {} {}{}\n",
+                "{} {} {}{}{}\n",
                 source,
                 if self.liquid { "liquid" } else { "frost" },
                 self.opacity,
-                if self.check { "" } else { " manual" }
+                match (self.check, self.shrink) {
+                    (true, false) => "",
+                    (true, true) => " auto",
+                    (false, _) => " manual",
+                },
+                if self.shrink { " shrink" } else { "" }
             ),
         )
     }
@@ -319,6 +328,20 @@ impl Console {
         ) {
             self.finish.check ^= true;
         }
+        if cfg!(not(target_os = "macos")) {
+            let name = lang::SHRINK[i];
+            let row = row.translate(vec2(0., 32.));
+            label(&p, x, row.center().y, name, 14., INK);
+            if switch(
+                ui,
+                r(row.right() - 46., row.top() + 1., 46., 26.),
+                "shrink",
+                name,
+                self.finish.shrink,
+            ) {
+                self.finish.shrink ^= true;
+            }
+        }
         if before != self.finish {
             self.error.clear();
             if let Err(e) = self.finish.save(&self.dir) {
@@ -332,16 +355,19 @@ impl Console {
 fn preference_round_trip() {
     let d = std::env::temp_dir().join(format!("ys-glass-{}", std::process::id()));
     fs::create_dir(&d).unwrap();
-    let f = Finish {
-        desktop: true,
-        #[cfg(target_os = "linux")]
-        live: false,
-        liquid: false,
-        opacity: 62,
-        check: false,
-    };
-    f.save(&d).unwrap();
-    assert!(Finish::load(&d) == f);
+    for (check, shrink) in [(true, true), (true, false), (false, true), (false, false)] {
+        let f = Finish {
+            desktop: true,
+            #[cfg(target_os = "linux")]
+            live: false,
+            liquid: false,
+            opacity: 62,
+            check,
+            shrink,
+        };
+        f.save(&d).unwrap();
+        assert!(Finish::load(&d) == f);
+    }
     fs::remove_file(d.join("appearance")).unwrap();
     fs::remove_dir(d).unwrap();
 }

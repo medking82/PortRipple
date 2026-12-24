@@ -56,6 +56,13 @@ fn hid_job(job: impl FnOnce() + Send + 'static) {
     queue.send(Box::new(job)).expect("device worker stopped");
 }
 
+/// What happens when the user closes the window.
+#[derive(Debug, PartialEq)]
+enum Closing {
+    Quit,
+    Minimize,
+    Ask,
+}
 struct Console {
     live: live::Live,
     #[cfg(target_os = "linux")]
@@ -64,6 +71,8 @@ struct Console {
     reopen: bool,
     brand: TextureHandle,
     quitting: bool,
+    /// The user closed the window while it has connections.
+    closing: bool,
     files: files::Files,
     pairing: pairing::Pairing,
     sharing: sharing::Sharing,
@@ -120,6 +129,7 @@ impl Console {
         let mut app = Self {
             brand: brand_texture(ctx),
             quitting: false,
+            closing: false,
             files: files::Files::default(),
             pairing: pairing::Pairing::default(),
             sharing: sharing::Sharing::default(),
@@ -925,6 +935,39 @@ impl Console {
             }
         }
     }
+    /// What the close button of the window does.
+    fn on_close(&self, busy: bool) -> Closing {
+        if self.finish.shrink && cfg!(not(target_os = "macos")) {
+            Closing::Minimize
+        } else if busy {
+            Closing::Ask
+        } else {
+            Closing::Quit
+        }
+    }
+    /// Asks before the end of the app ends the connections as well.
+    fn confirm_quit(&mut self, ctx: &Context) {
+        if !self.closing {
+            return;
+        }
+        let l = self.lang.0;
+        let answer = question(
+            ctx,
+            lang::QUIT[l],
+            lang::CANCEL_REMOVE[l],
+            "PortRipple",
+            "",
+            lang::QUIT_NOTE[l],
+            None,
+        );
+        if let Some(quit) = answer {
+            self.closing = false;
+            if quit {
+                self.quitting = true;
+                ctx.send_viewport_cmd(ViewportCommand::Close);
+            }
+        }
+    }
     /// Asks before a connection to another computer is removed.
     fn confirm_leaving(&mut self, ctx: &Context) {
         let l = self.lang.0;
@@ -1298,8 +1341,20 @@ impl eframe::App for Console {
             ctx.send_viewport_cmd(ViewportCommand::Close);
         }
         if ctx.input(|i| i.viewport().close_requested()) && !self.quitting {
-            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-            ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+            match self.on_close(connected || working) {
+                Closing::Quit => self.quitting = true,
+                Closing::Minimize => {
+                    ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+                    ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+                }
+                // The question must be seen when the Dock or the taskbar closes it.
+                Closing::Ask => {
+                    ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+                    ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+                    ctx.send_viewport_cmd(ViewportCommand::Focus);
+                    self.closing = true;
+                }
+            }
         }
     }
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
@@ -1537,7 +1592,8 @@ impl Console {
         );
         // Lists scroll by themselves. These pages scroll when they do not fit.
         let need = match self.page {
-            Page::Appearance => 350.,
+            Page::Appearance if cfg!(target_os = "macos") => 350.,
+            Page::Appearance => 382.,
             Page::Add => 290.,
             Page::Guide => 268.,
             _ => 0.,
@@ -1558,6 +1614,7 @@ impl Console {
         }
         self.confirm_removal(ui.ctx());
         self.confirm_leaving(ui.ctx());
+        self.confirm_quit(ui.ctx());
         self.sharing(ui.ctx());
         if !self.error.is_empty() {
             let red = rgb(0x9d1c31);
@@ -1896,6 +1953,26 @@ mod tests {
             app.error
         );
         assert_eq!(fs::read_to_string(&list).unwrap(), "test-kept\n");
+    }
+    #[test]
+    fn closing_quits_and_asks_when_something_is_in_use() {
+        let t = tempfile::tempdir().unwrap();
+        let mut app = Console::new(&Context::default(), t.path().into());
+        app.lang = Lang(2);
+        assert_eq!(app.on_close(false), Closing::Quit);
+        assert_eq!(app.on_close(true), Closing::Ask);
+        let c = pos2(990., 690.) / 2.;
+        for (x, quits) in [(9., false), (133., true)] {
+            app.closing = true;
+            frame(&mut app, vec![]);
+            frame(&mut app, vec![]);
+            click(&mut app, c.x + x, c.y + 59.);
+            assert!(!app.closing);
+            assert_eq!(app.quitting, quits);
+        }
+        app.finish.shrink = true;
+        let kept = cfg!(not(target_os = "macos"));
+        assert_eq!(app.on_close(true) == Closing::Minimize, kept);
     }
     #[test]
     fn desktop_round_trip() {
