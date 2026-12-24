@@ -228,6 +228,8 @@ pub struct Tunnel {
     pub endpoint: String,
     /// The local port and the bus ID of a USB device that is attached.
     pub attached: Option<(u16, String)>,
+    /// Connects that device again after the connection was lost.
+    pub keeper: std::sync::Arc<crate::attach::Keeper>,
     proc: Child,
     /// The process ends by itself when this closes, also if this one crashes.
     until: Option<std::process::ChildStdin>,
@@ -278,6 +280,8 @@ impl Tunnel {
         let stderr = proc.stderr.take().unwrap();
         let last = std::sync::Arc::<std::sync::Mutex<String>>::default();
         let note = last.clone();
+        let keeper = std::sync::Arc::<crate::attach::Keeper>::default();
+        let closed = keeper.clone();
         std::thread::spawn(move || {
             use std::io::BufRead;
             for line in io::BufReader::new(stderr).lines().map_while(Result::ok) {
@@ -285,6 +289,8 @@ impl Tunnel {
                     && crate::alias(h).is_ok()
                 {
                     let _ = tx.try_send(h.to_owned());
+                } else if line == crate::attach::CLOSED {
+                    closed.closed();
                 } else if !line.trim().is_empty() {
                     *note.lock().unwrap() = line.chars().take(200).collect();
                 }
@@ -292,6 +298,7 @@ impl Tunnel {
         });
         Ok(Self {
             attached: None,
+            keeper,
             until,
             status,
             last,
@@ -305,16 +312,26 @@ impl Tunnel {
         if let Some(active) = self.status.try_iter().last() {
             self.label = active;
         }
-        matches!(self.proc.try_wait(), Ok(None))
+        self.keeper.over().is_none() && matches!(self.proc.try_wait(), Ok(None))
     }
-    /// The last message of the tunnel process, which says why it ended.
+    /// The device is away, and this computer tries to get it back.
+    pub fn reconnecting(&self) -> bool {
+        self.keeper.lost()
+    }
+    /// Why it ended: the device cannot come back, or the last message of the
+    /// tunnel process.
     pub fn reason(&self) -> String {
+        if let Some(text) = self.keeper.over() {
+            return crate::printable(&text);
+        }
         crate::printable(&self.last.lock().unwrap())
     }
 }
 impl Drop for Tunnel {
     fn drop(&mut self) {
         if let Some((port, bus)) = self.attached.take() {
+            // From here on nothing connects it again.
+            let _still = self.keeper.stop();
             crate::attach::detach(port, &bus);
         }
         // It first releases the keys that are down.

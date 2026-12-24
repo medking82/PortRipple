@@ -396,8 +396,11 @@ impl Menu {
                 .map(|g| format!("{}    {}    {}", lang::SERVER[l], g.title, g.detail))
                 .collect();
             items.extend(links.iter().map(|k| {
-                let on = self.open.iter().any(|t| t.host == k.alias);
-                let state = if on { lang::CONNECTED[l] } else { "" };
+                let state = match self.open.iter().find(|t| t.host == k.alias) {
+                    Some(t) if t.reconnecting() => lang::CONNECTING[l],
+                    Some(_) => lang::CONNECTED[l],
+                    None => "",
+                };
                 let kind = kind_name(k.kind, l);
                 format!("{}    {}    {kind}    {state}", lang::CLIENT[l], k.computer)
             }));

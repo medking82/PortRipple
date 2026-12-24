@@ -84,6 +84,8 @@ struct Use {
     place: String,
     detail: String,
     online: bool,
+    /// The device is away and connects again by itself.
+    waiting: bool,
     act: Act,
     /// The alias of a saved connection, which the user can remove.
     saved: Option<String>,
@@ -140,7 +142,9 @@ impl Console {
             };
             let running = tunnel(&link.alias);
             let key = self.live.remote.iter().any(|k| k.0 == link.alias && k.2);
-            let online = running.is_some() || key || self.home.mounted.contains(&link.alias);
+            let waiting = running.is_some_and(|i| self.tunnels[i].reconnecting());
+            let online =
+                running.is_some() && !waiting || key || self.home.mounted.contains(&link.alias);
             let address = match link.kind {
                 pair::Kind::Printer if online => format!("    ipp://127.0.0.1:{}", link.port),
                 pair::Kind::Usb if online => format!("    127.0.0.1:{}", link.port),
@@ -152,6 +156,7 @@ impl Console {
                 place: link.computer.clone(),
                 detail: format!("{}    {name}{address}", link.computer),
                 online,
+                waiting,
                 act: match running {
                     _ if self.sharing.opening(&link.alias) => Act::Wait,
                     _ if self.sharing.closing(&link.alias) => Act::None,
@@ -174,6 +179,7 @@ impl Console {
                     place: host.clone(),
                     detail: format!("{host}    {name}    {id}"),
                     online: *online,
+                    waiting: false,
                     act: Act::None,
                     saved: None,
                 });
@@ -188,6 +194,7 @@ impl Console {
                     place: t.endpoint.clone(),
                     detail: t.endpoint.clone(),
                     online: true,
+                    waiting: false,
                     act: Act::Stop(i),
                     saved: None,
                 });
@@ -200,6 +207,7 @@ impl Console {
                 place: lang::FILES[l].into(),
                 detail: lang::FILES[l].into(),
                 online: self.home.mounted.contains(host),
+                waiting: false,
                 act: Act::Browse(host.clone()),
                 saved: Some(host.clone()),
             });
@@ -281,12 +289,12 @@ impl Console {
                         line(&p, x, cy - 10., &u.title, 16., room, INK);
                         let (color, state) = if u.online {
                             (GREEN, lang::CONNECTED[l])
-                        } else if matches!(u.act, Act::Wait) {
+                        } else if u.waiting || matches!(u.act, Act::Wait) {
                             (AMBER, lang::CONNECTING[l])
                         } else {
                             (MUTED, lang::OFFLINE[l])
                         };
-                        if wide || label.is_empty() || u.online {
+                        if wide || label.is_empty() || u.online || u.waiting {
                             p.circle_filled(pos2(x + 4., cy + 11.), 4., color);
                             let text = if wide || !u.online {
                                 format!("{state}    {detail}")

@@ -1358,12 +1358,18 @@ impl Console {
             let mut ended = None;
             for i in (0..self.tunnels.len()).rev() {
                 if !self.tunnels[i].alive() {
-                    ended = Some(self.tunnels[i].reason());
+                    let reason = self.tunnels[i].reason();
+                    // The advice about ports does not help with a device that
+                    // another computer uses.
+                    ended = Some(match self.tunnels[i].keeper.over() {
+                        Some(_) => reason,
+                        None => format!("{} {reason}", lang::ENDED[self.lang.0]),
+                    });
                     self.close(i);
                 }
             }
             if let Some(reason) = ended {
-                self.error = format!("{} {reason}", lang::ENDED[self.lang.0]);
+                self.error = reason;
             }
             ui.ctx().request_repaint_after(Duration::from_secs(2));
         }

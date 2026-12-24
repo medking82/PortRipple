@@ -227,6 +227,16 @@ pub fn serve(port: u16, bus: &str, pin: &str, switching: bool, dir: &Path) -> io
             out.write_all(&take::YES)?;
             out.flush()
         }
+        take::REGAIN => {
+            let other = take::reserved(dir, &device)? || busy && !take::own(dir, &device);
+            // The old connection of this computer still holds the device.
+            if busy && !other {
+                let _hold = take::request(dir, &device)?;
+                settle(port, bus, pin)?;
+            }
+            out.write_all(if other { &take::NO } else { &take::YES })?;
+            out.flush()
+        }
         _ if busy => Err(io::Error::other(take::IN_USE)),
         LIST => out.write_all(&listing(devices(port)?, bus, pin)),
         IMPORT => {
