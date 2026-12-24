@@ -216,7 +216,7 @@ usbip port
 
 Detach the assigned virtual port with the importer before stopping the tunnel. A device has one importer at a time. The server restricts listing and import to the approved bus ID and checks its speed, vendor, product, version and class. The device can be plugged in again at the same port. Another device of the same model there is accepted too. Shares made before this version also record the device number. Share the device again if such a share is refused. No driver or kernel module is included.
 
-Several paired computers can take turns. Allow it on the sharing computer, then take the device from any of them. The previous computer cannot take it back by reconnecting for 60 seconds.
+Several paired computers can take turns. Allow it on the sharing computer, then take the device from any of them. The previous computer does not take it back by itself.
 
 ```sh
 portripple switching "$D" scanner on  # on the computer that shares
@@ -327,7 +327,9 @@ usbip.exe port
 usbip.exe detach -p 1
 ```
 
-Use the port number that `usbip.exe port` shows, and detach before you stop the tunnel. After the network, Alpine or the receiver was away, connect again by hand. The same computer can do that at once. For other computers, a lost connection can block the device for some minutes.
+Use the port number that `usbip.exe port` shows, and detach before you stop the tunnel. For other computers, a lost connection can block the device for some minutes.
+
+**Reconnecting.** When you started the device with "Use here", PortRipple connects it again after the network, Alpine or the receiver was away. It keeps trying, at most 10 seconds apart, until you press "Stop". It never takes the device from another computer that uses it now: the connection then ends, and you decide whether to take it back. Both computers need this version. A Linux client reconnects only as root, because attaching a device asks for the password. A device that you attached with the commands above is not reconnected by PortRipple.
 
 ## Validation
 

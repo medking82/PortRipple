@@ -320,6 +320,7 @@ fn listen(host: &str, p: u16) -> io::Result<()> {
             if let Err(e) = route_tcp(socket, &pool, multi) {
                 crate::eprint!("{e}");
             }
+            crate::eprint!("{}", attach::CLOSED);
             count.fetch_sub(1, Ordering::AcqRel);
         });
     }

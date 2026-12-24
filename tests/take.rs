@@ -179,3 +179,48 @@ fn a_free_device_is_not_reserved_without_permission() {
     let grant = fs::read_to_string(setup.dir().join("share-mouse.conf")).unwrap();
     assert_eq!(grant.split_whitespace().count(), 4);
 }
+/// Asks to go on with the device after a lost connection, as the app does.
+fn regains(setup: &Setup, peer: &str) -> bool {
+    let mut child = Command::new(BIN)
+        .args(["serve", setup.dir().to_str().unwrap(), "mouse"])
+        .env("SSH_CONNECTION", format!("{peer} 1 10.0.0.9 22"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    input.write_all(b"PRtake\0\x03").unwrap();
+    drop(input);
+    let out = child.wait_with_output().unwrap();
+    assert!(ok(&out), "{out:?}");
+    match &out.stdout[..] {
+        b"PRtake\0\x02" => true,
+        b"PRtake\0\x04" => false,
+        other => panic!("{other:?}"),
+    }
+}
+#[test]
+fn reconnecting_never_takes_the_device_from_another_computer() {
+    let setup = Setup::new();
+    assert!(ok(&setup.run(&["switching", "DIR", "mouse", "on"])));
+    // Nobody has it, for example after the sharing computer started again.
+    assert!(regains(&setup, "10.0.0.1"));
+    let mut first = setup.import("10.0.0.1").unwrap();
+    // Switching is allowed, but a reconnection is not a wish to switch.
+    assert!(!regains(&setup, "10.0.0.2"));
+    assert!(first.try_wait().unwrap().is_none(), "still in use");
+    // The server did not notice yet that the network broke the connection.
+    assert!(regains(&setup, "10.0.0.1"));
+    assert!(first.wait().unwrap().success());
+    let mut first = setup.import("10.0.0.1").unwrap();
+    // Another computer takes it on purpose, and the first one stays away.
+    assert!(ok(&setup.run(&["take", "10.0.0.2"])));
+    assert!(first.wait().unwrap().success());
+    assert!(!regains(&setup, "10.0.0.1"));
+    let mut second = setup.import("10.0.0.2").unwrap();
+    assert!(!regains(&setup, "10.0.0.1"));
+    assert!(second.try_wait().unwrap().is_none(), "still in use");
+    second.kill().unwrap();
+    second.wait().unwrap();
+}

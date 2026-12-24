@@ -469,7 +469,9 @@ fn execute(
         }
         "links" => {
             let mut running = |alias: &str| match &mut open {
-                Some(list) => list.iter_mut().any(|t| t.host == alias && t.alive()),
+                Some(list) => list
+                    .iter_mut()
+                    .any(|t| t.host == alias && t.alive() && !t.reconnecting()),
                 None => false,
             };
             let links = pair::links();
