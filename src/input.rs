@@ -587,7 +587,8 @@ mod tests {
             [("0627:0001", "Fly Mouse"), ("046d:c52b", "Receiver")]
         );
     }
-    const BEAT: Duration = Duration::from_millis(20);
+    /// Long enough for a busy computer that wakes a thread late.
+    const BEAT: Duration = Duration::from_millis(200);
     /// A computer that sends each part after some beats, and then nothing.
     struct Slow(Vec<(u32, Vec<u8>)>);
     impl Read for Slow {

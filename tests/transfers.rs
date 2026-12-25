@@ -31,7 +31,9 @@ impl Net {
         self.0.path().join(name)
     }
     fn set(&self, name: &str, text: &str) {
-        fs::write(self.path(name), text).unwrap();
+        // The stand-in reads all the time and must not see an empty file.
+        fs::write(self.path("next"), text).unwrap();
+        fs::rename(self.path("next"), self.path(name)).unwrap();
     }
     fn command(&self, program: &str) -> Command {
         let mut command = Command::new(program);
