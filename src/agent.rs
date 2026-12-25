@@ -2,8 +2,9 @@
 #[cfg(feature = "desktop")]
 use crate::desktop::update;
 use crate::{
-    attach, input,
+    attach, fido, input,
     lang::Lang,
+    messages::Reason,
     model::{self, Tunnel},
     pair,
     scheduler::Pool,
@@ -60,7 +61,7 @@ fn install(base: &Path, rollback: bool, apply: bool) -> io::Result<Value> {
     let source = if rollback {
         backup.clone()
     } else {
-        std::env::current_exe()?
+        crate::program()?
     };
     let _guard = if apply {
         crate::private_dir(bin.parent().unwrap())?;
@@ -144,7 +145,8 @@ fn report(base: &Path, cmd: &str) -> io::Result<Value> {
     };
     let mut result = json!({"version":VERSION,"platform":std::env::consts::OS,"arch":std::env::consts::ARCH,
     "shares":grants.iter().map(|g|json!({"name":g.title,"endpoint":g.detail})).collect::<Vec<_>>(),
-    "clients":sessions::clients(base)});
+    "clients":sessions::clients(base),
+    "key_paused":fido::Pause::read(base)});
     let given = |g: &model::Row| {
         let name = g
             .grant
@@ -156,6 +158,10 @@ fn report(base: &Path, cmd: &str) -> io::Result<Value> {
         Some(json!({"name":name,"used_by":user.unwrap_or("local"),"connected":peers}))
     };
     result["input_shares"] = json!(grants.iter().filter_map(given).collect::<Vec<_>>());
+    result["pairings"] = match pair::peers(base) {
+        Ok(peers) => json!(peers),
+        Err(e) => json!({"error":e.to_string()}),
+    };
     #[cfg(target_os = "linux")]
     {
         result["remote_keys"] = json!(
@@ -207,7 +213,7 @@ struct Op(&'static str, &'static str, &'static [&'static str], bool);
 const OPS: &[Op] = &[
     Op(
         "status",
-        "List granted endpoints, connected peers and Linux remote keys",
+        "List granted endpoints, paired computers with the end of their public key, connected peers and Linux remote keys. Each computer chose its name itself. key_paused tells who sent a wrong PIN and when. Only the user can resume the key, in the app or the terminal menu",
         &[],
         false,
     ),
@@ -243,7 +249,7 @@ const OPS: &[Op] = &[
     ),
     Op(
         "revoke",
-        "Remove a local grant for new sessions",
+        "Remove a local grant and end its open sessions. Pairings stay and open the next grant with the same name. unpair removes them",
         &["name"],
         true,
     ),
@@ -276,6 +282,12 @@ const OPS: &[Op] = &[
         "join",
         "Pair this computer with a code from the computer that shares",
         &["code"],
+        true,
+    ),
+    Op(
+        "unpair",
+        "End the pairing of another computer with a grant. Take all three values from pairings in status. It ends every session of the grant. Computers that are still paired connect again",
+        &["name", "computer", "key"],
         true,
     ),
     Op(
@@ -462,23 +474,31 @@ fn execute(
             let code = get("code")?;
             pair::check(code)?;
             if apply {
-                describe(&pair::join(code)?, false)
+                describe(&pair::join(code)?, None)
             } else {
                 json!({})
             }
         }
+        "unpair" => {
+            let (share, computer, key) = (get("name")?, get("computer")?, get("key")?);
+            let peers = pair::peers(&base)?;
+            let same = |p: &&pair::Peer| p.share == share && p.computer == computer && p.key == key;
+            let peer = peers.iter().find(same);
+            let peer = peer.ok_or_else(|| io::Error::other("No such pairing. See status"))?;
+            if apply {
+                pair::unpair(&base, share, |p| p == peer)?;
+            }
+            json!(peer)
+        }
         "links" => {
-            let mut running = |alias: &str| match &mut open {
-                Some(list) => list
-                    .iter_mut()
-                    .any(|t| t.host == alias && t.alive() && !t.reconnecting()),
-                None => false,
-            };
-            let links = pair::links();
-            let links: Vec<_> = links
-                .iter()
-                .map(|l| describe(l, running(&l.alias)))
-                .collect();
+            let mut none = vec![];
+            let open = open.unwrap_or(&mut none);
+            open.retain_mut(Tunnel::alive);
+            let mut links = vec![];
+            for link in pair::links() {
+                let tunnel = open.iter_mut().find(|t| t.host == link.alias);
+                links.push(describe(&link, tunnel));
+            }
             json!({"links":links})
         }
         "forget" => {
@@ -509,11 +529,18 @@ fn execute(
             })?;
             if apply {
                 list.retain_mut(Tunnel::alive);
-                if !list.iter().any(|t| t.host == link.alias) {
-                    list.push(attach::open(&link, Lang(2))?);
+                if let Some(open) = list.iter_mut().find(|t| t.host == link.alias) {
+                    open.again();
+                } else {
+                    let mut tunnel = attach::open(&link, Lang(2))?;
+                    // It goes on trying, unless that cannot help.
+                    match tunnel.answered() {
+                        Err(e) if Reason::of(&e).unpaired() => return Err(e),
+                        _ => list.push(tunnel),
+                    }
                 }
             }
-            describe(&link, apply)
+            describe(&link, list.iter_mut().find(|t| t.host == link.alias))
         }
         "disconnect" => {
             let alias = get("alias")?;
@@ -536,9 +563,27 @@ fn execute(
     }
     Ok(data)
 }
-fn describe(link: &pair::Link, connected: bool) -> Value {
-    json!({"alias":link.alias,"share":link.share,"computer":link.computer,
-        "kind":link.kind.name(),"port":link.port,"connected":connected})
+/// `connected` means that it works now. The state tells more.
+fn describe(link: &pair::Link, tunnel: Option<&mut Tunnel>) -> Value {
+    use model::State;
+    let state = tunnel.and_then(|t| t.alive().then(|| t.state()));
+    let mut data = json!({"alias":link.alias,"share":link.share,"computer":link.computer,
+        "kind":link.kind.name(),"port":link.port,"connected":state == Some(State::Up)});
+    data["state"] = json!(match &state {
+        None if attach::elsewhere(&link.alias) => "open_in_another_program",
+        None => "disconnected",
+        Some(State::Opening) => "connecting",
+        Some(State::Up) => "connected",
+        Some(State::Away(_)) => "in_use_elsewhere",
+        Some(State::Lost(..)) => "reconnecting",
+    });
+    if let Some(State::Lost(since, _)) = &state {
+        data["lost_seconds"] = json!(since.elapsed().as_secs());
+    }
+    if let Some(State::Lost(_, reason) | State::Away(Some(reason))) = state {
+        data["reason"] = json!(reason.to_string());
+    }
+    data
 }
 fn message(e: io::Error) -> String {
     let text = e.to_string();

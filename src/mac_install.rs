@@ -123,7 +123,7 @@ pub fn refresh_menu() {
 
 pub fn reconcile() -> io::Result<()> {
     let app = Path::new(APP);
-    if std::env::current_exe()? != app.join(BIN) {
+    if crate::program()? != app.join(BIN) {
         return Ok(());
     }
     let home = std::env::home_dir().ok_or_else(crate::invalid)?;

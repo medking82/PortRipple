@@ -5,7 +5,7 @@
 //! that key start `pair enroll` only, which exchanges the lasting public key for
 //! the name of the share and a proof. The proof shows that the answer and the
 //! SSH host key come from a computer that knows the code.
-use crate::{alias, port, shares};
+use crate::{alias, messages, port, sessions, shares};
 use ed25519_compact::{KeyPair, Seed};
 use sha2::{Digest, Sha256};
 use std::{
@@ -13,7 +13,7 @@ use std::{
     io::{self, Read, Write},
     net::{TcpStream, ToSocketAddrs},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Command,
     time::{Duration, SystemTime},
 };
 
@@ -32,6 +32,9 @@ pub const NO_SSH: &str = "The SSH server of this computer is off. On macOS turn 
 pub const NOT_ALLOWED: &str = "Windows did not allow the change. Create a new code and choose Yes.";
 pub const UNREACHABLE: &str =
     "Cannot reach the other computer. Check that both are on the same network.";
+pub const HIDDEN: &str = "Only an administrator can see the paired computers here. Run “portripple pair list” in a terminal that was opened as administrator.";
+pub const STILL_OPEN: &str =
+    "The pairing is removed. An old connection stays open until you restart this computer.";
 
 fn err(text: &str) -> io::Error {
     io::Error::other(text)
@@ -283,6 +286,12 @@ pub(crate) fn replace(path: &Path, content: &[u8]) -> io::Result<()> {
     let mut next = tempfile::NamedTempFile::new_in(folder)?;
     next.write_all(content)?;
     if let Ok(meta) = path.metadata() {
+        // Only root can give a file away, and only then this matters.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{MetadataExt, fchown};
+            let _ = fchown(next.as_file(), Some(meta.uid()), Some(meta.gid()));
+        }
         next.as_file().set_permissions(meta.permissions())?;
     }
     next.as_file().sync_all()?;
@@ -336,7 +345,7 @@ fn server_port(etc: &Path) -> u16 {
 pub(crate) fn program() -> io::Result<PathBuf> {
     let path = match std::env::var_os("APPIMAGE") {
         Some(image) if cfg!(target_os = "linux") => PathBuf::from(image),
-        _ => std::env::current_exe()?,
+        _ => crate::program()?,
     };
     if path
         .components()
@@ -371,7 +380,7 @@ fn host_key() -> io::Result<String> {
 }
 #[cfg(windows)]
 use windows::host_key;
-fn now() -> u64 {
+pub(crate) fn now() -> u64 {
     let since = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
     since.map_or(u64::MAX, |t| t.as_secs())
 }
@@ -454,10 +463,17 @@ fn drop_temporary(keys: &Path) -> io::Result<()> {
     let Ok(old) = fs::read(keys) else {
         return Ok(());
     };
-    let ours = |line: &&[u8]| line.trim_ascii_end().ends_with(TEMPORARY.as_bytes());
-    if old.split(|b| *b == b'\n').any(|line| ours(&line)) {
-        let kept: Vec<&[u8]> = old.split(|b| *b == b'\n').filter(|l| !ours(l)).collect();
-        replace_keys(keys, &kept.join(&b'\n'))?;
+    let ours = |line: &[u8]| line.trim_ascii_end().ends_with(TEMPORARY.as_bytes());
+    drop_lines(keys, &old, ours)
+}
+/// Every other line stays as it is.
+fn drop_lines(keys: &Path, old: &[u8], gone: impl Fn(&[u8]) -> bool) -> io::Result<()> {
+    let lines = old.split_inclusive(|b| *b == b'\n');
+    let kept = lines.filter(|l| !gone(l)).collect::<Vec<_>>().concat();
+    if kept.len() < old.len() {
+        // Who cannot write to the file must not replace it either.
+        fs::OpenOptions::new().append(true).open(keys)?;
+        replace_keys(keys, &kept)?;
     }
     Ok(())
 }
@@ -542,6 +558,105 @@ fn add_key(keys: &Path, command: &str, key: &str, comment: &str) -> io::Result<(
     file.sync_all()
 }
 
+/// A computer that can use a share of this one.
+#[derive(Clone, PartialEq, Debug, serde::Serialize)]
+pub struct Peer {
+    pub share: String,
+    /// The other computer chose this name, so it proves nothing.
+    pub computer: String,
+    /// The end of its public key, because two computers can have one name.
+    pub key: String,
+}
+impl Peer {
+    /// Belongs beside the name wherever a person sees it.
+    pub fn end(&self) -> String {
+        format!("…{}", self.key)
+    }
+}
+/// The last word of a command and the text before it.
+fn last_word(text: &str) -> Option<(&str, &str)> {
+    let text = text.trim_end();
+    match text.chars().next_back()? {
+        mark @ ('\'' | '"') => text[..text.len() - 1].rsplit_once(mark),
+        _ => text.rsplit_once(char::is_whitespace),
+    }
+}
+/// Reads a line of `authorized_keys` that starts `serve DIR SHARE` for this
+/// profile. A person can have written it.
+fn peer(dir: &Path, line: &[u8]) -> Option<Peer> {
+    // OpenSSH knows no other escape in its options.
+    let line = String::from_utf8_lossy(line).replace("\\\"", "\0");
+    let line = line.trim_start();
+    let mut quoted = false;
+    let end = line.find(|c| {
+        quoted ^= c == '"';
+        !quoted && matches!(c, ' ' | '\t')
+    })?;
+    let (options, rest) = line.split_at(end);
+    let start = options.to_ascii_lowercase().find("command=\"")? + 9;
+    let command = options[start..].split('"').next()?.replace('\0', "\"");
+    let (before, share) = last_word(&command)?;
+    let (before, folder) = last_word(before)?;
+    let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.into());
+    if line.starts_with('#')
+        || last_word(before)?.1 != "serve"
+        || shares::check_name(share).is_err()
+        || real(Path::new(folder)) != real(dir)
+    {
+        return None;
+    }
+    let mut words = rest.split_whitespace().skip(1);
+    let key = words.next()?.trim_end_matches('=');
+    let comment = words.collect::<Vec<_>>().join(" ");
+    let ours = comment.strip_prefix("PortRipple:");
+    let name = ours.and_then(|c| c.split_once(':'));
+    let name = name.map_or(&comment[..], |(_, name)| name);
+    Some(Peer {
+        share: share.into(),
+        computer: match name {
+            "" => sessions::UNKNOWN.into(),
+            name => crate::printable(name),
+        },
+        key: crate::printable(key.get(key.len().checked_sub(8)?..)?),
+    })
+}
+fn read_keys(dir: &Path) -> io::Result<(PathBuf, Vec<u8>)> {
+    // A test must not read the keys of the person who runs it.
+    let keys = if cfg!(any(test, feature = "visual-tests")) {
+        dir.join("authorized_keys")
+    } else {
+        keys_file()?
+    };
+    match fs::read(&keys) {
+        Ok(text) => Ok((keys, text)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok((keys, vec![])),
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => Err(err(HIDDEN)),
+        Err(e) => Err(e),
+    }
+}
+/// The computers that can use the shares of this profile, the latest one last.
+pub fn peers(dir: &Path) -> io::Result<Vec<Peer>> {
+    let mut found = vec![];
+    for line in read_keys(dir)?.1.split(|b| *b == b'\n') {
+        found.extend(peer(dir, line).filter(|p| !found.contains(p)));
+    }
+    Ok(found)
+}
+/// Ends pairings with a share. The SSH server looks at a key only when a
+/// computer signs in, so all sessions of the share end as well. Nobody knows
+/// which of them belongs to which key.
+pub fn unpair(dir: &Path, share: &str, gone: impl Fn(&Peer) -> bool) -> io::Result<()> {
+    let (keys, old) = read_keys(dir)?;
+    drop_lines(&keys, &old, |line| {
+        peer(dir, line).is_some_and(|p| p.share == share && gone(&p))
+    })?;
+    if sessions::end(dir, share) {
+        Ok(())
+    } else {
+        Err(err(STILL_OPEN))
+    }
+}
+
 /// A share of another computer that this one is paired with.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Link {
@@ -615,7 +730,7 @@ fn ask(folder: &Path, code: &Code, request: &str) -> io::Result<(String, String)
         use std::os::windows::process::CommandExt;
         command.creation_flags(0x08000000);
     }
-    let mut child = command
+    command
         .args(["-T", "-F", "none", "-oBatchMode=yes", "-oConnectTimeout=8"])
         // The proof decides whether this new host key is the right one.
         .args([
@@ -628,32 +743,22 @@ fn ask(folder: &Path, code: &Code, request: &str) -> io::Result<(String, String)
         .args(["-oServerAliveInterval=5", "-oServerAliveCountMax=2"])
         .arg(option("UserKnownHostsFile", &known)?)
         .arg(option("IdentityFile", &identity)?)
-        .args(["-l", &code.user, "-p", &code.port.to_string(), &code.host])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
-    // A refused key closes the pipe early. The exit status tells about that.
-    let _ = child
-        .stdin
-        .take()
-        .map(|mut i| i.write_all(request.as_bytes()));
-    let mut answer = String::new();
-    let output = child.stdout.take().ok_or_else(crate::invalid)?;
-    let read = output.take(1024).read_to_string(&mut answer);
-    let out = child.wait_with_output()?;
-    if !out.status.success() {
-        let text = String::from_utf8_lossy(&out.stderr);
-        // SSH ignores a key file that others can read, and then reports a denial.
-        let ignored = text.contains("UNPROTECTED PRIVATE KEY");
-        let denied = text.contains("Permission denied") || text.contains(WRONG_CODE);
-        return Err(if denied && !ignored {
-            err(WRONG_CODE)
-        } else {
-            err(text.trim())
-        });
-    }
-    read?;
+        .args(["-l", &code.user, "-p", &code.port.to_string(), &code.host]);
+    let answer = match messages::ask(&mut command, request.as_bytes(), 1024)? {
+        Ok(answer) => String::from_utf8(answer).map_err(|_| crate::invalid())?,
+        Err((reason, text)) => {
+            // SSH ignores a key file that others can read, and then reports a denial.
+            let ignored = text.contains("UNPROTECTED PRIVATE KEY");
+            let denied = text.contains("Permission denied") || text.contains(WRONG_CODE);
+            return Err(if denied && !ignored {
+                err(WRONG_CODE)
+            } else if ignored {
+                err("SSH ignores the temporary key because others can read it.")
+            } else {
+                reason.into()
+            });
+        }
+    };
     let known = fs::read_to_string(known)?;
     let mut words = known.split_whitespace();
     match (words.next(), words.next(), words.next()) {
@@ -802,6 +907,7 @@ fn forget_in(ssh: &Path, dir: &Path, host: &str) -> io::Result<()> {
             }
         }
     }
+    let _ = fs::remove_file(dir.join(format!("link-{host}.lock")));
     let path = dir.join("storage-hosts");
     match fs::read_to_string(&path) {
         Ok(old) if old.lines().any(|l| l == host) => {
@@ -826,6 +932,35 @@ pub fn cli(args: &[&str]) -> io::Result<()> {
         ["join", code] => {
             let link = join(code)?;
             crate::print!("Paired with {}. SSH alias: {}", link.computer, link.alias);
+        }
+        ["list"] => {
+            for p in peers(&crate::profile::default_dir()?)? {
+                crate::print!("{} {} {}", p.share, p.computer, p.key);
+            }
+        }
+        ["list", "--json"] => {
+            let all = peers(&crate::profile::default_dir()?)?;
+            let all = serde_json::json!({"pairings":all});
+            crate::console::line(&crate::console::json(&all, false));
+        }
+        ["remove", share, computer, end @ ..] if end.len() < 2 => {
+            let dir = crate::profile::default_dir()?;
+            let mut found = peers(&dir)?;
+            found.retain(|p| {
+                p.share == *share && p.computer == *computer && end.iter().all(|end| p.key == *end)
+            });
+            match &found[..] {
+                [] => return Err(err("No such pairing. See “portripple pair list”.")),
+                [one] => unpair(&dir, share, |p| p == one)?,
+                several => {
+                    let keys: Vec<_> = several.iter().map(|p| &p.key[..]).collect();
+                    return Err(io::Error::other(format!(
+                        "Several computers have this name. Add the end of the key: {}",
+                        keys.join(" or ")
+                    )));
+                }
+            }
+            crate::print!("{computer} can no longer use {share}.");
         }
         #[cfg(windows)]
         ["admit", dir, new] => {
@@ -1166,6 +1301,31 @@ mod tests {
         assert!(!fs::read_to_string(&keys).unwrap().contains("enroll"));
         let bad = if cfg!(windows) { r"C:\%a%" } else { "/a'b" };
         assert!(open(&keys, Path::new(bad), &dir, "office", secret).is_err());
+    }
+    #[test]
+    fn a_new_pairing_is_listed_until_it_is_removed() {
+        let t = tempfile::tempdir().unwrap();
+        let dir = t.path();
+        fs::write(dir.join("share-office.conf"), "ipp 8631\n").unwrap();
+        let (keys, _) = read_keys(dir).unwrap();
+        let program = Path::new(if cfg!(windows) {
+            r"C:\Port Ripple\portripple.exe"
+        } else {
+            "/opt/Port Ripple/portripple"
+        });
+        open(&keys, program, dir, "office", "K7QF29XM4TRA").unwrap();
+        assert_eq!(peers(dir).unwrap(), []);
+        let key = base64(&public(&temporary("peer")));
+        let request = format!("{HELLO} 1 laptop {key}\n");
+        enroll(&keys, program, dir, HOST, &request).unwrap();
+        let laptop = Peer {
+            share: "office".into(),
+            computer: "laptop".into(),
+            key: key[key.len() - 8..].into(),
+        };
+        assert_eq!(peers(dir).unwrap(), [laptop]);
+        unpair(dir, "office", |_| true).unwrap();
+        assert_eq!(fs::read(&keys).unwrap(), b"");
     }
     #[test]
     fn finds_the_server_port() {

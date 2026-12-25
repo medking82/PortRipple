@@ -1,7 +1,8 @@
 //! Reads one keyboard, mouse or receiver on Linux. Each connected computer has
 //! its own process. A small file names the process that has the devices. While
 //! it names nobody, they work on this computer.
-use super::{AWAY, Choice, DENIED, HERE, KEY, MOVE, PING, TAKE, message};
+use super::{AWAY, BACK, Back, Choice, DENIED, HERE, KEY, MOVE, NOTE, PING, TAKE, message};
+use crate::shares::Grant;
 use std::{
     collections::BTreeSet,
     fs::{self, File, OpenOptions},
@@ -14,6 +15,8 @@ const TICK: Duration = Duration::from_millis(100);
 /// The client answers every second.
 const SILENCE: Duration = Duration::from_secs(6);
 const SETTLE: Duration = Duration::from_secs(5);
+/// Nobody uses devices that rest for this long.
+const REST: Duration = Duration::from_secs(2);
 const EVENT: usize = size_of::<libc::input_event>();
 const KEYS: usize = 96;
 
@@ -110,7 +113,7 @@ fn open(vendor: u16, product: u16, seen: &mut BTreeSet<PathBuf>) -> io::Result<V
         0 if closed => Err(io::Error::other(
             "This account cannot read input devices. Add it to the group \"input\" and sign in again.",
         )),
-        0 => Err(io::Error::other("Input device unavailable")),
+        0 => Err(io::Error::other(crate::shares::UNPLUGGED_INPUT)),
         _ => Ok(found),
     }
 }
@@ -233,7 +236,13 @@ fn release(held: &mut Vec<u16>, out: &mut Vec<u8>) {
     }
 }
 
-pub fn serve(vendor: u16, product: u16, dir: &Path, share: &str) -> io::Result<()> {
+pub fn serve(
+    vendor: u16,
+    product: u16,
+    dir: &Path,
+    share: &str,
+    mut grant: Grant,
+) -> io::Result<()> {
     let mut seen = BTreeSet::new();
     let mut devices = open(vendor, product, &mut seen)?;
     crate::eprint!("PortRipple/INPUT {vendor:04x}:{product:04x}");
@@ -245,10 +254,27 @@ pub fn serve(vendor: u16, product: u16, dir: &Path, share: &str) -> io::Result<(
     let (mut checked, mut pinged, mut heard) = (None::<Instant>, None::<Instant>, start);
     // The parts of a receiver appear one after another, so look a bit longer.
     let (mut retry, mut until) = (start, start + SETTLE);
-    let mut refused = 0;
+    let (mut refused, mut looked) = (0, start);
+    // The last movement here, while a computer waits for its devices.
+    let (mut waits, mut noted) = (None::<Instant>, None::<Instant>);
     loop {
         let now = Instant::now();
         let mut out = vec![];
+        if now - looked >= Grant::BEAT {
+            looked = now;
+            if !grant.stands() {
+                release(&mut held, &mut out);
+                out.extend(message(AWAY, 0, 0));
+                return send(&out);
+            }
+        }
+        if waits.is_some_and(|moved| now - moved >= REST) {
+            waits = None;
+            if choice.back(me) == Back::WhenIdle {
+                choice.write(Some(me))?;
+                checked = None;
+            }
+        }
         if checked.is_none_or(|t| now - t >= TICK) {
             checked = Some(now);
             let (active, live) = choice.read();
@@ -297,6 +323,12 @@ pub fn serve(vendor: u16, product: u16, dir: &Path, share: &str) -> io::Result<(
                 for d in &mut devices {
                     let _ = d.grab(false);
                 }
+            }
+            if !mine {
+                noted = None;
+            } else if noted.is_none_or(|t| now - t >= NOTE) {
+                noted = Some(now);
+                choice.note(me)?;
             }
             // Events that nobody watched are missing in the old state.
             if (mine, watch) != before {
@@ -354,17 +386,29 @@ pub fn serve(vendor: u16, product: u16, dir: &Path, share: &str) -> io::Result<(
                 return Ok(());
             }
             heard = now;
-            if buf[..n as usize].contains(&TAKE) {
-                match choice.read().0 {
-                    Some(other) if other != me && !crate::shares::switching(dir, share) => {
-                        send(&message(DENIED, 0, 0))?
-                    }
-                    _ => choice.write(Some(me))?,
+            let words = &buf[..n as usize];
+            if words.contains(&TAKE) {
+                waits = None;
+                if choice.may_take(me, crate::shares::switching(dir, share)) {
+                    choice.write(Some(me))?;
+                } else {
+                    send(&message(DENIED, 0, 0))?;
                 }
                 checked = None;
+            } else if words.contains(&BACK) && !mine {
+                match choice.back(me) {
+                    Back::Now => {
+                        choice.write(Some(me))?;
+                        checked = None;
+                    }
+                    found => {
+                        waits = (found == Back::WhenIdle).then_some(now);
+                        send(&message(AWAY, 0, 0))?;
+                    }
+                }
             }
         }
-        let (mut out, mut gone, mut switch) = (vec![], false, false);
+        let (mut out, mut gone, mut tap) = (vec![], false, false);
         for d in &mut devices {
             let Some(list) = events(&mut d.file) else {
                 gone = true;
@@ -372,14 +416,20 @@ pub fn serve(vendor: u16, product: u16, dir: &Path, share: &str) -> io::Result<(
             };
             if mine || watch {
                 for e in list.iter().filter(|e| e.type_ == 1) {
-                    switch |= gesture.key(e.code, e.value, now);
+                    tap |= gesture.key(e.code, e.value, now);
                 }
+            }
+            if waits.is_some() && !list.is_empty() {
+                // A person whose pointer is gone moves the mouse. One who types
+                // or clicks works here.
+                let pressed = list.iter().any(|e| e.type_ == 1 && e.value == 1);
+                waits = (!pressed).then_some(now);
             }
             if mine && d.grabbed {
                 encode(&list, d.fine, &mut held, &mut out);
             }
         }
-        switch |= (mine || watch) && gesture.held(now);
+        let held_down = (mine || watch) && gesture.held(now);
         if gone {
             devices.clear();
             gesture = Gesture::default();
@@ -393,8 +443,11 @@ pub fn serve(vendor: u16, product: u16, dir: &Path, share: &str) -> io::Result<(
         if !out.is_empty() {
             send(&out)?;
         }
-        if switch && crate::shares::switching(dir, share) {
+        if (tap || held_down) && crate::shares::switching(dir, share) {
             choice.next()?;
+            checked = None;
+        } else if tap && mine {
+            choice.write(None)?;
             checked = None;
         }
     }

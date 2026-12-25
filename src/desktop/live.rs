@@ -1,3 +1,4 @@
+use crate::fido::Pause;
 use eframe::egui::Context;
 use notify::{RecursiveMode, Watcher};
 use std::{
@@ -41,6 +42,9 @@ pub struct Live {
     #[cfg(target_os = "linux")]
     target: Target,
     pub clients: BTreeMap<String, BTreeSet<String>>,
+    pub paused: Option<Pause>,
+    /// A session, a share or a mounted folder just changed.
+    pub changed: bool,
     rx: Receiver<bool>,
     _watch: Option<notify::RecommendedWatcher>,
     next: Instant,
@@ -63,6 +67,8 @@ impl Live {
                     if name.starts_with(".remote-")
                         || name.starts_with(".client-")
                         || name.starts_with("share-")
+                        || name == Pause::FILE
+                        || (name.starts_with("mount-") && name.ends_with(".state"))
                     {
                         let _ = files.send(name.starts_with("share-"));
                         context.lock().unwrap().request_repaint();
@@ -98,6 +104,8 @@ impl Live {
             target,
             remote: remote_keys(dir),
             clients: crate::sessions::clients(dir),
+            paused: Pause::read(dir),
+            changed: false,
             rx,
             _watch: watch,
             next: Instant::now() + Duration::from_secs(4),
@@ -110,18 +118,19 @@ impl Live {
     }
     pub fn changes(&mut self, ctx: &Context, dir: &Path) -> bool {
         let mut scan = false;
-        let mut changed = false;
+        self.changed = false;
         for usb in self.rx.try_iter() {
             scan |= usb;
-            changed = true;
+            self.changed = true;
         }
         let fallback = !self.usb || self._watch.is_none();
         let monitor = fallback || !self.clients.is_empty() || !self.remote.is_empty();
         let now = Instant::now();
-        if changed || (monitor && now >= self.next) {
+        if self.changed || (monitor && now >= self.next) {
             scan |= fallback && now >= self.next;
             self.remote = remote_keys(dir);
             self.clients = crate::sessions::clients(dir);
+            self.paused = Pause::read(dir);
             self.next = now + Duration::from_secs(4);
         }
         if fallback || !self.clients.is_empty() || !self.remote.is_empty() {
@@ -149,4 +158,41 @@ fn session_events_update_without_manual_refresh() {
         }
     }
     drop(session);
+}
+#[test]
+fn a_wrong_pin_shows_without_manual_refresh() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = Context::default();
+    let mut live = Live::new(&ctx, dir.path());
+    let marker = dir.path().join("pin-paused");
+    for paused in [true, false] {
+        if paused {
+            std::fs::write(&marker, "PIN verification failed").unwrap();
+        } else {
+            std::fs::remove_file(&marker).unwrap();
+        }
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while live.paused.is_some() != paused {
+            assert!(Instant::now() < deadline, "missing change to {paused}");
+            std::thread::sleep(Duration::from_millis(40));
+            live.changes(&ctx, dir.path());
+        }
+    }
+}
+#[test]
+fn a_mount_that_changes_is_noticed_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = Context::default();
+    let mut live = Live::new(&ctx, dir.path());
+    let file = dir.path().join("mount-films.state");
+    for text in ["{}", "[]"] {
+        crate::pair::replace(&file, text.as_bytes()).unwrap();
+        let start = Instant::now();
+        live.changed = false;
+        while !live.changed {
+            assert!(start.elapsed() < Duration::from_secs(3), "missing change");
+            std::thread::sleep(Duration::from_millis(20));
+            live.changes(&ctx, dir.path());
+        }
+    }
 }

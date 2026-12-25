@@ -54,7 +54,9 @@ fn encode(text: &str) -> Vec<u8> {
         fn GetConsoleOutputCP() -> u32;
     }
     // Over SSH the reader is a terminal on another system, which expects UTF-8.
-    if text.is_ascii() || std::env::var_os("SSH_CONNECTION").is_some() {
+    // So does the app that started this process.
+    let ssh = std::env::var_os("SSH_CONNECTION").is_some();
+    if text.is_ascii() || ssh || crate::messages::app() {
         return text.as_bytes().to_vec();
     }
     // SAFETY: the function has no preconditions. Zero means no console.

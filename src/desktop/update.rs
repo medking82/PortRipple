@@ -7,8 +7,8 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
     sync::{
-        Arc,
-        atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering::Relaxed},
         mpsc::{self, Receiver},
     },
     time::{Duration, Instant, SystemTime},
@@ -16,8 +16,17 @@ use std::{
 const ROOT: &str = "https://github.com/medking82/PortRipple/releases";
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 const SECOND: Duration = Duration::from_secs(1);
-/// The window closed so that the new version can start.
-static RESTART: AtomicBool = AtomicBool::new(false);
+/// The window closed so that the new version can start: its profile, and the
+/// links that it had open.
+static RESTART: Mutex<Option<(PathBuf, Vec<String>)>> = Mutex::new(None);
+/// The file that tells the new version about them. The first line is the time in
+/// seconds, and each other line is an `entry`.
+const LINKS: &str = "open-links";
+/// One link in that file. Somebody can enter the alias of a keyboard and mouse
+/// by hand as a printer, so the kind tells what the person allowed.
+pub fn entry(alias: &str, kind: crate::pair::Kind) -> String {
+    format!("{alias} {}", kind.name())
+}
 /// Transfers and pairings that run now. Their page may be closed already, so
 /// the threads themselves are counted.
 static RUNNING: AtomicU64 = AtomicU64::new(0);
@@ -53,7 +62,7 @@ fn asset() -> Option<&'static str> {
         _ => None,
     }
 }
-fn version(s: &str) -> Option<[u32; 3]> {
+pub fn version(s: &str) -> Option<[u32; 3]> {
     let mut n = s.split('.');
     let mut v = [0; 3];
     for x in &mut v {
@@ -191,7 +200,7 @@ fn install(r: Release, got: &AtomicU64) -> Option<State> {
     // An installed copy updates in place. A copy from the ZIP file opens the
     // installer, because it may sit in any folder.
     #[cfg(windows)]
-    if let Some(folder) = std::env::current_exe().ok()?.parent()
+    if let Some(folder) = crate::program().ok()?.parent()
         && folder.join("Uninstall.exe").is_file()
     {
         use std::os::windows::process::CommandExt;
@@ -235,14 +244,13 @@ fn open(file: &Path) -> Option<()> {
     .success()
     .then_some(())
 }
-/// The file that an update replaces. The system reports another name for the
-/// running program after that, so this is read at the start.
-pub fn program() -> Option<PathBuf> {
+/// The file that an update replaces.
+fn program() -> Option<PathBuf> {
     #[cfg(target_os = "linux")]
     if let Some(image) = std::env::var_os("APPIMAGE") {
         return Some(image.into());
     }
-    std::env::current_exe().ok()
+    crate::program().ok()
 }
 type Stamp = Option<(u64, SystemTime)>;
 fn stamp(path: &Path) -> Stamp {
@@ -317,8 +325,8 @@ impl Update {
         }
     }
     /// Starts the new version after the window has closed.
-    pub fn relaunch(&self) {
-        RESTART.store(true, Relaxed);
+    pub fn relaunch(&self, dir: &Path, links: Vec<String>) {
+        *RESTART.lock().unwrap() = Some((dir.into(), links));
     }
     /// Looks for a new version once a day. Nothing is downloaded or installed
     /// until the user asks for it.
@@ -439,11 +447,28 @@ impl Update {
         }
     }
 }
+/// The links that the last window had when it closed for an update. Only the
+/// first window after that gets them, and only if it starts soon.
+pub fn links(dir: &Path) -> Vec<String> {
+    let file = dir.join(LINKS);
+    let text = fs::read_to_string(&file).unwrap_or_default();
+    let _ = fs::remove_file(file);
+    let mut lines = text.lines().map(str::to_owned);
+    let closed = lines.next().and_then(|time| time.parse().ok());
+    match closed.and_then(|time| crate::pair::now().checked_sub(time)) {
+        Some(0..=120) => lines.collect(),
+        _ => vec![],
+    }
+}
 /// Runs after the window has closed and everything it held is gone.
-pub fn relaunch(dir: Option<&Path>, program: Option<PathBuf>) -> io::Result<()> {
-    let (true, Some(program)) = (RESTART.load(Relaxed), program) else {
+pub fn relaunch(dir: Option<&Path>) -> io::Result<()> {
+    let closed = RESTART.lock().unwrap().take();
+    let (Some((profile, links)), Some(program)) = (closed, program()) else {
         return Ok(());
     };
+    // The new version has to start in any case.
+    let text = [vec![crate::pair::now().to_string()], links].concat();
+    let _ = crate::pair::replace(&profile.join(LINKS), text.join("\n").as_bytes());
     #[cfg(target_os = "macos")]
     if let Some(app) = program.ancestors().nth(3)
         && app.extension().is_some_and(|e| e == "app")
@@ -556,6 +581,83 @@ mod tests {
         update.go(&ctx);
         assert!(!update.finish(&ctx, true, true));
         assert!(update.finish(&ctx, true, false));
+    }
+    #[cfg(unix)]
+    #[test]
+    fn the_restart_button_keeps_the_open_links() {
+        use crate::{
+            desktop::{
+                Page,
+                tests::{click_on, connected, logic},
+            },
+            messages::Reason,
+            model::State as Link,
+            pair::Kind,
+        };
+        let none = || Reason::said("");
+        let (dir, mut app, _heard) = connected(vec![
+            (Kind::Printer, "office", Some(Link::Up), none()),
+            (Kind::Input, "mouse", Some(Link::Up), none()),
+            // Another computer uses this one now, and keeps it.
+            (Kind::Input, "keyboard", Some(Link::Away(None)), none()),
+        ]);
+        app.page = Page::Appearance;
+        app.update.state = State::Ready;
+        click_on(&mut app, "Restart to finish updating");
+        assert!(logic(&mut app).contains(&ViewportCommand::Close));
+        let (profile, links) = RESTART.lock().unwrap().take().unwrap();
+        assert_eq!(profile, dir.path());
+        assert_eq!(links, ["office-desk ipp", "mouse-desk input"]);
+    }
+    /// The new version takes the place of the process, so another one does it.
+    #[cfg(unix)]
+    #[test]
+    fn the_new_version_starts_and_learns_the_links() {
+        use std::os::unix::fs::PermissionsExt;
+        const PROFILE: &str = "PORTRIPPLE_TEST_PROFILE";
+        const THIS: &str = "desktop::update::tests::the_new_version_starts_and_learns_the_links";
+        if let Some(dir) = std::env::var_os(PROFILE) {
+            let links = vec!["office ipp".into(), "mouse input".into()];
+            Update::default().relaunch(Path::new(&dir), links);
+            panic!("{:?}", relaunch(None));
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let restart = |profile: &Path| {
+            let mut run = Command::new(crate::program().unwrap());
+            run.args(["--exact", THIS]).env("HOME", dir.path());
+            let out = run.env(PROFILE, profile).output().unwrap();
+            // This test and then the new version, which is the same program here.
+            let text = String::from_utf8_lossy(&out.stdout);
+            assert_eq!(text.matches("running ").count(), 2, "{text}");
+        };
+        restart(dir.path());
+        let file = fs::metadata(dir.path().join(LINKS)).unwrap();
+        assert_eq!(file.permissions().mode() & 0o777, 0o600);
+        assert_eq!(links(dir.path()), ["office ipp", "mouse input"]);
+        // Only the first window gets them.
+        assert!(links(dir.path()).is_empty());
+        // The new version starts as well when the file cannot be written.
+        restart(&dir.path().join("gone"));
+    }
+    #[test]
+    fn an_old_or_damaged_list_opens_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(LINKS);
+        let now = crate::pair::now();
+        for (text, good) in [
+            (format!("{}\noffice ipp\n", now - 100), true),
+            (format!("{}\noffice ipp\n", now - 130), false),
+            // The clock was wrong.
+            (format!("{}\noffice ipp\n", now + 100), false),
+            ("office ipp\n".into(), false),
+            (String::new(), false),
+        ] {
+            fs::write(&file, &text).unwrap();
+            assert_eq!(links(dir.path()) == ["office ipp"], good, "{text}");
+            assert!(!file.exists());
+        }
+        fs::write(&file, b"\xff\n").unwrap();
+        assert!(links(dir.path()).is_empty() && !file.exists());
     }
     #[test]
     fn signed_metadata() {

@@ -1,5 +1,8 @@
 //! The same immediate-mode Rust UI and device policy run on all three platforms.
 mod appearance;
+#[cfg(target_os = "macos")]
+mod cocoa;
+mod computers;
 pub(crate) mod files;
 mod glyphs;
 pub(crate) mod update;
@@ -8,6 +11,7 @@ mod glass;
 #[cfg(target_os = "linux")]
 mod gnome;
 mod home;
+mod jobs;
 mod live;
 mod motion;
 mod paint;
@@ -16,6 +20,7 @@ mod sharing;
 #[cfg(target_os = "linux")]
 mod tray;
 use crate::{
+    fido::Pause,
     lang::{self, Lang, NAMES},
     model::{self, Kind, Row, Tunnel},
     shares,
@@ -23,6 +28,7 @@ use crate::{
 use eframe::egui::*;
 use paint::*;
 use std::{
+    collections::BTreeMap,
     fs, io,
     path::{Path, PathBuf},
     sync::mpsc::{self, Receiver},
@@ -71,16 +77,24 @@ struct Console {
     reopen: bool,
     brand: TextureHandle,
     quitting: bool,
+    /// The message says that the shares cannot be read.
+    unlisted: bool,
     /// The user closed the window while it has connections.
     closing: bool,
     files: files::Files,
+    transfer: Option<files::Transfer>,
     pairing: pairing::Pairing,
     sharing: sharing::Sharing,
+    jobs: jobs::Jobs,
+    computers: computers::Computers,
     home: home::Home,
     glyphs: glyphs::Glyphs,
     update: update::Update,
     #[cfg(target_os = "macos")]
-    backdrop: Option<objc2::rc::Retained<objc2_app_kit::NSVisualEffectView>>,
+    backdrop: Option<objc2::rc::Retained<objc2_app_kit::NSView>>,
+    /// The window buttons lie over the sidebar. Not in full screen.
+    #[cfg(target_os = "macos")]
+    lights: Option<bool>,
     choosing_language: bool,
     /// The last result of `growth`.
     growth: f32,
@@ -97,6 +111,8 @@ struct Console {
     local: Vec<Row>,
     shared: Vec<Row>,
     removing: Option<Row>,
+    /// A key that was paused after a wrong PIN.
+    resuming: Option<Row>,
     leaving: Option<home::Leaving>,
     leave_job: Option<Receiver<io::Result<()>>>,
     scan_error: String,
@@ -111,6 +127,8 @@ struct Console {
     key: bool,
     adding_link: bool,
     tunnels: Vec<Tunnel>,
+    /// Why the last connection of a pairing ended.
+    ended: BTreeMap<String, crate::messages::Reason>,
     ctx: Context,
     scan: Option<Receiver<io::Result<Vec<Row>>>>,
     worker: Option<Receiver<io::Result<()>>>,
@@ -129,15 +147,21 @@ impl Console {
         let mut app = Self {
             brand: brand_texture(ctx),
             quitting: false,
+            unlisted: false,
             closing: false,
             files: files::Files::default(),
+            transfer: None,
             pairing: pairing::Pairing::default(),
             sharing: sharing::Sharing::default(),
+            jobs: jobs::Jobs::default(),
+            computers: computers::Computers::default(),
             home: home::Home::default(),
             glyphs: glyphs::Glyphs::new(ctx, lang.0),
             update: update::Update::new(),
             #[cfg(target_os = "macos")]
             backdrop: None,
+            #[cfg(target_os = "macos")]
+            lights: None,
             finish: Finish::load(&dir),
             applied: (false, true),
             #[cfg(target_os = "linux")]
@@ -158,6 +182,7 @@ impl Console {
             local: vec![],
             shared: vec![],
             removing: None,
+            resuming: None,
             leaving: None,
             leave_job: None,
             scan_error: String::new(),
@@ -172,6 +197,7 @@ impl Console {
             key: false,
             adding_link: false,
             tunnels: vec![],
+            ended: BTreeMap::new(),
             ctx: ctx.clone(),
             scan: None,
             worker: None,
@@ -179,15 +205,25 @@ impl Console {
         app.refresh();
         if !cfg!(any(test, feature = "visual-tests")) {
             motion::respect();
+            app.restore(&crate::pair::links(), crate::attach::reopen);
         }
         app
     }
+    /// This also runs when a device or a share changes, so a message that the
+    /// user may not have read yet stays.
     fn refresh(&mut self) {
-        self.error.clear();
+        if std::mem::take(&mut self.unlisted) {
+            self.error.clear();
+        }
+        self.computers.load(&self.ctx, &self.dir);
         match model::grants(&self.dir) {
-            Ok(g) => self.shared = g,
+            Ok(g) => {
+                let old = std::mem::replace(&mut self.shared, g);
+                self.look_at_folders(&old);
+            }
             Err(e) => {
                 self.error = e.to_string();
+                self.unlisted = true;
                 self.shared.clear();
                 self.local.clear();
                 return;
@@ -219,15 +255,29 @@ impl Console {
         let p = ui.painter().clone();
         let x = side.left();
         let y = side.top();
-        self.wall.pane(&p, ui.max_rect(), side, 22, 146);
-        let logo = r(x + 11., y + 15., 30., 30.);
-        p.image(self.brand.id(), logo, r(0., 0., 1., 1.), PAPER);
-        if rail {
+        // On macOS the window buttons come first in this row. They do not grow.
+        #[cfg(target_os = "macos")]
+        let lights = (self.lights == Some(true)).then(|| {
+            let zoom = ui.ctx().zoom_factor();
+            cocoa::LIGHTS.map(|v| v / zoom)
+        });
+        #[cfg(not(target_os = "macos"))]
+        let lights = None::<[f32; 2]>;
+        let (logo, size) = match lights {
+            Some([middle, end]) => (r(end + 11., middle - 12., 24., 24.), 16.),
+            None if rail => (r(x + ICONS / 2. - 15., y + 15., 30., 30.), 18.),
+            None => (r(x + 11., y + 15., 30., 30.), 18.),
+        };
+        if !(rail && lights.is_some()) {
+            p.image(self.brand.id(), logo, r(0., 0., 1., 1.), PAPER);
+        }
+        if !rail {
+            let at = logo.right_center() + vec2(size / 2. - 3., 0.);
+            label(&p, at.x, at.y, "PortRipple", size, INK);
+        } else if lights.is_none() {
             let version = concat!("PortRipple ", env!("CARGO_PKG_VERSION"));
             ui.interact(logo, ui.scope_id().with("logo"), Sense::hover())
                 .on_hover_text(version);
-        } else {
-            label(&p, x + 48., y + 30., "PortRipple", 18., INK);
         }
         let base = side.bottom() - 20.;
         let picker = r(x + 8., base - 46., side.width() - 16., 30.);
@@ -278,10 +328,11 @@ impl Console {
                 (lang::CLIENT[self.lang.0], 201.),
             ] {
                 if rail {
-                    let line = [pos2(x + 14., y + top), pos2(x + 38., y + top)];
-                    p.line_segment(line, Stroke::new(1., rgb(0x9fb6d2)));
+                    let middle = side.center().x;
+                    let line = [pos2(middle - 12., y + top), pos2(middle + 12., y + top)];
+                    p.line_segment(line, Stroke::new(1., shade(90)));
                 } else {
-                    label(&p, x + 17., y + top, title, 13., MUTED)
+                    label(&p, x + 17., y + top, title, 13., QUIET)
                 }
             }
             let pages = [
@@ -302,7 +353,7 @@ impl Console {
                 let id = ui.scope_id().with("nav");
                 let cy = y + 36. * motion::to(ui.ctx(), id, dy / 36., motion::SLIDE);
                 let rect = r(x + 8., cy - 17., side.width() - 16., 34.);
-                self.wall.pane(&p, ui.max_rect(), rect, 17, 215);
+                self.wall.pill(&p, rect);
             }
             for (i, (page, title, dy)) in pages.iter().enumerate() {
                 let cy = y + dy;
@@ -316,8 +367,8 @@ impl Console {
                     let glow = Color32::from_white_alpha(100);
                     p.rect_filled(rect, 17, glow.gamma_multiply(motion::lit(&resp)));
                 }
-                let col = if active { BLUE } else { INK };
-                let c = pos2(x + 26., cy);
+                let col = if active { LINK } else { INK };
+                let c = pos2(if rail { side.center().x } else { x + 26. }, cy);
                 let stroke = Stroke::new(1.6, col);
                 let line = |a, b| {
                     p.line_segment([c + a, c + b], stroke);
@@ -377,7 +428,7 @@ impl Console {
                     } else {
                         pos2(side.right() - 23., cy)
                     };
-                    p.circle_filled(at, 4., if ok { rgb(0x128851) } else { MUTED });
+                    p.circle_filled(at, 4., if ok { GREEN } else { MUTED });
                 }
                 if !rail {
                     // The count and the status dot need the end of the row.
@@ -416,7 +467,13 @@ impl Console {
             self.choosing_language = !self.choosing_language;
             ui.ctx().request_repaint();
         }
-        p.rect_filled(picker, 15, Color32::from_white_alpha(224));
+        p.rect(
+            picker,
+            15,
+            PAPER,
+            Stroke::new(1., FIELD),
+            StrokeKind::Inside,
+        );
         if rail {
             // A globe.
             let c = picker.center();
@@ -450,7 +507,7 @@ impl Console {
             let tag = tag.to_owned();
             let name = format!("{} {tag}", lang::UPDATE[self.lang.0]);
             let pill = if rail {
-                r(x + 8., base - 11., 36., 24.)
+                r(x + 8., base - 11., side.width() - 16., 24.)
             } else {
                 r(side.right() - 82., base - 11., 74., 24.)
             };
@@ -509,7 +566,7 @@ impl Console {
             Align2::RIGHT_CENTER,
             format!("{}: {count}", lang::CLIENTS[self.lang.0]),
             FontId::proportional(14.),
-            if count > 0 { rgb(0x087444) } else { MUTED },
+            if count > 0 { GREEN } else { MUTED },
         );
         if button(
             ui,
@@ -517,6 +574,7 @@ impl Console {
             lang::REFRESH[self.lang.0],
             false,
         ) {
+            self.error.clear();
             self.refresh();
             return;
         }
@@ -538,8 +596,8 @@ impl Console {
         let mut change = None;
         let mut toggle = None;
         let mut add = None;
-        let (mut offer, mut open, mut move_, mut give, mut resume) =
-            (None, false, None, None, None);
+        let (mut offer, mut open, mut move_, mut give, mut resume, mut paired) =
+            (None, false, None, None, None, None);
         if local && self.scan.is_some() && rows.is_empty() {
             label(&p, x, y + 34., lang::WAIT[self.lang.0], 15., MUTED);
             return;
@@ -608,24 +666,40 @@ impl Console {
                             if i > 0 {
                                 p.line_segment(
                                     [pos2(x + 48., rect.top()), pos2(end, rect.top())],
-                                    Stroke::new(1., rgb(0xdce6ef)),
+                                    Stroke::new(1., shade(38)),
                                 );
                             }
                             glyph(&p, pos2(x + 20., cy), row.kind);
+                            // Its controls rest while it changes. A folder that
+                            // hangs must not keep its share, so then the bin stays.
+                            let running = self.jobs.running(&row.title);
+                            let opens = running.is_some_and(|c| c.opens);
+                            let mut controls = UiBuilder::new().id_salt(&row.title);
+                            if running.is_some() && !opens {
+                                controls = controls.disabled();
+                            }
+                            let l = self.lang.0;
+                            let paused = row.kind == Kind::Key && self.live.paused.is_some();
+                            // The switch or the bin stands to the right of this, and
+                            // the button of a paused key to its left.
+                            let aside = end - if local { 60. } else { BIN + 8. };
+                            let free = aside - if paused { 94. } else { 4. };
+                            // The title ends where the link to its computers begins.
+                            let mut edge = if disk { end } else { free };
+                            if let Some(name) = row.grant.as_ref().filter(|_| !local) {
+                                let at = pos2(edge, cy - if disk { 25. } else { 10. });
+                                let (left, clicked) = self.computers.link(ui, at, name, l);
+                                edge = left;
+                                if clicked {
+                                    paired = Some(name.clone());
+                                }
+                            }
                             if let Some(volume) = row.volume {
                                 use crate::storage::Volume;
-                                let l = self.lang.0;
                                 let paused = volume == Volume::Paused;
-                                let (state, color) = if paused {
-                                    (lang::PAUSED[l], MUTED)
-                                } else if volume == Volume::Verify {
-                                    (lang::VERIFY_DISK[l], rgb(0x9b4d05))
-                                } else if volume == Volume::Offline {
-                                    (lang::MISSING[l], rgb(0x9b4d05))
-                                } else if self.live.clients.contains_key(&row.title) {
-                                    (lang::CONNECTED[l], rgb(0x087444))
-                                } else {
-                                    (lang::READY_DISK[l], rgb(0x087444))
+                                let (color, state) = match opens {
+                                    true => (MUTED, lang::CHECKING[l].into()),
+                                    false => home::state(row, &self.live, l),
                                 };
                                 let left = x + 48.;
                                 let online = volume == Volume::Online;
@@ -638,22 +712,29 @@ impl Console {
                                 };
                                 let clip = r(left, cy - 38., end - left, 45.);
                                 let text = p.with_clip_rect(clip.intersect(p.clip_rect()));
-                                label(&text, left, cy - 25., &row.title, 16., INK);
+                                home::line(&p, left, cy - 25., &row.title, 16., edge - left, INK);
                                 label(&text, left, cy - 5., detail, 14., MUTED);
-                                ui.interact(clip, ui.scope_id().with(("path", i)), Sense::hover())
-                                    .on_hover_text(format!("{}\n{}", row.title, row.detail));
+                                let path = clip.with_max_x(edge);
+                                ui.interact(path, ui.scope_id().with(("path", i)), Sense::hover())
+                                    .on_hover_text(format!(
+                                        "{}\n{}\n{state}",
+                                        row.title, row.detail
+                                    ));
                                 let (access, small) = (132., 86.);
                                 let mut taken = small + 6. + BIN;
                                 if online {
                                     taken += access + 6.;
                                 }
-                                let status = p.with_clip_rect(
-                                    r(left - 6., cy + 6., end - left - taken, 30.)
-                                        .intersect(p.clip_rect()),
-                                );
-                                status.circle_filled(pos2(left + 4., cy + 21.), 4., color);
-                                label(&status, left + 16., cy + 21., state, 14., color);
-                                ui.push_id(&row.title, |ui| {
+                                p.circle_filled(pos2(left + 4., cy + 21.), 4., color);
+                                let room = end - left - taken - 22.;
+                                home::line(&p, left + 16., cy + 21., &state, 14., room, color);
+                                ui.scope_builder(controls, |ui| {
+                                    if bin(ui, r(end - BIN, cy + 6., BIN, BIN), lang::REMOVE[l]) {
+                                        self.removing = Some(row.clone());
+                                    }
+                                    if opens {
+                                        ui.disable();
+                                    }
                                     if online
                                         && button(
                                             ui,
@@ -680,30 +761,17 @@ impl Console {
                                     ) {
                                         change = Some(row.clone());
                                     }
-                                    if bin(ui, r(end - BIN, cy + 6., BIN, BIN), lang::REMOVE[l]) {
-                                        self.removing = Some(row.clone());
-                                    }
                                 });
                                 continue;
                             }
                             if movable {
-                                let l = self.lang.0;
                                 let (left, low) = (x + 48., cy + 21.);
                                 let detail = home::describe(row, l);
-                                let wide = end - left;
-                                home::line(&p, left, cy - 25., &row.title, 16., wide, INK);
-                                home::line(&p, left, cy - 5., &detail, 14., wide, MUTED);
-                                let peers = self.live.clients.get(&row.title);
-                                let ready = sharing::ready(row);
-                                let names = |set: &std::collections::BTreeSet<String>| {
-                                    set.iter().cloned().collect::<Vec<_>>().join(", ")
-                                };
-                                let (state, color) = match peers {
-                                    Some(set) => (names(set), home::GREEN),
-                                    None if ready => (lang::IDLE[l].into(), MUTED),
-                                    None => (lang::MISSING[l].into(), home::AMBER),
-                                };
-                                ui.push_id(&row.title, |ui| {
+                                home::line(&p, left, cy - 25., &row.title, 16., edge - left, INK);
+                                home::line(&p, left, cy - 5., &detail, 14., end - left, MUTED);
+                                let used = self.live.clients.contains_key(&row.title);
+                                let (color, state) = home::state(row, &self.live, l);
+                                ui.scope_builder(controls, |ui| {
                                     let bin_at = r(end - BIN, low - BIN / 2., BIN, BIN);
                                     if bin(ui, bin_at, lang::REMOVE[l]) {
                                         self.removing = Some(row.clone());
@@ -720,12 +788,12 @@ impl Console {
                                         .on_hover_text(lang::SWITCH_NOTE[l]);
                                     let action = r(words.left() - 116., low - 14., 112., 28.);
                                     let mut stop = words.left();
-                                    if row.spec[0] == "input" && peers.is_some() {
+                                    if row.spec[0] == "input" && used {
                                         stop = action.left();
                                         if button(ui, action, lang::GIVE[l], false) {
                                             give = Some(row.title.clone());
                                         }
-                                    } else if peers.is_none() && !ready {
+                                    } else if !used && !sharing::ready(row) {
                                         stop = action.left();
                                         if button(ui, action, lang::RESUME[l], true) {
                                             resume = Some(row.clone());
@@ -737,48 +805,53 @@ impl Console {
                                 });
                                 continue;
                             }
-                            let text_rect = r(x + 46., cy - 24., end - x - 180., 48.);
-                            let clipped = p.with_clip_rect(text_rect.intersect(p.clip_rect()));
-                            label(&clipped, x + 48., cy - 10., &row.title, 16., INK);
+                            // A word stands before the switch.
+                            if local && !paused {
+                                edge = end - 134.;
+                            }
+                            let mut left = x + 48.;
+                            home::line(&p, left, cy - 10., &row.title, 16., edge - left, INK);
                             let peers = row
                                 .grant
                                 .as_ref()
                                 .and_then(|name| self.live.clients.get(name));
-                            let damaged = row.damaged();
-                            let detail = peers.map_or_else(
-                                || {
-                                    if damaged {
-                                        lang::DAMAGED[self.lang.0].into()
-                                    } else {
-                                        home::describe(row, self.lang.0)
-                                    }
-                                },
-                                |set| {
-                                    format!(
-                                        "{}    {}",
-                                        home::describe(row, self.lang.0),
-                                        set.iter().cloned().collect::<Vec<_>>().join(", ")
-                                    )
-                                },
-                            );
-                            label(&clipped, x + 48., cy + 11., &detail, 14., MUTED);
+                            let (mut color, mut detail) = (MUTED, home::describe(row, l));
+                            if !local || paused {
+                                let (now, state) = home::state(row, &self.live, l);
+                                p.circle_filled(pos2(left + 4., cy + 11.), 4., now);
+                                left += 15.;
+                                color = now;
+                                detail = match row.damaged() {
+                                    true => state,
+                                    false => format!("{state}    {detail}"),
+                                };
+                            } else if let Some(set) = peers {
+                                let names = set.iter().cloned().collect::<Vec<_>>().join(", ");
+                                detail = format!("{detail}    {names}");
+                            }
+                            let room = if local { edge } else { free } - left;
+                            home::line(&p, left, cy + 11., &detail, 14., room, color);
                             ui.interact(
-                                text_rect,
+                                r(x + 46., cy - 24., edge - x - 46., 48.),
                                 ui.scope_id().with(("device", i)),
                                 Sense::hover(),
                             )
                             .on_hover_text(format!("{}\n{detail}", row.title));
-                            if damaged {
-                                ui.push_id(&row.title, |ui| {
-                                    if bin(
-                                        ui,
-                                        r(end - BIN, cy - BIN / 2., BIN, BIN),
-                                        lang::REMOVE[self.lang.0],
-                                    ) {
-                                        self.removing = Some(row.clone());
-                                    }
-                                });
-                            } else if row.spec.is_empty() {
+                            ui.scope_builder(controls.clone(), |ui| {
+                                let b = r(aside - 86., cy - 14., 86., 28.);
+                                if paused && button(ui, b, lang::RESUME[l], true) {
+                                    self.resuming = Some(row.clone());
+                                }
+                                // A saved share is gone when it is off, so ask first.
+                                let b = r(end - BIN, cy - BIN / 2., BIN, BIN);
+                                if !local && bin(ui, b, lang::REMOVE[l]) {
+                                    self.removing = Some(row.clone());
+                                }
+                            });
+                            if !local {
+                                continue;
+                            }
+                            if row.spec.is_empty() {
                                 let print = row.kind == Kind::Printer;
                                 let t = if row.grant.is_some() {
                                     lang::SHARED[self.lang.0]
@@ -803,34 +876,19 @@ impl Console {
                                 }
                             } else {
                                 let on = row.grant.is_some();
-                                let b = r(end - 47., cy - 13., 47., 26.);
-                                let edge = if local { end - 60. } else { end - BIN - 12. };
-                                {
-                                    let color = if on { rgb(0x13854e) } else { MUTED };
-                                    p.text(
-                                        pos2(edge, cy),
-                                        Align2::RIGHT_CENTER,
-                                        if peers.is_some() {
-                                            lang::CONNECTED[self.lang.0]
-                                        } else if on {
-                                            lang::IDLE[self.lang.0]
-                                        } else {
-                                            lang::OFF[self.lang.0]
-                                        },
-                                        FontId::proportional(14.),
-                                        color,
-                                    );
+                                if !paused {
+                                    let (word, color) = match peers {
+                                        Some(_) => (lang::CONNECTED[l], GREEN),
+                                        None if on => (lang::IDLE[l], MUTED),
+                                        None => (lang::OFF[l], MUTED),
+                                    };
+                                    let at = pos2(aside, cy);
+                                    let font = FontId::proportional(14.);
+                                    p.text(at, Align2::RIGHT_CENTER, word, font, color);
                                 }
+                                let b = r(end - 47., cy - 13., 47., 26.);
                                 let id = (local, &row.title, &row.detail);
-                                // A saved share is gone when it is off, so ask first.
-                                if !local {
-                                    let b = r(end - BIN, cy - BIN / 2., BIN, BIN);
-                                    ui.push_id(&row.title, |ui| {
-                                        if bin(ui, b, lang::REMOVE[self.lang.0]) {
-                                            self.removing = Some(row.clone());
-                                        }
-                                    });
-                                } else if switch(ui, b, id, &row.title, on) {
+                                if switch(&mut ui.new_child(controls), b, id, &row.title, on) {
                                     toggle = Some(i)
                                 }
                             }
@@ -848,6 +906,9 @@ impl Console {
         if let Some(name) = give {
             self.sharing.give(&name);
         }
+        if let Some(name) = paired {
+            self.computers.show(name, &self.ctx, &self.dir);
+        }
         if let Some(row) = resume {
             self.resume(&row);
             return;
@@ -857,11 +918,7 @@ impl Console {
             return;
         }
         if let Some(row) = change {
-            let result = crate::storage::change_share(&self.dir, &row.title, &row.spec[1], false);
-            self.refresh();
-            if let Err(e) = result {
-                self.error = e.to_string();
-            }
+            self.change_folder(row, false);
             return;
         }
         if let Some(i) = storage {
@@ -880,27 +937,22 @@ impl Console {
             return;
         }
         if let Some(i) = toggle {
-            self.switch_off_or_on(rows[i].clone());
+            // Another computer loses the device, so ask first.
+            if self.in_use(&rows[i]) {
+                self.removing = Some(rows[i].clone());
+            } else {
+                self.switch_off_or_on(rows[i].clone());
+            }
         }
         if let Some(usb) = add {
             self.mode(usb);
             self.navigate(Page::Add)
         }
     }
-    fn switch_off_or_on(&mut self, row: Row) {
-        let (dir, lang) = (self.dir.clone(), self.lang);
-        let (tx, rx) = mpsc::channel();
-        hid_job(move || {
-            let _ = tx.send(row.toggle(&dir, lang).map(|()| row));
-        });
-        let result = rx
-            .recv()
-            .unwrap_or_else(|_| Err(io::Error::other("HID error")));
-        self.refresh();
-        match result {
-            Ok(row) => self.give_back(&row),
-            Err(e) => self.error = e.to_string(),
-        }
+    /// Whether another computer uses this share now.
+    fn in_use(&self, row: &Row) -> bool {
+        let name = row.grant.as_ref();
+        name.is_some_and(|name| self.live.clients.contains_key(name))
     }
     /// Asks before a share is removed, on every page that has the button.
     fn confirm_removal(&mut self, ctx: &Context) {
@@ -908,31 +960,59 @@ impl Console {
             return;
         };
         let l = self.lang.0;
-        // A folder stops at once. Other sessions run until they end.
-        let live = row.volume.is_none() && self.live.clients.contains_key(&row.title);
+        let live = self.in_use(&row);
+        let share = row.grant.as_deref().unwrap_or_default();
+        let paired = self.computers.of(share).next().is_some();
         let answer = question(
             ctx,
-            lang::REMOVE[l],
-            lang::CANCEL_REMOVE[l],
+            [lang::REMOVE[l], lang::CANCEL_REMOVE[l]],
             &row.title,
             &home::describe(&row, l),
-            lang::KEEP_FILES[l],
+            if self.computers.forget {
+                lang::FORGET_THEM_NOTE[l]
+            } else {
+                lang::KEEP_FILES[l]
+            },
             live.then_some(lang::REMOVE_LIVE[l]),
+            paired.then_some((lang::FORGET_THEM[l], &mut self.computers.forget)),
         );
-        if answer.is_some() {
+        if let Some(remove) = answer {
             self.removing = None;
+            let forget = std::mem::take(&mut self.computers.forget) && remove;
+            self.computers.going = forget.then(|| share.to_owned());
         }
         if answer == Some(true) {
             if row.volume.is_some() {
-                let result =
-                    crate::storage::change_share(&self.dir, &row.title, &row.spec[1], true);
-                self.refresh();
-                if let Err(e) = result {
-                    self.error = e.to_string();
-                }
+                self.change_folder(row, true);
             } else {
                 self.switch_off_or_on(row);
             }
+        }
+    }
+    /// Asks before a key goes on after a wrong PIN.
+    fn confirm_resume(&mut self, ctx: &Context) {
+        let Some(row) = self.resuming.clone() else {
+            return;
+        };
+        let l = self.lang.0;
+        let answer = question(
+            ctx,
+            [lang::RESUME[l], lang::CANCEL_REMOVE[l]],
+            &row.title,
+            &home::describe(&row, l),
+            lang::PIN_CHECK[l],
+            Some(lang::PIN_LIMIT[l]),
+            None,
+        );
+        if answer.is_some() {
+            self.resuming = None;
+        }
+        if answer == Some(true) {
+            self.error.clear();
+            if let Err(e) = Pause::end(&self.dir) {
+                self.error = lang::error(&e, self.lang);
+            }
+            self.live.paused = Pause::read(&self.dir);
         }
     }
     /// What the close button of the window does.
@@ -945,6 +1025,36 @@ impl Console {
             Closing::Quit
         }
     }
+    /// Connections and transfers of the user, and short work that must finish.
+    fn busy(&self) -> (bool, bool) {
+        (
+            !self.tunnels.is_empty() || update::Running::any(),
+            self.sharing.busy()
+                || self.jobs.busy()
+                || self.leave_job.is_some()
+                || self.worker.is_some(),
+        )
+    }
+    /// Shows the question. The window can be behind others or minimized.
+    fn ask_to_quit(&mut self) {
+        self.closing = true;
+        #[cfg(target_os = "linux")]
+        tray::show(&self.ctx);
+        #[cfg(not(target_os = "linux"))]
+        for cmd in [ViewportCommand::Minimized(false), ViewportCommand::Focus] {
+            self.ctx.send_viewport_cmd(cmd);
+        }
+    }
+    /// For buttons that say so. It never minimizes the window instead.
+    fn quit(&mut self) {
+        match self.busy() {
+            (false, false) => {
+                self.quitting = true;
+                self.ctx.send_viewport_cmd(ViewportCommand::Close);
+            }
+            _ => self.ask_to_quit(),
+        }
+    }
     /// Asks before the end of the app ends the connections as well.
     fn confirm_quit(&mut self, ctx: &Context) {
         if !self.closing {
@@ -953,11 +1063,11 @@ impl Console {
         let l = self.lang.0;
         let answer = question(
             ctx,
-            lang::QUIT[l],
-            lang::CANCEL_REMOVE[l],
+            [lang::QUIT[l], lang::CANCEL_REMOVE[l]],
             "PortRipple",
             "",
             lang::QUIT_NOTE[l],
+            None,
             None,
         );
         if let Some(quit) = answer {
@@ -983,11 +1093,11 @@ impl Console {
         };
         let answer = question(
             ctx,
-            lang::FORGET[l],
-            lang::CANCEL_REMOVE[l],
+            [lang::FORGET[l], lang::CANCEL_REMOVE[l]],
             &link.title,
             &link.detail,
             lang::FORGET_NOTE[l],
+            None,
             None,
         );
         if answer.is_some() {
@@ -1042,12 +1152,13 @@ impl Console {
                     crate::pair::Kind::Printer
                 },
                 self.lang,
+                false,
             ) {
                 Ok(t) => {
                     self.tunnels.push(t);
                     self.adding_link = false;
                 }
-                Err(e) => self.error = e.to_string(),
+                Err(e) => self.error = lang::error(&e, self.lang),
             }
             return;
         }
@@ -1136,7 +1247,11 @@ impl Console {
             }
         }
         if self.files.active {
-            self.files_form(ui, area);
+            // The form can wait for an answer while a transfer goes on.
+            ui.scope(|ui| self.files_form(ui, area));
+            if client {
+                self.progress(ui, area);
+            }
             return;
         }
         let fields = if client {
@@ -1176,7 +1291,7 @@ impl Console {
                     .frame(
                         Frame::new()
                             .fill(PAPER)
-                            .stroke(Stroke::new(1., rgb(0xb7cbe0)))
+                            .stroke(Stroke::new(1., FIELD))
                             .corner_radius(12)
                             .inner_margin(vec2(11., 6.)),
                     ),
@@ -1252,7 +1367,10 @@ impl Console {
             self.error.clear();
             return;
         }
-        if self.use_rows(ui, r(x, y - 4., area.width(), area.height() - 38.), true) == 0 {
+        let rows = r(x, y - 4., area.width(), area.height() - 38.);
+        #[cfg(target_os = "macos")]
+        let rows = self.unsent(ui, rows);
+        if self.use_rows(ui, rows, true) == 0 {
             let c = area.center();
             glyph(&p, c - vec2(0., 46.), Kind::Usb);
             p.text(
@@ -1265,41 +1383,50 @@ impl Console {
         }
     }
 }
-/// Asks before something is removed. None while there is no answer.
+/// Asks before something is removed. None while there is no answer. The option
+/// is a switch.
 fn question(
     ctx: &Context,
-    remove: &str,
-    cancel: &str,
+    [remove, cancel]: [&str; 2],
     title: &str,
     what: &str,
     note: &str,
     warning: Option<&str>,
+    option: Option<(&str, &mut bool)>,
 ) -> Option<bool> {
     let frame = Frame::new()
         .fill(PAPER)
-        .stroke(Stroke::new(1., rgb(0xb7cbe0)))
+        .stroke(Stroke::new(1., EDGE))
         .corner_radius(20)
         .inner_margin(20);
     let mut answer = None;
     let modal = Modal::new(Id::unique("remove-share"))
         .frame(frame)
         .show(ctx, |ui| {
-            let height = if warning.is_some() { 190. } else { 150. };
-            let (a, _) = ui.allocate_exact_size(vec2(380., height), Sense::hover());
             let p = ui.painter().clone();
+            let least = if warning.is_some() { 190. } else { 150. };
+            let lay = |text: &str, c| p.layout(text.into(), FontId::proportional(14.), c, 380.);
+            let note = lay(note, INK);
+            let warning = warning.map(|text| lay(text, rgb(0x9b4d05)));
+            let below = 54. + note.size().y + 8.;
+            // Some languages need more lines.
+            let end = below + warning.as_ref().map_or(0., |w| w.size().y + 8.);
+            let height = (end + 34.).max(least) + if option.is_some() { 40. } else { 0. };
+            let (a, _) = ui.allocate_exact_size(vec2(380., height), Sense::hover());
             let title = format!("{remove}: {title}");
             home::line(&p, a.left(), a.top() + 12., &title, 17., a.width(), INK);
-            paragraph(&p, a.min + vec2(0., 30.), what, a.width(), 1, MUTED);
-            let mut at = a.min + vec2(0., 54.);
-            let font = FontId::proportional(14.);
-            let note = p.layout(note.into(), font, INK, a.width());
-            let below = note.size().y + 8.;
-            p.galley(at, note, INK);
+            home::line(&p, a.left(), a.top() + 38., what, 14., a.width(), MUTED);
+            p.galley(a.min + vec2(0., 54.), note, INK);
             if let Some(warning) = warning {
-                at.y += below;
-                paragraph(&p, at, warning, a.width(), 3, rgb(0x9b4d05));
+                p.galley(a.min + vec2(0., below), warning, INK);
             }
             let bottom = a.bottom() - 32.;
+            if let Some((text, on)) = option {
+                let b = r(a.right() - 46., bottom - 42., 46., 26.);
+                let room = b.left() - a.left() - 12.;
+                home::line(&p, a.left(), b.center().y, text, 14., room, INK);
+                *on ^= switch(ui, b, "option", text, *on);
+            }
             if button(ui, r(a.right() - 238., bottom, 114., 32.), cancel, false) {
                 answer = Some(false);
             }
@@ -1321,15 +1448,21 @@ impl eframe::App for Console {
         if self.finish.check && !cfg!(any(test, feature = "visual-tests")) {
             self.update.poll(ctx);
         }
-        let connected = !self.tunnels.is_empty() || update::Running::any();
-        let working = self.sharing.busy() || self.leave_job.is_some() || self.worker.is_some();
+        let (connected, working) = self.busy();
         if !self.quitting && self.update.finish(ctx, connected, working) {
-            self.update.relaunch();
+            // If another computer has the keyboard and mouse now, it keeps them.
+            let here = |t: &&Tunnel| !matches!(t.state(), model::State::Away(_));
+            let open = self.tunnels.iter().filter(here);
+            let links = open.map(|t| update::entry(&t.host, t.kind)).collect();
+            self.update.relaunch(&self.dir, links);
             self.quitting = true;
             ctx.send_viewport_cmd(ViewportCommand::Close);
         }
         if self.live.changes(ctx, &self.dir) {
             self.refresh();
+        }
+        if self.live.changed {
+            self.home.reload();
         }
         #[cfg(target_os = "linux")]
         if let Some(t) = &mut self.tray {
@@ -1337,8 +1470,7 @@ impl eframe::App for Console {
         }
         #[cfg(target_os = "linux")]
         if self.tray.as_ref().is_some_and(tray::Tray::exiting) {
-            self.quitting = true;
-            ctx.send_viewport_cmd(ViewportCommand::Close);
+            self.quit();
         }
         if ctx.input(|i| i.viewport().close_requested()) && !self.quitting {
             match self.on_close(connected || working) {
@@ -1347,12 +1479,9 @@ impl eframe::App for Console {
                     ctx.send_viewport_cmd(ViewportCommand::CancelClose);
                     ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
                 }
-                // The question must be seen when the Dock or the taskbar closes it.
                 Closing::Ask => {
                     ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-                    ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
-                    ctx.send_viewport_cmd(ViewportCommand::Focus);
-                    self.closing = true;
+                    self.ask_to_quit();
                 }
             }
         }
@@ -1393,6 +1522,7 @@ impl Console {
                 }
             }
         }
+        self.answers();
         if let Some(result) = self.worker.as_ref().and_then(|r| r.try_recv().ok()) {
             self.worker = None;
             match result {
@@ -1409,22 +1539,22 @@ impl Console {
                 }
             }
         }
+        self.transferred(ui.ctx());
         if !self.tunnels.is_empty() {
-            let mut ended = None;
             for i in (0..self.tunnels.len()).rev() {
                 if !self.tunnels[i].alive() {
-                    let reason = self.tunnels[i].reason();
-                    // The advice about ports does not help with a device that
-                    // another computer uses.
-                    ended = Some(match self.tunnels[i].keeper.over() {
-                        Some(_) => reason,
-                        None => format!("{} {reason}", lang::ENDED[self.lang.0]),
-                    });
+                    let t = &self.tunnels[i];
+                    let (host, reason) = (t.host.clone(), t.reason());
+                    let link = self.home.links.iter().find(|link| link.alias == host);
+                    let name = link.map_or(&t.label, |link| &link.share);
+                    self.error = format!("{name}: {}", lang::reason(&reason, self.lang));
+                    self.ended.insert(host, reason);
                     self.close(i);
                 }
             }
-            if let Some(reason) = ended {
-                self.error = reason;
+            // Somebody who comes back to the window wants to use it now.
+            if ui.input(|i| i.raw.events.contains(&Event::WindowFocused(true))) {
+                self.tunnels.iter_mut().for_each(Tunnel::retry);
             }
             ui.ctx().request_repaint_after(Duration::from_secs(2));
         }
@@ -1479,6 +1609,18 @@ impl Console {
                         [("fly-mouse".to_owned(), ["192.168.1.24".to_owned()].into())].into();
                     Page::Shared
                 }
+                #[cfg(unix)]
+                Ok(view @ ("states" | "states-home")) => {
+                    self.home.demo();
+                    if self.tunnels.is_empty() {
+                        (self.tunnels, self.ended) = home::demo_states();
+                    }
+                    if view == "states" {
+                        Page::Client
+                    } else {
+                        Page::Home
+                    }
+                }
                 Ok("offer") => {
                     let row = model::Row {
                         volume: None,
@@ -1499,6 +1641,10 @@ impl Console {
                 }
                 Ok("remove") => {
                     self.removing = self.shared.iter().find(|r| r.volume.is_some()).cloned();
+                    Page::Shared
+                }
+                Ok("paired") => {
+                    self.computers.show("office".into(), &self.ctx, &self.dir);
                     Page::Shared
                 }
                 Ok("error") => {
@@ -1551,17 +1697,13 @@ impl Console {
         }
         let box_ = ui.max_rect();
         let p = ui.painter().clone();
+        #[cfg(target_os = "macos")]
+        self.title_area(ui, box_);
         self.wall.background(&p, box_);
-        p.rect_stroke(box_, 14, Stroke::new(1., rgb(0x637991)), StrokeKind::Inside);
-        p.rect_stroke(
-            box_.shrink(1.),
-            13,
-            Stroke::new(1., Color32::from_white_alpha(185)),
-            StrokeKind::Inside,
-        );
         let rail = box_.width() < RAIL;
-        let sidebar = if rail { 52. } else { FULL };
+        let sidebar = if rail { ICONS } else { FULL };
         let edge = box_.left() + 10.;
+        self.wall.sheet(&p, box_, edge + sidebar + 10.);
         let side = r(edge, box_.top() + 10., sidebar, box_.height() - 20.);
         // The language list needs the full width and then lies over the page.
         let over = rail && self.choosing_language;
@@ -1574,7 +1716,6 @@ impl Console {
             box_.width() - sidebar - 30.,
             box_.height() - 20.,
         );
-        self.wall.pane(&p, box_, paper, 22, 216);
         let a = paper.shrink2(vec2(22., 18.));
         let title = match self.page {
             Page::Home => lang::HOME[self.lang.0],
@@ -1613,6 +1754,8 @@ impl Console {
             self.page(ui, body);
         }
         self.confirm_removal(ui.ctx());
+        self.confirm_resume(ui.ctx());
+        self.computers(ui.ctx());
         self.confirm_leaving(ui.ctx());
         self.confirm_quit(ui.ctx());
         self.sharing(ui.ctx());
@@ -1627,7 +1770,7 @@ impl Console {
                 strip,
                 14,
                 rgb(0xfdebee),
-                Stroke::new(1., if resp.has_focus() { red } else { rgb(0xeeb4be) }),
+                Stroke::new(1., if resp.has_focus() { red } else { ROSE }),
                 StrokeKind::Inside,
             );
             let c = pos2(strip.right() - 22., strip.center().y);
@@ -1645,8 +1788,28 @@ impl Console {
             let side = side.with_max_x(side.left() + FULL);
             // Nothing below the list may react to a click on it.
             ui.interact(side, ui.scope_id().with("languages"), Sense::click());
-            p.rect_filled(side, 22, rgb(0xc9defa));
+            for i in 1..=5 {
+                p.rect_filled(side.expand(i as f32 * 2.), 18 + i * 2, shade(6));
+            }
+            p.rect_filled(side, 18, rgb(0xf1f6fc));
             self.sidebar(ui, side, false);
+        }
+    }
+    /// The page takes the clicks beside the window buttons, so it also moves the
+    /// window there. Buttons of the page lie over this area.
+    #[cfg(target_os = "macos")]
+    fn title_area(&self, ui: &mut Ui, window: Rect) {
+        let area = window.with_max_y(window.top() + 2. * cocoa::LIGHTS[0]);
+        let id = ui.scope_id().with("title area");
+        // Not a stop for the Tab key.
+        let resp = ui.interact(area, id, Sense::CLICK | Sense::DRAG);
+        if resp.drag_started_by(PointerButton::Primary) {
+            ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
+        }
+        if resp.double_clicked() {
+            let large = ui.input(|i| i.viewport().maximized == Some(true));
+            ui.ctx()
+                .send_viewport_cmd(ViewportCommand::Maximized(!large));
         }
     }
     fn page(&mut self, ui: &mut Ui, body: Rect) {
@@ -1662,10 +1825,12 @@ impl Console {
 }
 /// The window in points. A laptop at 200 % has about 1280 x 670 of them.
 const SIZE: [f32; 2] = [860., 530.];
-const LEAST: [f32; 2] = [560., 450.];
+const LEAST: [f32; 2] = [576., 450.];
 /// Width of the sidebar with names, and the window width that has room for it.
 const FULL: f32 = 200.;
 const RAIL: f32 = 800.;
+/// Width of the sidebar with icons only. The window buttons of macOS fit in it.
+const ICONS: f32 = 68.;
 pub fn run(path: Option<&Path>) -> io::Result<()> {
     let dir = match path {
         Some(p) => p.to_path_buf(),
@@ -1696,7 +1861,6 @@ pub fn run(path: Option<&Path>) -> io::Result<()> {
     } else {
         None
     };
-    let program = update::program();
     let size = SIZE;
     #[cfg(feature = "visual-tests")]
     let size = std::env::var("YS_SIZE")
@@ -1716,17 +1880,20 @@ pub fn run(path: Option<&Path>) -> io::Result<()> {
             .with_min_inner_size(LEAST),
         ..Default::default()
     };
-    // The glass view sits in the window frame, where macOS then draws the title
-    // over the three buttons. The sidebar shows the name anyway.
+    // The sidebar shows the name beside the window buttons.
     #[cfg(target_os = "macos")]
     let opts = eframe::NativeOptions {
-        viewport: opts.viewport.with_title_shown(false),
+        viewport: opts
+            .viewport
+            .with_title_shown(false)
+            .with_titlebar_shown(false)
+            .with_fullsize_content_view(true),
         ..opts
     };
     #[cfg(target_os = "linux")]
     if let Some(socket) = listener {
         tray::run(opts, dir, socket)?;
-        return update::relaunch(path, program);
+        return update::relaunch(path);
     }
     eframe::run_native(
         "PortRipple",
@@ -1734,13 +1901,20 @@ pub fn run(path: Option<&Path>) -> io::Result<()> {
         Box::new(move |cc| Ok(Box::new(Console::new(&cc.egui_ctx, dir)))),
     )
     .map_err(|e| io::Error::other(e.to_string()))?;
-    update::relaunch(path, program)
+    update::relaunch(path)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn frame(c: &mut Console, events: Vec<Event>) {
+    use crate::storage::{self, Volume};
+    #[cfg(unix)]
+    use crate::{
+        messages::Reason,
+        model::State,
+        pair::{Kind as Way, Link},
+    };
+    pub(super) fn frame(c: &mut Console, events: Vec<Event>) {
         frame_in(c, vec2(990., 690.), events)
     }
     fn frame_in(c: &mut Console, size: Vec2, events: Vec<Event>) {
@@ -1756,8 +1930,67 @@ mod tests {
         output.textures_delta.clear();
         assert!(!output.shapes.is_empty());
     }
-    fn click(c: &mut Console, x: f32, y: f32) {
+    /// One frame without drawing, and what it asks the window to do.
+    #[cfg(unix)]
+    pub(super) fn logic(c: &mut Console) -> Vec<ViewportCommand> {
+        let ctx = c.ctx.clone();
+        let output = ctx.run_logic(&RawInput::default(), |ctx| {
+            eframe::App::logic(c, ctx, &mut eframe::Frame::_new_kittest())
+        });
+        output.viewport_commands.into_values().flatten().collect()
+    }
+    pub(super) fn click(c: &mut Console, x: f32, y: f32) {
         click_in(c, vec2(990., 690.), pos2(x, y))
+    }
+    /// Every text in the window with its middle and colour, and a mark when there
+    /// is no room for all of it. A dot is an empty text.
+    pub(super) fn texts(c: &mut Console, size: Vec2) -> Vec<(String, Pos2, Color32)> {
+        fn add(shape: &Shape, all: &mut Vec<(String, Pos2, Color32)>) {
+            match shape {
+                Shape::Text(t) => {
+                    let middle = t.pos + t.galley.rect.center().to_vec2();
+                    let mut text = t.galley.text().to_owned();
+                    if t.galley.elided {
+                        text.push_str(" (cut)");
+                    }
+                    let color = t.galley.job.sections.first().map(|s| s.format.color);
+                    all.push((text, middle, color.unwrap_or_default()));
+                }
+                Shape::Circle(dot) => all.push((String::new(), dot.center, dot.fill)),
+                Shape::Vec(list) => list.iter().for_each(|s| add(s, all)),
+                _ => {}
+            }
+        }
+        let ctx = c.ctx.clone();
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| c.render(ui));
+        output.textures_delta.clear();
+        let mut all = vec![];
+        output.shapes.iter().for_each(|s| add(&s.shape, &mut all));
+        all
+    }
+    fn place_in(c: &mut Console, size: Vec2, text: &str) -> Option<Pos2> {
+        let mut all = texts(c, size).into_iter();
+        all.find(|t| t.0 == text).map(|t| t.1)
+    }
+    pub(super) fn place(c: &mut Console, text: &str) -> Option<Pos2> {
+        place_in(c, vec2(990., 690.), text)
+    }
+    fn shows(c: &mut Console, part: &str) -> bool {
+        let all = texts(c, vec2(990., 690.));
+        all.iter().any(|t| t.0.contains(part))
+    }
+    /// Everything that the window says, one text in each line.
+    fn said(c: &mut Console) -> String {
+        let all = texts(c, vec2(990., 690.)).into_iter();
+        all.map(|t| t.0 + "\n").collect()
+    }
+    pub(super) fn click_on(c: &mut Console, text: &str) {
+        let at = place(c, text).unwrap_or_else(|| panic!("no {text:?} in the window"));
+        click(c, at.x, at.y)
     }
     fn click_in(c: &mut Console, size: Vec2, pos: Pos2) {
         for pressed in [true, false] {
@@ -1774,6 +2007,16 @@ mod tests {
                     },
                 ],
             );
+        }
+    }
+    /// Draws until this is true.
+    #[track_caller]
+    pub(super) fn until(c: &mut Console, what: impl Fn(&mut Console) -> bool) {
+        let start = std::time::Instant::now();
+        while !what(c) {
+            assert!(start.elapsed() < Duration::from_secs(20), "{}", c.error);
+            std::thread::sleep(Duration::from_millis(5));
+            frame(c, vec![]);
         }
     }
     #[test]
@@ -1816,22 +2059,34 @@ mod tests {
     fn disk_controls() {
         let t = tempfile::tempdir().unwrap();
         let d = tempfile::tempdir().unwrap();
-        crate::storage::grant(t.path(), "disk", "ro", d.path()).unwrap();
+        storage::grant(t.path(), "disk", "ro", d.path()).unwrap();
         let mut app = Console::new(&Context::default(), t.path().into());
         app.page = Page::Shared;
         app.lang = Lang(2);
-        frame(&mut app, vec![]);
-        click(&mut app, 875., 146.);
-        assert!(app.shared[0].spec[1].starts_with("paused "));
-        frame(&mut app, vec![]);
-        click(&mut app, 875., 146.);
-        assert_eq!(app.shared[0].volume, Some(crate::storage::Volume::Online));
+        for state in [Volume::Paused, Volume::Online] {
+            frame(&mut app, vec![]);
+            click(&mut app, 875., 146.);
+            until(&mut app, |app| app.shared[0].volume == Some(state));
+        }
         click(&mut app, 939., 146.);
         assert!(app.removing.is_some());
         frame(&mut app, vec![]);
         click(&mut app, 150., 500.);
         assert!(app.removing.is_none());
         assert_eq!(app.shared.len(), 1);
+    }
+    #[test]
+    fn the_start_completes_the_grants_of_an_older_version() {
+        let t = tempfile::tempdir().unwrap();
+        let d = tempfile::tempdir().unwrap();
+        crate::storage::grant(t.path(), "disk", "ro", d.path()).unwrap();
+        let file = t.path().join("share-disk.conf");
+        let complete = fs::read_to_string(&file).unwrap();
+        let old = complete.split(",\"identity\"").next().unwrap();
+        fs::write(&file, format!("{}}}\n", old.trim_end_matches(['}', '\n']))).unwrap();
+        let mut app = Console::new(&Context::default(), t.path().into());
+        until(&mut app, |app| app.shared[0].volume == Some(Volume::Online));
+        assert_eq!(fs::read_to_string(&file).unwrap(), complete);
     }
     #[test]
     fn a_switch_follows_the_pointer_and_changes_once() {
@@ -1896,10 +2151,48 @@ mod tests {
         assert!(!app.sharing.opening("mouse-alpine") && app.tunnels.is_empty());
     }
     #[test]
+    fn an_accepted_code_leads_to_the_connection() {
+        let t = tempfile::tempdir().unwrap();
+        let mut app = Console::new(&Context::default(), t.path().into());
+        app.lang = Lang(2);
+        app.page = Page::Guide;
+        app.pairing = pairing::Pairing::joined(crate::pair::Link {
+            alias: "mouse-alpine".into(),
+            share: "mouse".into(),
+            computer: "alpine".into(),
+            kind: crate::pair::Kind::Input,
+            port: 0,
+        });
+        frame(&mut app, vec![]);
+        assert!(app.page == Page::Client);
+        assert!(shows(&mut app, "alpine will control the keyboard"));
+        assert!(app.tunnels.is_empty());
+    }
+    #[test]
+    fn a_device_in_use_is_switched_off_only_after_a_question() {
+        let t = tempfile::tempdir().unwrap();
+        crate::shares::add(t.path(), "office", &["ipp", "8631"]).unwrap();
+        let mut app = Console::new(&Context::default(), t.path().into());
+        app.lang = Lang(2);
+        let row = app.shared[0].clone();
+        assert!(!app.in_use(&row));
+        app.page = Page::Local;
+        app.scan = None;
+        app.scan_error.clear();
+        app.local = vec![row];
+        let desk = std::collections::BTreeSet::from(["desk".to_owned()]);
+        app.live.clients.insert("office".into(), desk);
+        let at = place(&mut app, "office").unwrap();
+        click(&mut app, 939., at.y + 10.);
+        assert!(app.removing.is_some());
+        assert_eq!(model::grants(t.path()).unwrap().len(), 1);
+        assert!(shows(&mut app, "disconnected"));
+    }
+    #[test]
     fn home_removes_only_after_a_question() {
         for (size, button) in [
-            (vec2(990., 690.), pos2(600., 116.)),
-            (LEAST.into(), pos2(509., 116.)),
+            (vec2(990., 690.), pos2(566., 116.)),
+            (LEAST.into(), pos2(525., 116.)),
         ] {
             let t = tempfile::tempdir().unwrap();
             let d = tempfile::tempdir().unwrap();
@@ -1916,11 +2209,246 @@ mod tests {
                     assert_eq!(app.shared.len(), left + 1);
                     frame_in(&mut app, size, vec![]);
                     click_in(&mut app, size, answer);
-                    assert!(app.removing.is_none() && app.error.is_empty());
+                    assert!(app.removing.is_none());
+                    until(&mut app, |app| !app.busy().1);
+                    assert!(app.error.is_empty());
                     assert_eq!(model::grants(t.path()).unwrap().len(), rows);
                 }
             }
             assert!(d.path().exists());
+        }
+    }
+    /// The page with the connections of this computer, of which some are open.
+    #[cfg(unix)]
+    pub(super) fn connected(
+        list: Vec<(Way, &str, Option<State>, Reason)>,
+    ) -> (tempfile::TempDir, Console, Vec<std::process::ChildStdout>) {
+        let t = tempfile::tempdir().unwrap();
+        let mut app = Console::new(&Context::default(), t.path().into());
+        app.lang = Lang(2);
+        app.page = Page::Client;
+        let mut heard = vec![];
+        for (kind, share, state, last) in list {
+            let alias = format!("{share}-desk");
+            let (tunnel, out) = model::fake(&alias, kind, state, last);
+            app.tunnels.push(tunnel);
+            heard.push(out);
+            app.home.links.push(Link {
+                alias,
+                share: share.into(),
+                computer: "desk".into(),
+                kind,
+                port: 18631,
+            });
+        }
+        (t, app, heard)
+    }
+    /// What a connection was told until now.
+    #[cfg(unix)]
+    fn told(app: &mut Console, mut heard: impl io::Read) -> Vec<u8> {
+        app.tunnels.remove(0);
+        let mut words = vec![];
+        heard.read_to_end(&mut words).unwrap();
+        words
+    }
+    #[cfg(unix)]
+    #[test]
+    fn a_lost_connection_says_why_and_tries_again_on_request() {
+        use crate::messages::AGAIN;
+        let since = std::time::Instant::now() - Duration::from_secs(75);
+        let paused = Reason::said(shares::PAUSED);
+        let lost = Some(State::Lost(since, paused.clone()));
+        let (_t, mut app, mut heard) = connected(vec![(Way::Printer, "office", lost, paused)]);
+        assert!(shows(&mut app, "Reconnecting 1:15    desk"));
+        assert!(shows(&mut app, "This share is paused on the computer"));
+        click_on(&mut app, "Connect");
+        // So does somebody who returns to the window.
+        frame(&mut app, vec![Event::WindowFocused(true)]);
+        assert_eq!(told(&mut app, heard.remove(0)), [AGAIN, AGAIN]);
+    }
+    #[cfg(unix)]
+    #[test]
+    fn only_a_click_asks_for_a_keyboard_that_another_computer_uses() {
+        let refused = Reason::said(crate::take::NOT_ALLOWED);
+        let away = Some(State::Away(Some(refused.clone())));
+        let (_t, mut app, mut heard) = connected(vec![(Way::Input, "fly", away, refused)]);
+        assert!(shows(&mut app, "In use elsewhere"));
+        assert!(shows(&mut app, "turn on “Allow switching”"));
+        frame(&mut app, vec![Event::WindowFocused(true)]);
+        click_on(&mut app, "Use here");
+        let told = told(&mut app, heard.remove(0));
+        assert_eq!(told, [crate::messages::USE_HERE]);
+    }
+    #[cfg(unix)]
+    #[test]
+    fn a_double_click_stops_only_one_connection() {
+        let up = |name| (Way::Printer, name, Some(State::Up), Reason::said(""));
+        let (_t, mut app, _heard) = connected(vec![up("alpha"), up("beta"), up("gamma")]);
+        let at = place(&mut app, "Stop").unwrap();
+        for _ in 0..3 {
+            click(&mut app, at.x, at.y);
+        }
+        let left: Vec<_> = app.tunnels.iter().map(|t| &t.host[..]).collect();
+        assert_eq!(left, ["beta-desk", "gamma-desk"]);
+    }
+    #[cfg(unix)]
+    #[test]
+    fn home_tells_everything_and_leads_to_the_connection() {
+        let since = std::time::Instant::now() - Duration::from_secs(83);
+        let lost = Some(State::Lost(since, Reason::default()));
+        let up = |name| (Way::Printer, name, Some(State::Up), Reason::said(""));
+        let key = (Way::Key, "key-1050-0406", lost, Reason::said(""));
+        let (_t, mut app, _heard) = connected(vec![key, up("office")]);
+        app.page = Page::Home;
+        let size = SIZE.into();
+        // Whole names and states, although there is little room.
+        for text in ["key-1050-0406", "Reconnecting 1:23", "Stop"] {
+            let all = texts(&mut app, size);
+            assert!(all.iter().any(|t| t.0 == text), "{text} is not in {all:?}");
+        }
+        // A click beside the button does not stop it.
+        let at = place_in(&mut app, size, "key-1050-0406").unwrap();
+        click_in(&mut app, size, at);
+        assert!(app.page == Page::Client && app.tunnels.len() == 2);
+    }
+    #[cfg(unix)]
+    #[test]
+    fn home_has_room_for_every_state_in_every_language() {
+        let none = || Reason::said("");
+        let since = std::time::Instant::now() - Duration::from_secs(754);
+        let gone = Reason::said(crate::shares::GONE);
+        let (_t, mut app, _heard) = connected(vec![
+            (Way::Printer, "office", Some(State::Opening), none()),
+            (
+                Way::Key,
+                "yubikey",
+                Some(State::Lost(since, none())),
+                none(),
+            ),
+            (Way::Input, "mouse", Some(State::Away(None)), none()),
+        ]);
+        app.home.links.push(Link {
+            alias: "scanner-desk".into(),
+            share: "scanner".into(),
+            computer: "desk".into(),
+            kind: crate::pair::Kind::Usb,
+            port: 0,
+        });
+        app.ended.insert("scanner-desk".into(), gone);
+        app.page = Page::Home;
+        let mut cut = vec![];
+        for l in 0..lang::NAMES.len() {
+            app.lang = Lang(l);
+            for size in [SIZE.into(), LEAST.into()] {
+                let all = texts(&mut app, size).into_iter().map(|t| t.0);
+                cut.extend(all.filter(|t| t.ends_with("(cut)")).map(|t| (l, size.x, t)));
+            }
+        }
+        assert!(cut.is_empty(), "{cut:#?}");
+    }
+    #[cfg(unix)]
+    #[test]
+    fn an_ended_connection_keeps_its_reason() {
+        let gone = Reason {
+            said: false,
+            text: "me@desk: Permission denied (publickey).".into(),
+        };
+        let (_t, mut app, _heard) = connected(vec![(Way::Printer, "office", None, gone.clone())]);
+        frame(&mut app, vec![]);
+        assert!(app.tunnels.is_empty());
+        assert_eq!(app.ended.get("office-desk"), Some(&gone));
+        assert_eq!(
+            app.error,
+            "office: This pairing is no longer valid. Pair again."
+        );
+        assert!(shows(&mut app, "Disconnected"));
+    }
+    #[test]
+    fn a_share_has_the_same_state_on_every_page() {
+        let t = tempfile::tempdir().unwrap();
+        let d = tempfile::tempdir().unwrap();
+        for name in ["free", "used", "paused"] {
+            crate::storage::grant(t.path(), name, "ro", d.path()).unwrap();
+        }
+        let file = |name: &str| t.path().join(format!("share-{name}.conf"));
+        let spec = fs::read_to_string(file("paused")).unwrap();
+        fs::write(file("paused"), format!("paused {spec}")).unwrap();
+        fs::write(file("office"), "ipp 8631\n").unwrap();
+        fs::write(file("cut"), "ipp 86").unwrap();
+        fs::write(file("key"), "fido 1050 0407\n").unwrap();
+        fs::write(file("scanner"), "usbip 3240 99-9 pin\n").unwrap();
+        let wrong = "PIN verification failed\n192.168.1.9 1766665544\n";
+        fs::write(t.path().join("pin-paused"), wrong).unwrap();
+        let mut app = Console::new(&Context::default(), t.path().into());
+        app.lang = Lang(2);
+        let client = |name: &str| (name.to_owned(), ["192.168.1.24".to_owned()].into());
+        app.live.clients = ["used", "paused", "key"].map(client).into();
+        let checked = |r: &Row| r.volume != Some(Volume::Checking);
+        until(&mut app, |app| app.shared.iter().all(checked));
+        // Only Linux knows whether a USB device is plugged in.
+        let scanner = match cfg!(target_os = "linux") {
+            true => ("Offline", AMBER),
+            false => ("Waiting", MUTED),
+        };
+        for page in [Page::Home, Page::Shared] {
+            app.page = page;
+            let found = texts(&mut app, vec2(990., 690.));
+            let at = |name: &str| found.iter().find(|t| t.0 == name).unwrap().1.y;
+            for (name, (state, color)) in [
+                ("free", ("Available", MUTED)),
+                ("used", ("192.168.1.24", GREEN)),
+                ("paused", ("Paused", MUTED)),
+                ("office", ("Waiting", MUTED)),
+                ("cut", (lang::DAMAGED[2], AMBER)),
+                ("key", ("Paused after a wrong PIN    192.168.1.9", AMBER)),
+                ("scanner", scanner),
+            ] {
+                let mut line = found
+                    .iter()
+                    .filter(|t| (10. ..50.).contains(&(t.1.y - at(name))));
+                let text = line.clone().find(|t| t.0.starts_with(state));
+                assert_eq!(text.unwrap_or_else(|| panic!("{name}: {found:?}")).2, color);
+                assert!(
+                    line.any(|t| t.0.is_empty() && t.2 == color),
+                    "{name}: no dot"
+                );
+            }
+        }
+        // A printer has its state in front of its kind, and only there.
+        let found = texts(&mut app, vec2(990., 690.));
+        let alone = found.iter().filter(|t| t.0 == "Waiting").count();
+        assert_eq!(alone, usize::from(scanner.0 == "Waiting"));
+    }
+    #[test]
+    fn a_paused_key_goes_on_only_after_a_question() {
+        let t = tempfile::tempdir().unwrap();
+        let marker = t.path().join("pin-paused");
+        fs::write(t.path().join("share-key.conf"), "fido 1050 0407\n").unwrap();
+        let c = pos2(990., 690.) / 2.;
+        for page in [Page::Local, Page::Shared] {
+            fs::write(&marker, "PIN verification failed\n192.168.1.9 1766665544\n").unwrap();
+            let mut app = Console::new(&Context::default(), t.path().into());
+            (app.page, app.lang) = (page, Lang(2));
+            // Instead of the devices of this computer.
+            (app.scan, app.local) = (None, app.shared.clone());
+            let paused = |app: &mut Console| {
+                let words = "Paused after a wrong PIN    192.168.1.9    Security key";
+                let found = texts(app, vec2(990., 690.));
+                found.iter().any(|t| t.0.starts_with(words) && t.2 == AMBER)
+            };
+            assert!(paused(&mut app));
+            for (answer, on) in [(c + vec2(9., 79.), true), (c + vec2(133., 79.), false)] {
+                click_on(&mut app, "Resume");
+                frame(&mut app, vec![]);
+                for text in [lang::PIN_CHECK[2], lang::PIN_LIMIT[2]] {
+                    assert!(place(&mut app, text).is_some());
+                }
+                assert!(marker.exists());
+                click(&mut app, answer.x, answer.y);
+                until(&mut app, |app| !app.busy().1);
+                assert_eq!((marker.exists(), paused(&mut app)), (on, on));
+            }
+            assert!(place(&mut app, "Resume").is_none() && app.error.is_empty());
         }
     }
     #[test]
@@ -1930,11 +2458,12 @@ mod tests {
         fs::write(&list, "test-gone\ntest-kept\n").unwrap();
         let mut app = Console::new(&Context::default(), t.path().into());
         app.lang = Lang(2);
+        app.page = Page::Client;
         let c = pos2(990., 690.) / 2.;
         for answer in [c + vec2(9., 59.), c + vec2(133., 59.)] {
             assert_eq!(fs::read_to_string(&list).unwrap().lines().count(), 2);
             frame(&mut app, vec![]);
-            click(&mut app, 939., 116.);
+            click(&mut app, 939., 91.);
             assert_eq!(app.leaving.as_ref().unwrap().alias, "test-gone");
             frame(&mut app, vec![]);
             click(&mut app, answer.x, answer.y);
@@ -1955,6 +2484,97 @@ mod tests {
         assert_eq!(fs::read_to_string(&list).unwrap(), "test-kept\n");
     }
     #[test]
+    fn a_mounted_folder_tells_whether_it_works() {
+        use serde_json::json;
+        let t = tempfile::tempdir().unwrap();
+        fs::write(t.path().join("storage-hosts"), "films\n").unwrap();
+        let worker = crate::lease(t.path(), "mount-films").unwrap();
+        let mut app = Console::new(&Context::default(), t.path().into());
+        (app.page, app.lang) = (Page::Client, Lang(2));
+        let since = crate::take::now() - 100;
+        let lost = |said: bool, text: &str| json!([since, {"said": said, "text": text}]);
+        let far = "ssh: connect to host films port 22: Operation timed out";
+        let gone = "me@desk: Permission denied (publickey).";
+        for (state, status, reason) in [
+            (json!({}), "Connected    Folder", ""),
+            (
+                json!({"version": "0.0.1"}),
+                "Connected    Folder",
+                "Eject this folder and mount it again to finish the update.",
+            ),
+            (json!({"opening": true}), "Connecting…    Folder", ""),
+            (
+                json!({"opening": true, "lost": lost(false, far)}),
+                "Connecting…    Folder",
+                lang::P_FAR[2],
+            ),
+            (
+                json!({"lost": lost(false, far)}),
+                "Reconnecting 1:4",
+                lang::P_FAR[2],
+            ),
+            (
+                json!({"lost": lost(true, shares::PAUSED)}),
+                "Reconnecting 1:4",
+                lang::SHARE_PAUSED[2],
+            ),
+            (
+                json!({"lost": lost(false, gone)}),
+                "Disconnected    Folder",
+                lang::PAIR_AGAIN[2],
+            ),
+        ] {
+            fs::write(t.path().join("mount-films.state"), state.to_string()).unwrap();
+            app.home.reload();
+            let said = said(&mut app);
+            for text in [status, reason] {
+                assert!(said.contains(text), "{state}: {text} in {said}");
+            }
+        }
+        let state = json!({"waiting": 2});
+        fs::write(t.path().join("mount-films.state"), state.to_string()).unwrap();
+        for page in [Page::Home, Page::Client] {
+            app.home.reload();
+            app.page = page;
+            let said = said(&mut app);
+            let waiting = "Keep this computer on. Files still to be sent: 2.";
+            assert!(said.contains(waiting), "{said}");
+        }
+        // Nobody removes the file of a worker that was killed. A program that
+        // another test starts can hold the same lock for a moment.
+        drop(worker);
+        let start = std::time::Instant::now();
+        while said(&mut app).contains("Connected") {
+            assert!(start.elapsed() < Duration::from_secs(5));
+            app.home.reload();
+        }
+    }
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn files_that_were_not_sent_are_named() {
+        let t = tempfile::tempdir().unwrap();
+        let dir = t.path().join("profile");
+        fs::create_dir(&dir).unwrap();
+        let mut app = Console::new(&Context::default(), dir);
+        (app.page, app.lang) = (Page::Client, Lang(2));
+        // The language was another one at that time.
+        let folder = t.path().join("PortRipple").join(lang::UNSENT[7]);
+        fs::create_dir_all(&folder).unwrap();
+        for (names, line) in [
+            (vec![".DS_Store"], ""),
+            (vec!["film.mov"], "Not sent: film.mov\n"),
+            (vec!["b", "c", "a"], "Not sent (4): a, b, c…\n"),
+        ] {
+            for name in names {
+                fs::write(folder.join(name), "").unwrap();
+            }
+            app.home.reload();
+            let said = said(&mut app);
+            assert_eq!(said.contains("Not sent"), !line.is_empty(), "{said}");
+            assert!(said.contains(line), "{said}");
+        }
+    }
+    #[test]
     fn closing_quits_and_asks_when_something_is_in_use() {
         let t = tempfile::tempdir().unwrap();
         let mut app = Console::new(&Context::default(), t.path().into());
@@ -1973,6 +2593,31 @@ mod tests {
         app.finish.shrink = true;
         let kept = cfg!(not(target_os = "macos"));
         assert_eq!(app.on_close(true) == Closing::Minimize, kept);
+    }
+    #[test]
+    fn the_quit_button_asks_first_as_well() {
+        let t = tempfile::tempdir().unwrap();
+        let mut app = Console::new(&Context::default(), t.path().into());
+        app.lang = Lang(2);
+        app.navigate(Page::Appearance);
+        let transfer = update::Running::start();
+        click_on(&mut app, "Quit app");
+        assert!(app.closing && !app.quitting);
+        app.closing = false;
+        drop(transfer);
+        click_on(&mut app, "Quit app");
+        assert!(!app.closing && app.quitting);
+    }
+    #[test]
+    fn a_message_stays_when_devices_change() {
+        let t = tempfile::tempdir().unwrap();
+        let mut app = Console::new(&Context::default(), t.path().into());
+        app.error = "Connection ended.".into();
+        app.refresh();
+        assert_eq!(app.error, "Connection ended.");
+        // The next page is a new subject.
+        app.navigate(Page::Shared);
+        assert!(app.error.is_empty());
     }
     #[test]
     fn desktop_round_trip() {
@@ -2007,6 +2652,7 @@ mod tests {
         assert_eq!(model::grants(&dir).unwrap().len(), 1);
         frame(&mut app, vec![]);
         click(&mut app, 628., 404.);
+        until(&mut app, |app| !app.busy().1);
         assert!(model::grants(&dir).unwrap().is_empty());
         frame(&mut app, vec![]);
         click(&mut app, 78., 238.);
@@ -2030,6 +2676,9 @@ mod tests {
             click(&mut app, 315., 108.);
             assert!(!Finish::load(&dir).live);
         }
+        frame(&mut app, vec![]);
+        click(&mut app, 315., 108.);
+        assert!(!Finish::load(&dir).desktop);
         frame(&mut app, vec![]);
         click(&mut app, 315., 184.);
         assert!(!Finish::load(&dir).liquid);
@@ -2062,5 +2711,253 @@ mod tests {
         }
         fs::remove_file(dir.join("language")).unwrap();
         fs::remove_dir(dir).unwrap();
+    }
+    /// Runs the test `name` alone in a process, because a transfer finds ssh and
+    /// the home folder in the environment. There this returns the home folder. It
+    /// has the share `s` of the folder `data` and a stand-in for ssh.
+    #[cfg(unix)]
+    fn alone(name: &str) -> Option<PathBuf> {
+        use std::{os::unix::fs::PermissionsExt, process::Command};
+        if let Some(home) = std::env::var_os("PR_TEST_HOME") {
+            return Some(home.into());
+        }
+        let t = tempfile::tempdir().unwrap();
+        let home = t.path().canonicalize().unwrap();
+        for folder in ["data", "here", ".portripple"] {
+            fs::create_dir(home.join(folder)).unwrap();
+        }
+        let profile = home.join(".portripple");
+        crate::storage::grant(&profile, "s", "rw", &home.join("data")).unwrap();
+        let ssh = home.join("ssh");
+        fs::write(&ssh, include_str!("../../tests/common/ssh.py")).unwrap();
+        fs::set_permissions(ssh, fs::Permissions::from_mode(0o700)).unwrap();
+        let test = std::env::current_exe().unwrap();
+        let mut folders = test.ancestors().map(|folder| folder.join("portripple"));
+        let program = folders
+            .find(|p| p.is_file())
+            .expect("Run cargo build first");
+        let output = Command::new(&test)
+            .args(["--exact", &format!("desktop::tests::{name}")])
+            .env("HOME", &home)
+            .env("PR_TEST_HOME", &home)
+            .env("PROGRAM", program)
+            // Without the real ssh, whatever happens.
+            .env("PATH", &home)
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert!(text.contains("1 passed"), "{text}");
+        None
+    }
+    /// The window with the list of files of the share `s`.
+    #[cfg(unix)]
+    fn browsing(home: &Path) -> Console {
+        let mut app = Console::new(&Context::default(), home.join(".portripple"));
+        app.lang = Lang(2);
+        fs::write(home.join("answer"), "hold 0").unwrap();
+        app.open_link(&crate::pair::Link {
+            alias: "s".into(),
+            share: "s".into(),
+            computer: "studio".into(),
+            kind: crate::pair::Kind::Folder,
+            port: 0,
+        });
+        assert!(place(&mut app, "Connecting…").is_some());
+        fs::remove_file(home.join("answer")).unwrap();
+        wait_for(&mut app, |texts| texts.contains(&"Refresh"));
+        app
+    }
+    /// Draws the window until its texts are as wanted.
+    #[cfg(unix)]
+    fn wait_for(c: &mut Console, wanted: impl Fn(&[&str]) -> bool) {
+        let start = std::time::Instant::now();
+        loop {
+            let found = texts(c, vec2(990., 690.));
+            let found: Vec<_> = found.iter().map(|t| &t.0[..]).collect();
+            if wanted(&found) {
+                return;
+            }
+            assert!(start.elapsed() < Duration::from_secs(20), "{found:?}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    /// One and a half of the parts in which a file moves.
+    #[cfg(unix)]
+    fn film() -> Vec<u8> {
+        (0..12_600_000u32).map(|i| (i ^ i >> 9) as u8).collect()
+    }
+    #[cfg(unix)]
+    fn count(folder: &Path) -> usize {
+        fs::read_dir(folder).unwrap().count()
+    }
+    #[cfg(unix)]
+    #[test]
+    fn a_download_stays_in_sight_until_it_is_stopped() {
+        let Some(home) = alone("a_download_stays_in_sight_until_it_is_stopped") else {
+            return;
+        };
+        let film = film();
+        fs::create_dir(home.join("data/photos")).unwrap();
+        fs::write(home.join("data/photos/tree.jpg"), "tree").unwrap();
+        fs::write(home.join("data/film.mov"), &film).unwrap();
+        fs::write(home.join("data/notes.txt"), "notes").unwrap();
+        let answer = |path: &str| *files::ANSWER.lock().unwrap() = Some(home.join(path));
+        let free = || files::ANSWER.lock().unwrap().is_none();
+        let here = || count(&home.join("here"));
+        let hold = |rule: &str| fs::write(home.join("answer"), rule).unwrap();
+        let calls = || fs::read(home.join("calls")).unwrap().len();
+        let mut app = browsing(&home);
+        hold("hold 3000000");
+        answer("here/film.mov");
+        click_on(&mut app, "film.mov");
+        wait_for(&mut app, |texts| {
+            let part = |t: &&&str| t.ends_with(" MB / 12.6 MB") && !t.starts_with("0 ");
+            texts.iter().any(|t| part(&t)) && texts.contains(&"Download    film.mov")
+        });
+        assert_eq!(here(), 1);
+        // The list is still there, and a file starts no second transfer.
+        answer("here/notes.txt");
+        click_on(&mut app, "notes.txt");
+        assert!(!free() && place(&mut app, "Upload file").is_none());
+        // Another folder can be opened. Until it is here, the page only waits.
+        let before = calls();
+        hold("hold 0");
+        click_on(&mut app, "photos");
+        click_on(&mut app, "Refresh");
+        assert!(place(&mut app, "notes.txt").is_some());
+        hold("hold 3000000");
+        wait_for(&mut app, |texts| texts.contains(&"tree.jpg"));
+        assert_eq!(calls(), before + 1);
+        assert!(place(&mut app, "Download    film.mov").is_some());
+        click_on(&mut app, "Up");
+        wait_for(&mut app, |texts| {
+            assert!(!texts.contains(&"Connecting…"));
+            texts.contains(&"notes.txt")
+        });
+        // It ends with the next data. Until then it is the only one.
+        click_on(&mut app, "Stop");
+        assert!(place(&mut app, "Stop").is_none());
+        click_on(&mut app, "notes.txt");
+        assert!(!free() && app.busy().0);
+        hold("hold 4000000");
+        wait_for(&mut app, |texts| texts.contains(&"Upload file"));
+        fs::remove_file(home.join("answer")).unwrap();
+        assert!(here() == 0 && !app.busy().0 && app.error.is_empty());
+        answer("here/film.mov");
+        click_on(&mut app, "film.mov");
+        wait_for(&mut app, |texts| texts.contains(&"Transfer complete"));
+        assert!(fs::read(home.join("here/film.mov")).unwrap() == film);
+        assert_eq!(here(), 1);
+        // A stopped one is not asked for again when the connection breaks.
+        fs::remove_file(home.join("requests")).unwrap();
+        hold("hold 0");
+        answer("here/notes.txt");
+        click_on(&mut app, "notes.txt");
+        wait_for(&mut app, |_| home.join("requests").exists());
+        click_on(&mut app, "Stop");
+        let before = calls();
+        hold("cut 0");
+        wait_for(&mut app, |texts| texts.contains(&"Upload file"));
+        assert_eq!((calls(), here()), (before, 1));
+    }
+    #[cfg(unix)]
+    #[test]
+    fn a_download_waits_for_the_other_computer() {
+        let Some(home) = alone("a_download_waits_for_the_other_computer") else {
+            return;
+        };
+        let set = |name: &str, text: &str| fs::write(home.join(name), text).unwrap();
+        fs::write(home.join("data/film.mov"), film()).unwrap();
+        let mut app = browsing(&home);
+        set("answer", "hold 10000000");
+        *files::ANSWER.lock().unwrap() = Some(home.join("here/film.mov"));
+        click_on(&mut app, "film.mov");
+        wait_for(&mut app, |texts| {
+            let mut parts = texts.iter().filter_map(|t| t.strip_suffix(" MB / 12.6 MB"));
+            parts.any(|t| t.parse::<f32>().unwrap() > 9.)
+        });
+        set(
+            "down",
+            "ssh: connect to host studio port 22: Host is down\n",
+        );
+        set("answer", "cut 0");
+        wait_for(&mut app, |texts| texts.contains(&"Reconnecting…"));
+        let far = "Cannot reach the other computer. Check that both are on the same network.";
+        let line = place(&mut app, "Download    film.mov").unwrap();
+        frame(&mut app, vec![Event::PointerMoved(line)]);
+        wait_for(&mut app, |texts| {
+            texts.contains(&&format!("Download    film.mov\n{far}")[..])
+        });
+        // The list stays when it cannot be read again.
+        click_on(&mut app, "Refresh");
+        wait_for(&mut app, |texts| texts.contains(&far));
+        assert!(place(&mut app, "film.mov").is_some());
+        fs::remove_file(home.join("down")).unwrap();
+        wait_for(&mut app, |texts| texts.contains(&"Transfer complete"));
+        assert!(fs::read(home.join("here/film.mov")).unwrap() == film());
+    }
+    #[cfg(unix)]
+    #[test]
+    fn an_upload_appears_in_the_list_or_leaves_nothing() {
+        let Some(home) = alone("an_upload_appears_in_the_list_or_leaves_nothing") else {
+            return;
+        };
+        let (local, there) = (home.join("here/film.mov"), home.join("data"));
+        fs::write(&local, film()).unwrap();
+        let answer = || *files::ANSWER.lock().unwrap() = Some(local.clone());
+        // A third of a second later, a click in the same place is a new one.
+        let later = |app: &mut Console| (0..20).for_each(|_| frame(app, vec![]));
+        let mut app = browsing(&home);
+        fs::write(home.join("request"), "hold 3000000").unwrap();
+        answer();
+        click_on(&mut app, "Upload file");
+        wait_for(&mut app, |texts| texts.contains(&"Upload file    film.mov"));
+        wait_for(&mut app, |_| count(&there) == 1);
+        let stop = place(&mut app, "Stop").unwrap();
+        click(&mut app, stop.x, stop.y);
+        fs::write(home.join("request"), "hold 4000000").unwrap();
+        let start = std::time::Instant::now();
+        while app.busy().0 && start.elapsed() < Duration::from_secs(20) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        wait_for(&mut app, |texts| texts.contains(&"Upload file"));
+        // The second click of a double click does not send a file.
+        answer();
+        click(&mut app, stop.x, stop.y);
+        assert!(files::ANSWER.lock().unwrap().is_some() && app.error.is_empty());
+        wait_for(&mut app, |_| count(&there) == 0);
+        fs::remove_file(home.join("request")).unwrap();
+        later(&mut app);
+        click_on(&mut app, "Upload file");
+        wait_for(&mut app, |texts| {
+            texts.contains(&"film.mov") && texts.contains(&"Transfer complete")
+        });
+        assert!(fs::read(there.join("film.mov")).unwrap() == film());
+        // A failure is also shown on another page.
+        fs::write(home.join("answer"), "hold 0").unwrap();
+        answer();
+        later(&mut app);
+        click_on(&mut app, "Upload file");
+        click_on(&mut app, "Home");
+        fs::remove_file(home.join("answer")).unwrap();
+        wait_for(&mut app, |texts| {
+            texts.contains(&"film.mov: That name is in use. Choose another.")
+        });
+    }
+    #[cfg(unix)]
+    #[test]
+    fn the_end_of_the_app_leaves_no_part_of_a_file() {
+        let Some(home) = alone("the_end_of_the_app_leaves_no_part_of_a_file") else {
+            return;
+        };
+        fs::write(home.join("data/film.mov"), film()).unwrap();
+        let mut app = browsing(&home);
+        fs::write(home.join("answer"), "hold 3000000").unwrap();
+        *files::ANSWER.lock().unwrap() = Some(home.join("here/film.mov"));
+        click_on(&mut app, "film.mov");
+        wait_for(&mut app, |_| count(&home.join("here")) == 1);
+        fs::remove_file(home.join("answer")).unwrap();
+        drop(app);
+        assert_eq!(count(&home.join("here")), 0);
     }
 }

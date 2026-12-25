@@ -15,7 +15,7 @@ struct Item {
     lang: Lang,
     quit: Arc<AtomicBool>,
 }
-fn show(ctx: &Context) {
+pub(super) fn show(ctx: &Context) {
     ctx.send_viewport_cmd(ViewportCommand::Visible(true));
     ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
     ctx.send_viewport_cmd(ViewportCommand::Focus);
@@ -127,8 +127,9 @@ impl Tray {
             h.update(|s| s.lang = lang);
         }
     }
+    /// Whether somebody chose to quit in the menu. Each choice counts once.
     pub fn exiting(&self) -> bool {
-        self.quit.load(Ordering::Acquire)
+        self.quit.swap(false, Ordering::AcqRel)
     }
 }
 // A second desktop launch asks the original instance to raise its window.
@@ -246,5 +247,34 @@ pub fn run(
         if !state.borrow().as_ref().is_some_and(|a| a.borrow().reopen) {
             return Ok(());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::desktop::tests::{click, frame, logic};
+    #[test]
+    fn the_menu_shows_the_window_and_asks_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = Console::new(&Context::default(), dir.path().into());
+        app.lang = Lang(2);
+        app.tray = Some(Tray {
+            status: None,
+            handle: None,
+            quit: Arc::new(true.into()),
+        });
+        // Short work that must finish, so the app asks before it quits.
+        let (_work, rx) = std::sync::mpsc::channel();
+        app.leave_job = Some(rx);
+        assert!(logic(&mut app).contains(&ViewportCommand::Visible(true)));
+        assert!(app.closing && !app.quitting);
+        frame(&mut app, vec![]);
+        frame(&mut app, vec![]);
+        // Cancel
+        click(&mut app, 504., 404.);
+        assert!(!app.closing);
+        logic(&mut app);
+        assert!(!app.closing && !app.quitting);
     }
 }

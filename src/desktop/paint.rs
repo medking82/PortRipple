@@ -3,10 +3,27 @@ use crate::model::Kind;
 use eframe::egui::*;
 pub const INK: Color32 = Color32::from_rgb(21, 39, 68);
 pub const MUTED: Color32 = Color32::from_rgb(56, 75, 104);
+/// `MUTED` for text on glass, which can be much darker than the page.
+pub const QUIET: Color32 = Color32::from_rgb(38, 54, 82);
 pub const BLUE: Color32 = Color32::from_rgb(0, 100, 231);
+/// `BLUE` for text on the page.
+pub const LINK: Color32 = Color32::from_rgb(0, 84, 200);
+pub const GREEN: Color32 = Color32::from_rgb(6, 104, 60);
+pub const AMBER: Color32 = Color32::from_rgb(142, 68, 4);
 pub const PAPER: Color32 = Color32::WHITE;
+/// Around a white button. The page behind it is white or up to 38 levels darker,
+/// and this stands out from both.
+pub const EDGE: Color32 = Color32::from_rgb(147, 167, 192);
+/// Around an input field, which only its edge marks.
+pub const FIELD: Color32 = Color32::from_rgb(125, 147, 176);
+/// Around something that is about a mistake or a removal.
+pub const ROSE: Color32 = Color32::from_rgb(217, 138, 152);
 pub fn rgb(v: u32) -> Color32 {
     Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8)
+}
+/// Darkens what lies below it, so a line of it is seen at any opacity.
+pub fn shade(alpha: u8) -> Color32 {
+    Color32::from_rgba_unmultiplied(12, 40, 84, alpha)
 }
 pub fn r(x: f32, y: f32, w: f32, h: f32) -> Rect {
     Rect::from_min_size(pos2(x, y), vec2(w, h))
@@ -113,7 +130,7 @@ pub fn hit(
     let resp = ui
         .interact(rect, ui.scope_id().with(id), Sense::click())
         .on_hover_cursor(CursorIcon::PointingHand);
-    resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, t));
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), t));
     if resp.has_focus() {
         ui.painter().rect_stroke(
             rect.expand(3.),
@@ -138,7 +155,7 @@ pub fn press(ui: &mut Ui, rect: Rect, t: &str, primary: bool) -> Response {
     };
     motion::elastic(ui, &resp, |ui| {
         let p = ui.painter();
-        let edge = Stroke::new(1., if primary { BLUE } else { rgb(0xd2deef) });
+        let edge = Stroke::new(1., if primary { BLUE } else { EDGE });
         p.rect(rect, 22, bg, edge, StrokeKind::Inside);
         fitted(p, rect, t, if primary { PAPER } else { INK });
     });
@@ -150,7 +167,7 @@ pub fn link(ui: &mut Ui, rect: Rect, id: impl std::hash::Hash + std::fmt::Debug,
     let fill = rgb(0xdcecff).gamma_multiply(motion::lit(&resp));
     motion::elastic(ui, &resp, |ui| {
         ui.painter().rect_filled(rect, 17, fill);
-        fitted(ui.painter(), rect, t, BLUE);
+        fitted(ui.painter(), rect, t, LINK);
     });
     resp.clicked()
 }
@@ -162,7 +179,7 @@ pub fn card(ui: &mut Ui, rect: Rect, t: &str, note: &str, first: bool) -> bool {
     } else {
         motion::mix(rgb(0xf3f7fc), rgb(0xdcf0ff), motion::lit(&resp))
     };
-    let edge = Stroke::new(1., if first { BLUE } else { rgb(0xc3d2e4) });
+    let edge = Stroke::new(1., if first { BLUE } else { EDGE });
     motion::elastic(ui, &resp, |ui| {
         let p = ui.painter();
         p.rect(rect, 16, fill, edge, StrokeKind::Inside);
@@ -183,7 +200,7 @@ pub fn bin(ui: &mut Ui, rect: Rect, t: &str) -> bool {
     } else {
         motion::mix(PAPER, rgb(0xfdebee), lit)
     };
-    let edge = motion::mix(rgb(0xd2deef), rgb(0xeeb4be), lit);
+    let edge = motion::mix(EDGE, ROSE, lit);
     let pen = Stroke::new(1.5, motion::mix(rgb(0x3f5876), rgb(0x9d1c31), lit));
     motion::elastic(ui, &resp, |ui| {
         let p = ui.painter();
@@ -232,7 +249,7 @@ pub fn switch(
     let resp = ui
         .interact(b.expand(4.), id, Sense::click_and_drag())
         .on_hover_cursor(CursorIcon::PointingHand);
-    resp.widget_info(|| WidgetInfo::selected(Role::Switch, true, on, name));
+    resp.widget_info(|| WidgetInfo::selected(Role::Switch, ui.is_enabled(), on, name));
     let ctx = ui.ctx().clone();
     let (knob, start) = (id.with("knob"), id.with("start"));
     let rest = f32::from(u8::from(on));
@@ -254,7 +271,7 @@ pub fn switch(
     };
     let held = f32::from(u8::from(resp.is_pointer_button_down_on()));
     let wide = motion::to(&ctx, id.with("wide"), held, motion::SLIDE);
-    let idle = motion::mix(rgb(0xc6d0dc), rgb(0xa4b3c5), motion::lit(&resp));
+    let idle = motion::mix(EDGE, FIELD, motion::lit(&resp));
     let p = ui.painter();
     if resp.has_focus() {
         p.rect_stroke(b.expand(3.), 20, Stroke::new(2., BLUE), StrokeKind::Outside);
@@ -291,7 +308,7 @@ pub fn segmented(ui: &mut Ui, rect: Rect, options: &[&str], selected: usize) -> 
         rect,
         19,
         rgb(0xd3e0ef),
-        Stroke::new(1., rgb(0xb9cbdf)),
+        Stroke::new(1., EDGE),
         StrokeKind::Inside,
     );
     let w = rect.width() / options.len() as f32;

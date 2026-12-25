@@ -45,6 +45,7 @@ unsafe extern "system" {
 /// Ctrl+C and closing the window end the process only after all keys are up.
 extern "system" fn close(_: u32) -> i32 {
     STOP.store(true, Relaxed);
+    crate::messages::wake();
     // Windows allows 5 seconds after the window was closed.
     for _ in 0..90 {
         if DONE.load(Relaxed) {

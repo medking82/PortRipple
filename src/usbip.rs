@@ -1,6 +1,6 @@
 //! USB/IP 1.1.1: select before listing, verify again before forwarding any URBs.
 //! https://docs.kernel.org/usb/usbip_protocol.html
-use crate::{backend, invalid, lease, relay, take};
+use crate::{backend, invalid, lease, relay, shares::Device, take};
 use std::{
     io::{self, Read, Write},
     path::Path,
@@ -13,7 +13,7 @@ const SIZE: usize = 312;
 const NOW: &str = "v2-";
 /// After it was plugged in again, a device belongs to its computer until the
 /// next `usbip bind`.
-const UNAVAILABLE: &str = "USB device unavailable. If it was plugged in again, run \"portripple usb on BUS_ID\" on the computer that shares.";
+pub const UNAVAILABLE: &str = "USB device unavailable. If it was plugged in again, run \"portripple usb on BUS_ID\" on the computer that shares.";
 pub const OUTDATED: &str = "This USB share was made by an older version and no longer matches its device. On the computer that shares, remove it and share the device again under the same name. Pairings stay.";
 
 pub const OTHER: &str = "USB device changed, review share";
@@ -199,7 +199,14 @@ fn settle(port: u16, bus: &str, pin: &str) -> io::Result<()> {
         }
     }
 }
-pub fn serve(port: u16, bus: &str, pin: &str, switching: bool, dir: &Path) -> io::Result<()> {
+pub fn serve(
+    port: u16,
+    bus: &str,
+    pin: &str,
+    switching: bool,
+    dir: &Path,
+    line: Device,
+) -> io::Result<()> {
     let device = format!("usb-{port}-{bus}");
     // usbipd does not list a device that is in use.
     let ready = check(port, bus, pin);
@@ -259,7 +266,8 @@ pub fn serve(port: u16, bus: &str, pin: &str, switching: bool, dir: &Path) -> io
                 return Err(io::Error::other("device changed during import"));
             }
             s.set_read_timeout(None)?;
-            take::watch(dir, &device, s.try_clone()?);
+            line.open(&s)?;
+            take::watch(dir, &device, line);
             out.write_all(&head)?;
             out.write_all(&d)?;
             out.flush()?;

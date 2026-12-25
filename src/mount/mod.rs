@@ -1,23 +1,67 @@
 //! Per-mount loopback WebDAV adapter. All file operations still go through the
 //! paired, forced SSH command; never export the local filesystem.
+mod cache;
 mod fs;
 mod native;
-use dav_server::{DavHandler, DavMethodSet, memls::MemLs};
-use hyper::{Request, Response, body::Incoming, server::conn::http1, service::service_fn};
+pub mod status;
+#[cfg(target_os = "macos")]
+mod unsent;
+use crate::messages::Pace;
+use dav_server::{DavHandler, DavMethodSet, body::Body, memls::MemLs};
+use hyper::{
+    Request, Response,
+    body::{Frame, Incoming, SizeHint},
+    server::conn::http1,
+    service::service_fn,
+};
 use hyper_util::rt::{TokioIo, TokioTimer};
-use std::{io, sync::Arc, time::Duration};
+use std::{
+    io,
+    path::Path,
+    pin::Pin,
+    sync::{Arc, Mutex},
+    task::{Context, Poll},
+    time::{Duration, Instant},
+};
+#[cfg(target_os = "macos")]
+pub use {native::reveal, unsent::refused};
 
+/// Mounts a share, or shows the volume that a worker already serves. One of an
+/// older version gives way, unless a program uses its volume.
 #[cfg(not(target_os = "macos"))]
 pub fn start(host: &str) -> io::Result<()> {
+    let host = checked(host)?;
+    if outdated(host)? {
+        let _ = stop(host);
+    }
+    let volume = match running(host)? {
+        Some(volume) => volume,
+        None => launch(host)?,
+    };
+    native::reveal(&volume);
+    Ok(())
+}
+/// Puts a worker of this version in the place of an older one. Nothing changes
+/// if a program uses the volume.
+#[cfg(not(target_os = "macos"))]
+pub fn renew(host: &str) -> io::Result<()> {
+    let host = checked(host)?;
+    // Unlike on macOS, the new worker does not wait for the other computer.
+    crate::storage::remote(host, "list", "", Path::new(""))?;
+    if outdated(host)? {
+        stop(host)?;
+        launch(host)?;
+    }
+    Ok(())
+}
+/// Starts a worker and returns its volume.
+#[cfg(not(target_os = "macos"))]
+fn launch(host: &str) -> io::Result<String> {
     use std::{
         io::BufRead,
         process::{Command, Stdio},
     };
-    let host = checked(host)?;
-    if reopen(host)? {
-        return Ok(());
-    }
-    let mut cmd = Command::new(std::env::current_exe()?);
+    let mut cmd = Command::new(crate::program()?);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -35,7 +79,7 @@ pub fn start(host: &str) -> io::Result<()> {
         let _ = child.wait();
     });
     if line.trim() == "READY" {
-        Ok(())
+        std::fs::read_to_string(record(host)?)
     } else {
         Err(io::Error::other(
             "Cannot mount share. Check SSH pairing and the system WebDAV client.",
@@ -46,35 +90,42 @@ pub fn start(host: &str) -> io::Result<()> {
 fn record(host: &str) -> io::Result<std::path::PathBuf> {
     Ok(crate::profile::default_dir()?.join(format!("mount-{host}.url")))
 }
-/// Whether a worker serves this share now.
+/// Whether an older version serves this share.
+fn outdated(host: &str) -> io::Result<bool> {
+    let dir = crate::profile::default_dir()?;
+    Ok(status::of(&dir, host).is_some_and(|mounted| mounted.old))
+}
+/// Whether a worker holds the lock of this share. One of 0.4.7 has none on macOS.
+fn runs(dir: &Path, host: &str) -> bool {
+    std::fs::File::open(dir.join(format!("mount-{host}.lock")))
+        .is_ok_and(|f| matches!(f.try_lock_shared(), Err(std::fs::TryLockError::WouldBlock)))
+}
+/// Whether the volume of this share is there and has a worker.
 #[cfg(not(target_os = "macos"))]
-pub fn active(dir: &std::path::Path, host: &str) -> bool {
-    dir.join(format!("mount-{host}.url")).is_file()
-        && std::fs::File::open(dir.join(format!("mount-{host}.lock")))
-            .is_ok_and(|f| matches!(f.try_lock_shared(), Err(std::fs::TryLockError::WouldBlock)))
+fn active(dir: &Path, host: &str) -> bool {
+    dir.join(format!("mount-{host}.url")).is_file() && runs(dir, host)
 }
 #[cfg(target_os = "macos")]
-pub fn active(_: &std::path::Path, host: &str) -> bool {
-    native::find(host).is_ok_and(|volume| volume.is_some())
+fn active(dir: &Path, host: &str) -> bool {
+    native::find(dir, host).is_ok_and(|volume| volume.is_some())
 }
-/// Shows the volume a running worker already serves, so mounting twice does
-/// not add a second volume. False when a new worker should start.
+/// The volume that a worker already serves, so mounting twice does not add a
+/// second one. None when a new worker should start.
 #[cfg(not(target_os = "macos"))]
-fn reopen(host: &str) -> io::Result<bool> {
+fn running(host: &str) -> io::Result<Option<String>> {
     let dir = crate::profile::default_dir()?;
     crate::private_dir(&dir)?;
     // A worker takes a few seconds to notice that its volume was ejected.
     for _ in 0..24 {
         match crate::lease(&dir, &format!("mount-{host}")) {
-            Ok(_) => return Ok(false),
+            Ok(_) => return Ok(None),
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
             Err(e) => return Err(e),
         }
         if let Ok(volume) = std::fs::read_to_string(record(host)?)
             && native::mounted(&volume)
         {
-            native::reveal(&volume);
-            return Ok(true);
+            return Ok(Some(volume));
         }
         std::thread::sleep(Duration::from_millis(500));
     }
@@ -91,19 +142,49 @@ pub fn start(host: &str) -> io::Result<()> {
     // Save a login item only for a share that answered once, so a mistyped
     // alias does not keep retrying at every login.
     if !agent::saved(host)? {
-        crate::storage::remote(host, "list", "", std::path::Path::new(""))?;
+        crate::storage::remote(host, "list", "", Path::new(""))?;
     }
-    agent::install(host)?;
-    for _ in 0..60 {
-        if let Some(volume) = native::find(host)? {
+    agent::save(host)?;
+    let dir = crate::profile::default_dir()?;
+    let mut volume = native::find(&dir, host)?;
+    if let Some(path) = &volume
+        && outdated(host)?
+        && native::retire(path).is_ok()
+    {
+        volume = None;
+    }
+    if volume.is_none() {
+        // A worker that waits for the other computer tries again at once.
+        agent::restart(host)?;
+    }
+    let start = std::time::Instant::now();
+    while start.elapsed() < Duration::from_secs(30) {
+        if let Some(volume) = native::find(&dir, host)? {
             native::reveal(&volume);
             return Ok(());
         }
-        std::thread::sleep(Duration::from_millis(500));
+        std::thread::sleep(Duration::from_millis(50));
     }
     Err(io::Error::other(agent::last_log(host).unwrap_or_else(
         || "Saved. The share appears when its server is reachable.".into(),
     )))
+}
+#[cfg(target_os = "macos")]
+pub fn renew(host: &str) -> io::Result<()> {
+    let host = checked(host)?;
+    let dir = crate::profile::default_dir()?;
+    if let Some(volume) = native::find(&dir, host)?
+        && outdated(host)?
+        && agent::ours(host)
+    {
+        native::retire(&volume)?;
+        // Meanwhile the user can have removed the share or mounted it again.
+        if agent::ours(host) && native::find(&dir, host)?.is_none() {
+            agent::save(host)?;
+            agent::restart(host)?;
+        }
+    }
+    Ok(())
 }
 /// Ejects the volume and waits for its worker to end.
 #[cfg(not(target_os = "macos"))]
@@ -125,14 +206,20 @@ pub fn stop(host: &str) -> io::Result<()> {
 #[cfg(target_os = "macos")]
 pub fn stop(host: &str) -> io::Result<()> {
     let host = checked(host)?;
-    if let Some(volume) = native::find(host)? {
+    if let Some(volume) = native::find(&crate::profile::default_dir()?, host)? {
         native::unmount(&volume)?;
     }
-    agent::remove(host)
+    agent::remove(host)?;
+    unsent::give_up_all(host)
 }
 #[cfg(target_os = "macos")]
 mod agent {
-    use std::{fs, io, io::Write, path::PathBuf, process::Command};
+    use std::{
+        fs, io,
+        io::{Read, Seek, SeekFrom, Write},
+        path::{Path, PathBuf},
+        process::Command,
+    };
     fn label(host: &str) -> String {
         format!("io.github.medking82.PortRipple.mount.{host}")
     }
@@ -153,9 +240,29 @@ mod agent {
     }
     /// The worker's latest message, shown when the volume does not appear.
     pub(super) fn last_log(host: &str) -> Option<String> {
-        let text = fs::read_to_string(log(host).ok()?).ok()?;
+        last_line(&log(host).ok()?)
+    }
+    pub(super) fn last_line(log: &Path) -> Option<String> {
+        let end = tail(log, 16 << 10).ok()?;
+        let text = String::from_utf8_lossy(&end);
         let line = text.lines().rev().find(|l| !l.trim().is_empty())?;
-        Some(line.chars().take(300).collect())
+        Some(crate::printable(line).chars().take(300).collect())
+    }
+    fn tail(log: &Path, most: u64) -> io::Result<Vec<u8>> {
+        let mut file = fs::File::open(log)?;
+        let start = file.metadata()?.len().saturating_sub(most);
+        file.seek(SeekFrom::Start(start))?;
+        let mut end = vec![];
+        file.take(most).read_to_end(&mut end)?;
+        Ok(end)
+    }
+    /// Keeps only the end of a large log. launchd appends to this same file.
+    pub(super) fn shorten_log(host: &str) -> io::Result<()> {
+        let log = log(host)?;
+        if fs::metadata(&log)?.len() > 1 << 20 {
+            fs::write(&log, tail(&log, 64 << 10)?)?;
+        }
+        Ok(())
     }
     fn launchctl(args: &[&str]) -> io::Result<()> {
         let out = Command::new("/bin/launchctl").args(args).output()?;
@@ -174,9 +281,22 @@ mod agent {
             .replace('<', "&lt;")
             .replace('>', "&gt;")
     }
-    pub(super) fn install(host: &str) -> io::Result<()> {
-        let exe = std::env::current_exe()?.canonicalize()?;
-        let exe = xml(exe.to_str().ok_or_else(crate::invalid)?);
+    fn program() -> io::Result<String> {
+        let exe = crate::program()?.canonicalize()?;
+        Ok(xml(exe.to_str().ok_or_else(crate::invalid)?))
+    }
+    /// Whether the login item starts this program. One that starts a copy in
+    /// another folder only changes when the user mounts the share again.
+    pub(super) fn ours(host: &str) -> bool {
+        let Ok((file, program)) = file(host).and_then(|file| Ok((file, program()?))) else {
+            return false;
+        };
+        let line = format!("<string>{program}</string>");
+        fs::read_to_string(file).is_ok_and(|body| body.contains(&line))
+    }
+    /// Writes the login item. A worker that runs keeps running.
+    pub(super) fn save(host: &str) -> io::Result<()> {
+        let exe = program()?;
         let log = log(host)?;
         let log = xml(log.to_str().ok_or_else(crate::invalid)?);
         let label = label(host);
@@ -206,7 +326,7 @@ mod agent {
 	<key>LimitLoadToSessionType</key>
 	<string>Aqua</string>
 	<key>ProcessType</key>
-	<string>Background</string>
+	<string>Interactive</string>
 	<key>StandardErrorPath</key>
 	<string>{log}</string>
 </dict>
@@ -214,11 +334,8 @@ mod agent {
 "#
         );
         let path = file(host)?;
-        let target = format!("{}/{label}", domain());
-        let loaded = launchctl(&["print", &target]).is_ok();
-        if loaded && fs::read_to_string(&path).is_ok_and(|s| s == body) {
-            // Already saved; start it again if the volume was ejected.
-            return launchctl(&["kickstart", &target]);
+        if fs::read_to_string(&path).is_ok_and(|s| s == body) {
+            return Ok(());
         }
         let dir = path.parent().ok_or_else(crate::invalid)?;
         fs::create_dir_all(dir)?;
@@ -226,9 +343,13 @@ mod agent {
         temp.write_all(body.as_bytes())?;
         temp.as_file().sync_all()?;
         temp.persist(&path).map_err(|e| e.error)?;
-        if loaded {
-            let _ = launchctl(&["bootout", &target]);
-        }
+        Ok(())
+    }
+    /// Starts the worker anew. "kickstart" does nothing for one that runs, and
+    /// launchd refuses it once an update has replaced the program.
+    pub(super) fn restart(host: &str) -> io::Result<()> {
+        let _ = launchctl(&["bootout", &format!("{}/{}", domain(), label(host))]);
+        let path = file(host)?;
         let path = path.to_str().ok_or_else(crate::invalid)?;
         // bootout finishes asynchronously; a quick bootstrap can still collide.
         let mut result = launchctl(&["bootstrap", &domain(), path]);
@@ -242,11 +363,12 @@ mod agent {
         result
     }
     pub(super) fn remove(host: &str) -> io::Result<()> {
-        let _ = launchctl(&["bootout", &format!("{}/{}", domain(), label(host))]);
-        match fs::remove_file(file(host)?) {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
-            _ => Ok(()),
+        // Most connections were never mounted.
+        if !saved(host)? {
+            return Ok(());
         }
+        let _ = launchctl(&["bootout", &format!("{}/{}", domain(), label(host))]);
+        fs::remove_file(file(host)?)
     }
 }
 /// Exit 0 for what a restart cannot fix, so launchd stops trying.
@@ -275,21 +397,40 @@ fn checked(host: &str) -> io::Result<&str> {
 }
 fn serve(host: &str) -> io::Result<()> {
     let host = checked(host)?;
-    #[cfg(not(target_os = "macos"))]
-    let _owner = {
-        let dir = crate::profile::default_dir()?;
-        crate::private_dir(&dir)?;
-        crate::lease(&dir, &format!("mount-{host}"))?
-    };
+    let dir = crate::profile::default_dir()?;
+    crate::private_dir(&dir)?;
+    let _owner = crate::lease(&dir, &format!("mount-{host}"))?;
+    let _state = status::begin(&dir, host);
+    #[cfg(target_os = "macos")]
+    {
+        status::waiting(unsent::count(host));
+        let _ = agent::shorten_log(host);
+    }
+    // One that an older version wrote. It counts from the next login on.
+    #[cfg(target_os = "macos")]
+    if agent::saved(host)? {
+        agent::save(host)?;
+    }
     let mut wait = Duration::from_secs(5);
+    let mut reason = String::new();
     let writable = loop {
-        match crate::storage::remote(host, "list", "", std::path::Path::new("")) {
+        let list = crate::storage::remote(host, "list", "", Path::new(""));
+        status::heard(&list);
+        match list {
             Ok(list) => break list.ok_or_else(crate::invalid)?.writable,
             // At login the network or the server may not be up yet.
             Err(e) if cfg!(target_os = "macos") => {
-                crate::eprint!("PortRipple {host}: {e}. Retrying in {}s", wait.as_secs());
+                // Nobody empties the log, so it gets each reason once.
+                if reason != e.to_string() {
+                    reason = e.to_string();
+                    #[cfg(target_os = "macos")]
+                    let _ = agent::shorten_log(host);
+                    crate::eprint!("PortRipple {host}: {reason}. Trying again.");
+                }
                 std::thread::sleep(wait);
-                wait = (wait * 2).min(Duration::from_secs(300));
+                // A refusal can last, and a server can block who asks too often.
+                let most = if crate::storage::lost(&e) { 30 } else { 300 };
+                wait = (wait * 2).min(Duration::from_secs(most));
             }
             Err(e) => return Err(e),
         }
@@ -305,20 +446,22 @@ fn serve(host: &str) -> io::Result<()> {
     getrandom::fill(&mut nonce).map_err(|_| io::Error::other("OS randomness unavailable"))?;
     let prefix = format!("/{:032x}/{host}", u128::from_le_bytes(nonce));
     let url = format!("http://127.0.0.1:{port}{prefix}/");
-    let mut methods = vec!["options", "propfind", "head", "get"];
-    if writable {
-        methods.extend(["put", "mkcol", "lock", "unlock"]);
+    let bridge = fs::Bridge::new(host.into(), writable);
+    let handler = handler(&bridge, &prefix)?;
+    #[cfg(target_os = "macos")]
+    {
+        let _context = rt.enter();
+        unsent::resume(&bridge)?;
     }
-    let mut builder = DavHandler::builder()
-        .strip_prefix(&prefix)
-        .read_buf_size(256 << 10)
-        .methods(DavMethodSet::from_vec(methods).map_err(io::Error::other)?)
-        .filesystem(Box::new(fs::Bridge::new(host.into(), writable)));
-    if writable {
-        builder = builder.locksystem(MemLs::new());
-    }
-    let handler = builder.build_handler();
-    rt.spawn(connections(listener, handler, prefix, port, IDLE));
+    rt.spawn(connections(
+        listener,
+        handler,
+        bridge.clone(),
+        prefix,
+        port,
+        IDLE,
+    ));
+    rt.spawn(recover(host.to_owned()));
     let volume = native::attach(host, &url, writable)?;
     #[cfg(not(target_os = "macos"))]
     {
@@ -329,23 +472,177 @@ fn serve(host: &str) -> io::Result<()> {
         write!(next, "{volume}")?;
         next.persist(file).map_err(|e| e.error)?;
     }
+    status::opened();
     crate::print!("READY");
+    // Only macOS can look without another program.
+    let pause = Duration::from_secs(if cfg!(target_os = "macos") { 2 } else { 8 });
     loop {
-        std::thread::sleep(Duration::from_secs(8));
+        std::thread::sleep(pause);
+        #[cfg(target_os = "macos")]
+        status::waiting(unsent::count(host));
         if !native::mounted(&volume) {
             break;
         }
+    }
+    #[cfg(not(target_os = "linux"))]
+    rt.block_on(async {
+        let _ = tokio::time::timeout(Duration::from_secs(10), bridge.finish()).await;
+    });
+    // Do not wait for requests that nobody reads any more.
+    rt.shutdown_background();
+    #[cfg(target_os = "macos")]
+    if fs::gave_up() || unsent::count(host) > 0 {
+        // The system drops a volume that does not answer. launchd starts this
+        // worker again, which sends the rest and brings the volume back.
+        return Err(io::Error::other("The other computer did not answer."));
     }
     #[cfg(not(target_os = "macos"))]
     let _ = std::fs::remove_file(record(host)?);
     Ok(())
 }
-/// Closes a connection that sends no request for this long. Any local process
-/// can open the port, so idle peers must not use up the connection limit.
+fn handler(bridge: &fs::Bridge, prefix: &str) -> io::Result<DavHandler> {
+    let mut methods = vec!["options", "propfind", "head", "get"];
+    if bridge.writable {
+        methods.extend(["put", "mkcol", "lock", "unlock"]);
+        if cfg!(windows) {
+            methods.extend(["proppatch", "delete"]);
+        }
+    }
+    let mut builder = DavHandler::builder()
+        .strip_prefix(prefix)
+        .read_buf_size(256 << 10)
+        .methods(DavMethodSet::from_vec(methods).map_err(io::Error::other)?)
+        .filesystem(Box::new(bridge.clone()));
+    if bridge.writable {
+        builder = builder.locksystem(MemLs::new());
+    }
+    Ok(builder.build_handler())
+}
+/// Asks again while the other computer does not answer. No program may use the
+/// folder at that time.
+async fn recover(host: String) {
+    let lost = || status::lost().filter(|reason| !reason.unpaired());
+    loop {
+        status::LOST.notified().await;
+        let mut pace = Pace::new(Duration::from_secs(3));
+        while let Some(reason) = lost() {
+            tokio::time::sleep(pace.after(&reason)).await;
+            // Another request can have worked in the meantime.
+            if lost().is_some() {
+                let at = host.clone();
+                let ask = move |_| crate::storage::remote(&at, "list", "", Path::new(""));
+                let _ = fs::patient(&host, Duration::ZERO, false, ask).await;
+            }
+        }
+    }
+}
+/// A private folder for a file on its way.
+fn stage(host: &str) -> io::Result<tempfile::TempDir> {
+    let mut builder = tempfile::Builder::new();
+    builder.prefix("portripple-");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let folder = unsent::folder(host)?;
+        crate::private_dir(&folder)?;
+        builder.tempdir_in(folder)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = host;
+        builder.tempdir()
+    }
+}
+/// The bytes that a request asks for, if it names one range.
+fn range<B>(req: &Request<B>) -> Option<(u64, Option<u64>)> {
+    let text = req.headers().get("range")?.to_str().ok()?;
+    let (from, to) = text.strip_prefix("bytes=")?.split_once('-')?;
+    let from = from.trim().parse().ok()?;
+    let end = match to.trim() {
+        "" => None,
+        to => Some(to.parse::<u64>().ok()?.checked_add(1)?),
+    };
+    end.is_none_or(|end| end > from).then_some((from, end))
+}
+/// Closes a connection that sends no request for this long.
 const IDLE: Duration = Duration::from_secs(60);
+/// How many connections can be open. Any local process can open the port, and
+/// Windows opens a connection for almost every request and keeps it for later.
+/// The one that has rested for the longest makes room for a new one.
+const MANY: usize = 64;
+/// A connection, and what it does since when.
+struct Peer {
+    now: Mutex<(Doing, Instant)>,
+    close: tokio::sync::Notify,
+}
+#[derive(Clone, Copy, PartialEq)]
+enum Doing {
+    /// It has not asked for anything yet.
+    Nothing,
+    Waiting,
+    Resting,
+}
+impl Peer {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            now: Mutex::new((Doing::Nothing, Instant::now())),
+            close: Default::default(),
+        })
+    }
+    fn now(&self) -> (Doing, Instant) {
+        *self.now.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    fn set(&self, doing: Doing) {
+        *self.now.lock().unwrap_or_else(|e| e.into_inner()) = (doing, Instant::now());
+    }
+}
+/// An answer. The connection rests once all of it is sent.
+struct Answer(Body, Arc<Peer>);
+impl hyper::body::Body for Answer {
+    type Data = bytes::Bytes;
+    type Error = io::Error;
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context,
+    ) -> Poll<Option<io::Result<Frame<Self::Data>>>> {
+        Pin::new(&mut self.0).poll_frame(cx)
+    }
+    fn is_end_stream(&self) -> bool {
+        self.0.is_end_stream()
+    }
+    fn size_hint(&self) -> SizeHint {
+        self.0.size_hint()
+    }
+}
+impl Drop for Answer {
+    fn drop(&mut self) {
+        self.1.set(Doing::Resting);
+    }
+}
+/// Closes the connection that has rested for the longest. Returns false if
+/// none of them rests.
+fn make_room(peers: &mut Vec<Arc<Peer>>) -> bool {
+    // The task of an open connection holds it too.
+    peers.retain(|peer| Arc::strong_count(peer) > 1);
+    if peers.len() < MANY {
+        return true;
+    }
+    let times = peers.iter().map(|peer| peer.now()).enumerate();
+    let resting = times.filter(|(_, (doing, _))| *doing != Doing::Waiting);
+    let Some((n, _)) = resting.min_by_key(|(_, (_, since))| *since) else {
+        return false;
+    };
+    peers.swap_remove(n).close.notify_one();
+    true
+}
 async fn connections(
     listener: std::net::TcpListener,
     handler: DavHandler,
+    bridge: fs::Bridge,
     prefix: String,
     port: u16,
     idle: Duration,
@@ -353,25 +650,36 @@ async fn connections(
     let Ok(listener) = tokio::net::TcpListener::from_std(listener) else {
         return;
     };
-    let limit = Arc::new(tokio::sync::Semaphore::new(64));
+    let mut peers = Vec::new();
     loop {
         let Ok((stream, _)) = listener.accept().await else {
             // One failed accept must not take the volume down.
             tokio::time::sleep(Duration::from_millis(100)).await;
             continue;
         };
-        let Ok(permit) = limit.clone().try_acquire_owned() else {
+        if !make_room(&mut peers) {
             continue;
-        };
-        let handler = handler.clone();
+        }
+        let peer = Peer::new();
+        peers.push(peer.clone());
+        let (handler, bridge) = (handler.clone(), bridge.clone());
         let prefix = prefix.clone();
         tokio::spawn(async move {
-            let _permit = permit;
+            let client = peer.clone();
             let service = service_fn(move |req: Request<Incoming>| {
-                let handler = handler.clone();
+                let (handler, bridge) = (handler.clone(), bridge.clone());
                 let method = req.method().clone();
-                let ok = allowed(&req, &prefix, port);
+                let (prefix, client) = (prefix.clone(), client.clone());
                 async move {
+                    client.set(Doing::Waiting);
+                    let mut ok = allowed(&req, &prefix, port);
+                    // One that names a lock only makes it last longer.
+                    if ok && method.as_str() == "LOCK" && !req.headers().contains_key("if") {
+                        ok = !bridge.refuses(req.uri(), &prefix).await;
+                    }
+                    if ok && cfg!(windows) && method == hyper::Method::DELETE {
+                        ok = bridge.new_here(req.uri(), &prefix);
+                    }
                     let resp = if req.method() == hyper::Method::OPTIONS
                         && req.uri().path() == "/"
                         && !req.headers().contains_key("origin")
@@ -379,27 +687,60 @@ async fn connections(
                         Response::builder()
                             .header("DAV", "1, 2")
                             .header("MS-Author-Via", "DAV")
-                            .body(dav_server::body::Body::empty())
+                            .body(Body::empty())
                             .unwrap()
                     } else if ok {
-                        handler.handle(req).await
+                        let range = range(&req).filter(|_| req.method() == hyper::Method::GET);
+                        fs::needed(async {
+                            if method.as_str() == "UNLOCK" {
+                                bridge.closed(req.uri(), &prefix).await;
+                            }
+                            let answer = fs::RANGE.scope(range, handler.handle(req)).await;
+                            // macOS asks for a range while a program reads the
+                            // file, and takes an error for the end of the file.
+                            if cfg!(target_os = "macos")
+                                && range.is_some()
+                                && !answer.status().is_success()
+                            {
+                                std::future::pending::<()>().await;
+                            }
+                            answer
+                        })
+                        .await
                     } else {
-                        Response::builder()
-                            .status(403)
-                            .body(dav_server::body::Body::empty())
-                            .unwrap()
+                        Response::builder().status(403).body(Body::empty()).unwrap()
                     };
                     if std::env::var_os("PORTRIPPLE_TRACE_MOUNT").is_some() {
                         crate::eprint!("DAV {method} {}", resp.status());
                     }
-                    Ok::<_, std::convert::Infallible>(resp)
+                    Ok::<_, std::convert::Infallible>(resp.map(|body| Answer(body, client)))
                 }
             });
-            let _ = http1::Builder::new()
+            let mut connection = http1::Builder::new()
                 .timer(TokioTimer::new())
                 .header_read_timeout(idle)
-                .serve_connection(TokioIo::new(stream), service)
-                .await;
+                .serve_connection(TokioIo::new(stream), service);
+            let over = async {
+                let _ = (&mut connection).await;
+                false
+            };
+            let close = async {
+                peer.close.notified().await;
+                true
+            };
+            if futures_lite::future::or(over, close).await {
+                let (doing, since) = peer.now();
+                if doing != Doing::Waiting && since.elapsed() > Duration::from_millis(200) {
+                    // Closed in the usual way, each one keeps its port for two
+                    // minutes. Many small files could then use up all ports.
+                    let stream = connection.into_parts().io.into_inner();
+                    let _ = stream.set_zero_linger();
+                } else if doing != Doing::Nothing {
+                    // An answer that is on its way still arrives.
+                    Pin::new(&mut connection).graceful_shutdown();
+                    let _ = connection.await;
+                }
+            }
         });
     }
 }
@@ -433,6 +774,21 @@ fn capability_is_scoped() {
     assert!(!allowed(&web, "/secret/share", 3210));
 }
 #[test]
+fn ranges_are_read() {
+    let r = |text: &str| range(&Request::builder().header("Range", text).body(()).unwrap());
+    assert_eq!(r("bytes=5-9"), Some((5, Some(10))));
+    assert_eq!(r("bytes=5-"), Some((5, None)));
+    for other in [
+        "bytes=-5",
+        "bytes=9-5",
+        "bytes=0-1,4-5",
+        "lines=1-2",
+        "bytes=5-18446744073709551615",
+    ] {
+        assert_eq!(r(other), None, "{other}");
+    }
+}
+#[test]
 fn idle_connections_are_closed() {
     use std::io::{Read, Write};
     let rt = tokio::runtime::Builder::new_multi_thread()
@@ -444,8 +800,16 @@ fn idle_connections_are_closed() {
     listener.set_nonblocking(true).unwrap();
     let port = listener.local_addr().unwrap().port();
     let handler = DavHandler::builder().build_handler();
+    let bridge = fs::Bridge::new("unused".into(), false);
     let idle = Duration::from_millis(300);
-    rt.spawn(connections(listener, handler, "/x".into(), port, idle));
+    rt.spawn(connections(
+        listener,
+        handler,
+        bridge,
+        "/x".into(),
+        port,
+        idle,
+    ));
     // One peer never sends a request; the other goes quiet after its first.
     for request in ["", "OPTIONS / HTTP/1.1\r\nHost: a\r\n\r\n"] {
         let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
@@ -454,5 +818,67 @@ fn idle_connections_are_closed() {
         let mut answer = String::new();
         s.read_to_string(&mut answer).expect("still open");
         assert_eq!(answer.starts_with("HTTP/1.1 200"), !request.is_empty());
+    }
+}
+/// Windows opens a connection for almost every request and keeps it for later.
+#[test]
+fn a_resting_connection_makes_room_for_a_new_one() {
+    use std::io::{Read, Write};
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    rt.spawn(connections(
+        listener,
+        DavHandler::builder().build_handler(),
+        fs::Bridge::new("unused".into(), false),
+        "/x".into(),
+        port,
+        IDLE,
+    ));
+    let mut open = vec![];
+    for n in 0..200 {
+        let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        // Half of them never ask for anything.
+        if n % 2 == 0 {
+            s.write_all(b"OPTIONS / HTTP/1.1\r\nHost: a\r\n\r\n")
+                .unwrap();
+            let mut answer = [0; 12];
+            s.read_exact(&mut answer).expect("no answer");
+            assert_eq!(&answer, b"HTTP/1.1 200");
+        }
+        open.push(s);
+    }
+    let mut rest = vec![];
+    // The first ones had to go, and the last ones are still there.
+    open[0].read_to_end(&mut rest).expect("still open");
+    open[1].read_to_end(&mut rest).expect("still open");
+    let last = &mut open[198];
+    last.write_all(b"OPTIONS / HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n")
+        .unwrap();
+    rest.clear();
+    last.read_to_end(&mut rest).unwrap();
+    assert!(String::from_utf8_lossy(&rest).contains("HTTP/1.1 200"));
+}
+#[cfg(target_os = "macos")]
+#[test]
+fn the_last_message_of_a_long_log_is_shown() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("log");
+    assert_eq!(agent::last_line(&log), None);
+    let old = "old\n".repeat(500_000);
+    let long = "x".repeat(5000);
+    for (end, last) in [
+        ("", "old"),
+        ("films: \x1b[2Jgone\n\n \n", "films: \u{fffd}[2Jgone"),
+        (&long, &long[..300]),
+    ] {
+        std::fs::write(&log, format!("{old}{end}")).unwrap();
+        assert_eq!(agent::last_line(&log).unwrap(), last);
     }
 }

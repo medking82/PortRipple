@@ -1,9 +1,11 @@
 //! One lock per serving process. A crashed process cannot leave a live client.
 use std::{
     fs::{self, File, OpenOptions},
-    io,
+    io::{self, Write},
     net::IpAddr,
     path::{Path, PathBuf},
+    sync::OnceLock,
+    time::Duration,
 };
 
 pub const UNKNOWN: &str = "unknown";
@@ -25,8 +27,31 @@ fn computers_have_different_addresses() {
     assert_eq!(address("fe80::2%eth0 5 fe80::1%eth0 22"), "fe80::2");
     assert_eq!(address("UNKNOWN 65535 UNKNOWN 65535"), UNKNOWN);
 }
+/// The session that this process serves.
+static OWN: OnceLock<PathBuf> = OnceLock::new();
+/// Ends this process if it does not end by itself after its connection to the
+/// device was closed. It would wait for ever for a client that reads nothing,
+/// and keep the device.
+pub fn leave() {
+    if let Some(file) = OWN.get() {
+        std::thread::sleep(Duration::from_secs(1));
+        let _ = fs::remove_file(file);
+        std::process::exit(1);
+    }
+}
+/// Whether `end` took the file of this session away. Nobody else does that.
+pub fn ended() -> bool {
+    let gone = |file: &PathBuf| matches!(file.try_exists(), Ok(false));
+    OWN.get().is_some_and(gone)
+}
 pub struct Session(PathBuf, Option<File>);
 impl Session {
+    /// The one session of a process that `leave` can end.
+    pub fn own(dir: &Path, share: &str) -> io::Result<Self> {
+        let session = Self::start(dir, share)?;
+        let _ = OWN.set(session.0.clone());
+        Ok(session)
+    }
     pub fn start(dir: &Path, share: &str) -> io::Result<Self> {
         let peer = peer().replace(':', "_");
         let ts = std::time::SystemTime::now()
@@ -38,11 +63,13 @@ impl Session {
             ".client-{}-{ts}-{peer}-{share}",
             std::process::id()
         ));
-        let file = OpenOptions::new()
+        let mut file = OpenOptions::new()
             .create_new(true)
             .read(true)
             .write(true)
             .open(&path)?;
+        // Before the lock, so `end` never takes this session for an old one.
+        let _ = file.write_all(env!("CARGO_PKG_VERSION").as_bytes());
         file.lock()?;
         Ok(Self(path, Some(file)))
     }
@@ -75,9 +102,9 @@ impl Drop for Session {
         let _ = fs::remove_file(&self.0);
     }
 }
-/// The processes that serve a share now and their clients, oldest first.
-pub fn live(dir: &Path, share: &str) -> Vec<(u32, String)> {
-    let mut found: Vec<(u128, u32, String)> = vec![];
+/// The open sessions of a share, oldest first.
+fn files(dir: &Path, share: &str) -> Vec<(u128, u32, String, PathBuf)> {
+    let mut found = vec![];
     for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
         let name = entry.file_name();
         let Some(rest) = name.to_str().and_then(|s| s.strip_prefix(".client-")) else {
@@ -89,14 +116,26 @@ pub fn live(dir: &Path, share: &str) -> Vec<(u32, String)> {
             && let Ok(f) = File::open(entry.path())
             && matches!(f.try_lock_shared(), Err(fs::TryLockError::WouldBlock))
         {
-            found.push((since, pid, peer.replace('_', ":")));
+            found.push((since, pid, peer.replace('_', ":"), entry.path()));
         }
     }
     found.sort_unstable();
     found
-        .into_iter()
-        .map(|(_, pid, peer)| (pid, peer))
-        .collect()
+}
+/// The processes that serve a share now and their clients, oldest first.
+pub fn live(dir: &Path, share: &str) -> Vec<(u32, String)> {
+    let files = files(dir, share).into_iter();
+    files.map(|(_, pid, peer, _)| (pid, peer)).collect()
+}
+/// Ends the sessions of a share. False when one goes on.
+pub fn end(dir: &Path, share: &str) -> bool {
+    let mut all = true;
+    for (.., file) in files(dir, share) {
+        // Versions up to 0.4.7 write nothing into the file and never look for it.
+        let old = file.metadata().is_ok_and(|m| m.len() == 0);
+        all &= !old && (fs::remove_file(&file).is_ok() || !file.exists());
+    }
+    all
 }
 pub fn clients(
     dir: &Path,

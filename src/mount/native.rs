@@ -96,16 +96,23 @@ pub fn reveal(volume: &std::path::Path) {
         let _ = run(Command::new("/usr/bin/open").arg(parent));
     }
 }
+/// The folder for files that could not be sent. It is beside the volumes.
+#[cfg(target_os = "macos")]
+pub fn unsent() -> io::Result<std::path::PathBuf> {
+    let profile = crate::profile::default_dir()?;
+    let parent = profile.parent().ok_or_else(crate::invalid)?;
+    let name = crate::lang::UNSENT[crate::lang::Lang::load(&profile).0];
+    Ok(parent.join("PortRipple").join(name))
+}
 /// The mounted volume of a share, from the mount table only.
 #[cfg(target_os = "macos")]
-pub fn find(host: &str) -> io::Result<Option<std::path::PathBuf>> {
-    let profile = crate::profile::default_dir()?;
+pub fn find(profile: &std::path::Path, host: &str) -> io::Result<Option<std::path::PathBuf>> {
     let parent = profile
         .parent()
         .ok_or_else(crate::invalid)?
         .join("PortRipple");
     for rw in [false, true] {
-        let path = parent.join(crate::desktop::files::volume_label(&profile, host, rw));
+        let path = parent.join(crate::desktop::files::volume_label(profile, host, rw));
         // A dead worker's volume is still listed until its successor removes it.
         if mount_source(&path)?.is_some_and(|source| !abandoned(&source)) {
             return Ok(Some(path));
@@ -118,6 +125,20 @@ pub fn unmount(path: &std::path::Path) -> io::Result<()> {
     run(Command::new("/sbin/umount").arg(path)).map_err(|_| in_use())?;
     // Only an empty folder goes; anything left inside stays for the user.
     let _ = std::fs::remove_dir(path);
+    Ok(())
+}
+/// Unmounts a volume and waits until its worker ends, which first sends what
+/// programs have left to it.
+#[cfg(target_os = "macos")]
+pub fn retire(path: &std::path::Path) -> io::Result<()> {
+    let source = mount_source(path)?.unwrap_or_default();
+    unmount(path)?;
+    for _ in 0..80 {
+        if abandoned(&source) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
     Ok(())
 }
 #[cfg(target_os = "macos")]
@@ -196,7 +217,6 @@ fn mount_table_distinguishes_root_from_ordinary_directory() {
 pub fn attach(_: &str, url: &str, _: bool) -> io::Result<String> {
     let uri = url.replacen("http:", "dav:", 1);
     run(Command::new("gio").args(["mount", &uri]))?;
-    reveal(&uri);
     Ok(uri)
 }
 #[cfg(target_os = "linux")]
@@ -240,7 +260,6 @@ pub fn attach(_: &str, url: &str, _: bool) -> io::Result<String> {
             ]))
             .is_ok()
         {
-            reveal(&drive);
             return Ok(drive);
         }
     }

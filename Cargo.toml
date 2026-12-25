@@ -57,7 +57,7 @@ miniz_oxide = "0.8"
 objc2 = "0.6.5"
 raw-window-handle = "0.6"
 objc2-foundation = { version="0.3.2", default-features=false, features=["std","NSString","NSGeometry","NSObject","NSArray"] }
-objc2-app-kit = { version="0.3.2", default-features=false, features=["std","NSApplication","NSResponder","NSWindow","NSButton","NSCell","NSMenu","NSMenuItem","NSControl","NSView","NSImage","NSImageView","NSFont","NSFontDescriptor","NSParagraphStyle","NSColor","NSTextField","NSSwitch","NSGlassEffectView","NSGraphics","NSRunningApplication","NSAlert","NSAppearance","NSVisualEffectView","objc2-core-foundation","objc2-core-graphics","objc2-quartz-core"] }
+objc2-app-kit = { version="0.3.2", default-features=false, features=["std","NSApplication","NSResponder","NSWindow","NSButton","NSCell","NSMenu","NSMenuItem","NSControl","NSView","NSImage","NSImageView","NSFont","NSFontDescriptor","NSParagraphStyle","NSColor","NSTextField","NSSwitch","NSGlassEffectView","NSGraphics","NSRunningApplication","NSAlert","NSAppearance","NSVisualEffectView","NSToolbar","objc2-core-foundation","objc2-core-graphics","objc2-quartz-core"] }
 objc2-quartz-core = { version="0.3.2", default-features=false, features=["CALayer","objc2-core-foundation","objc2-core-graphics"] }
 
 [target.'cfg(target_os="windows")'.dependencies]

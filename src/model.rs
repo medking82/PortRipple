@@ -1,10 +1,14 @@
 use crate::lang::{self, Lang};
-use crate::{invalid, pair::Kind as Way, port, shares};
+use crate::messages::{self, News, Reason};
+use crate::{input::UNTIL_EOF, invalid, pair::Kind as Way, port, shares, storage::Volume};
 use nusb::MaybeFuture;
 use std::{
-    fs, io,
+    fs,
+    io::{self, Write},
     path::Path,
-    process::{Child, Command, Stdio},
+    process::{Child, ChildStdin, Command, Stdio},
+    sync::{Arc, Condvar, Mutex, MutexGuard},
+    time::{Duration, Instant},
 };
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -20,7 +24,7 @@ pub enum Kind {
 }
 #[derive(Clone)]
 pub struct Row {
-    pub volume: Option<crate::storage::Volume>,
+    pub volume: Option<Volume>,
     pub title: String,
     pub detail: String,
     pub kind: Kind,
@@ -54,6 +58,8 @@ impl Row {
     }
 }
 const UNREADABLE: &str = "Unreadable share file";
+/// Reads the shares and opens none of their folders, because a network drive
+/// that hangs would never let this return.
 pub fn grants(dir: &Path) -> io::Result<Vec<Row>> {
     let mut rows = vec![];
     for entry in fs::read_dir(dir)? {
@@ -103,7 +109,11 @@ pub fn grants(dir: &Path) -> io::Result<Vec<Row>> {
                 title: name.into(),
                 detail: format!("{mode}    {}", path.display()),
                 kind: Kind::Drive,
-                volume: Some(crate::storage::volume(content.trim_end())),
+                volume: Some(if active == content {
+                    Volume::Checking
+                } else {
+                    Volume::Paused
+                }),
                 grant: Some(name.into()),
                 spec: vec!["storage".into(), content],
                 bus: None,
@@ -221,26 +231,93 @@ pub fn devices(grants: &[Row]) -> io::Result<Vec<Row>> {
     });
     Ok(rows)
 }
+/// How a connection to another computer is now.
+#[derive(Clone, Debug, PartialEq)]
+pub enum State {
+    /// It has not worked yet.
+    Opening,
+    Up,
+    /// A keyboard and mouse that control another computer now, and why this one
+    /// did not get them.
+    Away(Option<Reason>),
+    /// Since when, and why. It tries again by itself.
+    Lost(Instant, Reason),
+}
+/// What the tunnel process has said so far.
+struct Said {
+    state: State,
+    /// The local port belongs to the process.
+    listening: bool,
+    /// The computer of a pool that answers.
+    host: Option<String>,
+    /// Why something failed last.
+    last: Reason,
+    /// Why the connection is lost now.
+    lost: Option<Reason>,
+    /// When it last failed to come back.
+    tried: Option<Instant>,
+    /// It says nothing any more.
+    ended: bool,
+}
+impl Said {
+    fn hear(&mut self, line: &str, keeper: &crate::attach::Keeper) {
+        let news = News::parse(line);
+        if let Some(News::Up | News::Here | News::Active(_)) = news {
+            self.lost = None;
+        }
+        match news {
+            Some(News::Listening) => self.listening = true,
+            Some(News::Up | News::Here) => self.state = State::Up,
+            Some(News::Active(host)) => {
+                self.host = Some(host);
+                self.state = State::Up;
+            }
+            Some(News::Away) => self.state = State::Away(None),
+            Some(News::Denied) => {
+                self.state = State::Away(Some(Reason::said(crate::take::NOT_ALLOWED)));
+            }
+            Some(News::Closed) => keeper.closed(),
+            Some(News::Lost(reason)) => {
+                let since = match self.state {
+                    State::Lost(since, _) => since,
+                    _ => Instant::now(),
+                };
+                keeper.broke(reason.clone());
+                self.tried = Some(Instant::now());
+                self.last = reason.clone();
+                self.lost = Some(reason.clone());
+                self.state = State::Lost(since, reason);
+            }
+            None if line.is_empty() => {}
+            // The words of ssh arrive again as news when they matter.
+            None => self.last = Reason::said(&line.chars().take(200).collect::<String>()),
+        }
+    }
+}
 pub struct Tunnel {
     /// What the user entered. `label` changes to the host that answers.
     pub host: String,
     pub label: String,
     pub endpoint: String,
+    pub kind: Way,
     /// The local port and the bus ID of a USB device that is attached.
     pub attached: Option<(u16, String)>,
     /// Connects that device again after the connection was lost.
-    pub keeper: std::sync::Arc<crate::attach::Keeper>,
+    pub keeper: Arc<crate::attach::Keeper>,
+    /// Keeps other programs away from the link until all of this has ended.
+    pub hold: Option<fs::File>,
     proc: Child,
     /// The process ends by itself when this closes, also if this one crashes.
-    until: Option<std::process::ChildStdin>,
-    status: std::sync::mpsc::Receiver<String>,
-    last: std::sync::Arc<std::sync::Mutex<String>>,
+    until: Option<ChildStdin>,
+    said: Arc<(Mutex<Said>, Condvar)>,
 }
 impl Tunnel {
-    pub fn start(host: &str, p: &str, kind: Way, language: Lang) -> io::Result<Self> {
+    /// `back` is for the keyboard and mouse: it takes them only if no other
+    /// computer has got them since this one had them.
+    pub fn start(host: &str, p: &str, kind: Way, language: Lang, back: bool) -> io::Result<Self> {
         crate::scheduler::Pool::new(host)
             .map_err(|_| io::Error::other(lang::BADALIAS[language.0]))?;
-        let mut cmd = Command::new(std::env::current_exe()?);
+        let mut cmd = Command::new(crate::program()?);
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -253,78 +330,156 @@ impl Tunnel {
             cmd.process_group(0);
         }
         let endpoint = if kind == Way::Input {
-            cmd.args(["input", host, crate::input::UNTIL_EOF]);
+            cmd.args(["input", host, UNTIL_EOF]);
+            if back {
+                cmd.arg(crate::input::RETURN_ONLY);
+            }
             "Input".to_string()
         } else if kind == Way::Key {
             if !cfg!(target_os = "linux") {
                 return Err(io::Error::other(lang::LINUX[language.0]));
             }
-            cmd.args(["key", host]);
+            cmd.args(["key", host, UNTIL_EOF]);
             "FIDO2 / UHID".to_string()
         } else {
             let n = port(p).map_err(|_| io::Error::other(lang::BADPORT[language.0]))?;
-            cmd.args(["client", host, p]);
+            cmd.args(["client", host, p, UNTIL_EOF]);
+            // Nobody else would notice that a printer cannot be reached.
+            if kind == Way::Printer {
+                cmd.arg(crate::CHECK);
+            }
             format!("127.0.0.1:{n}")
         };
         let mut proc = cmd
-            .stdin(if kind == Way::Input {
-                Stdio::piped()
-            } else {
-                Stdio::null()
-            })
+            .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
             .spawn()?;
         let until = proc.stdin.take();
-        let (tx, status) = std::sync::mpsc::sync_channel(4);
         let stderr = proc.stderr.take().unwrap();
-        let last = std::sync::Arc::<std::sync::Mutex<String>>::default();
-        let note = last.clone();
-        let keeper = std::sync::Arc::<crate::attach::Keeper>::default();
-        let closed = keeper.clone();
+        let keeper = Arc::<crate::attach::Keeper>::default();
+        let said = Said {
+            // A USB device appears here only after it was attached.
+            state: match kind {
+                Way::Usb => State::Up,
+                _ => State::Opening,
+            },
+            listening: false,
+            host: None,
+            last: Reason::said(""),
+            lost: None,
+            tried: None,
+            ended: false,
+        };
+        let said = Arc::new((Mutex::new(said), Condvar::new()));
+        let (noted, kept) = (said.clone(), keeper.clone());
         std::thread::spawn(move || {
-            use std::io::BufRead;
-            for line in io::BufReader::new(stderr).lines().map_while(Result::ok) {
-                if let Some(h) = line.strip_prefix("PortRipple/ACTIVE ")
-                    && crate::alias(h).is_ok()
-                {
-                    let _ = tx.try_send(h.to_owned());
-                } else if line == crate::attach::CLOSED {
-                    closed.closed();
-                } else if !line.trim().is_empty() {
-                    *note.lock().unwrap() = line.chars().take(200).collect();
-                }
-            }
+            messages::lines(stderr, |line| {
+                noted.0.lock().unwrap().hear(line, &kept);
+                noted.1.notify_all();
+            });
+            // Another program can get the port now.
+            kept.end();
+            noted.0.lock().unwrap().ended = true;
+            noted.1.notify_all();
         });
         Ok(Self {
             attached: None,
+            hold: None,
             keeper,
             until,
-            status,
-            last,
+            said,
             host: host.to_string(),
             label: host.to_string(),
             endpoint,
+            kind,
             proc,
         })
     }
     pub fn alive(&mut self) -> bool {
-        if let Some(active) = self.status.try_iter().last() {
+        let active = self.said().host.take();
+        if let Some(active) = active {
             self.label = active;
         }
         self.keeper.over().is_none() && matches!(self.proc.try_wait(), Ok(None))
     }
-    /// The device is away, and this computer tries to get it back.
-    pub fn reconnecting(&self) -> bool {
-        self.keeper.lost()
+    fn said(&self) -> MutexGuard<'_, Said> {
+        self.said.0.lock().unwrap()
+    }
+    /// Waits until this becomes true, the process ends or the time is over.
+    fn wait(&self, seconds: u64, what: impl Fn(&Said) -> bool) -> MutexGuard<'_, Said> {
+        let limit = Duration::from_secs(seconds);
+        let until = |said: &mut Said| !said.ended && !what(said);
+        let waited = self.said.1.wait_timeout_while(self.said(), limit, until);
+        waited.unwrap().0
+    }
+    /// Waits until the local port belongs to this connection.
+    pub fn listening(&mut self) -> io::Result<()> {
+        let said = self.wait(2, |said| said.listening);
+        // An update can replace the program with one that does not say it.
+        if said.ended {
+            return Err(said.last.clone().into());
+        }
+        Ok(())
+    }
+    /// Waits for the first answer of the other computer.
+    pub fn answered(&mut self) -> io::Result<()> {
+        let said = self.wait(20, |said| said.state != State::Opening);
+        match &said.state {
+            State::Lost(_, reason) => Err(reason.clone().into()),
+            _ if said.ended => Err(said.last.clone().into()),
+            _ => Ok(()),
+        }
+    }
+    /// The words of the other computer instead of the error of a local program,
+    /// which only noticed the end.
+    pub fn why(&self, e: io::Error) -> io::Error {
+        // The connection can also greet or warn, which explains nothing.
+        let said = self.wait(1, |said| said.lost.is_some());
+        let last = said.ended.then(|| said.last.clone());
+        match said.lost.clone().or(last) {
+            Some(why) if !why.text.is_empty() => why.into(),
+            _ => e,
+        }
+    }
+    pub fn state(&self) -> State {
+        match self.keeper.lost() {
+            Some((since, reason)) => State::Lost(since, reason),
+            None if self.kind == Way::Usb => State::Up,
+            None => self.said().state.clone(),
+        }
+    }
+    /// When it last tried to come back.
+    #[cfg(feature = "desktop")]
+    pub fn tried(&self) -> Option<Instant> {
+        self.keeper.tried().or_else(|| self.said().tried)
+    }
+    /// Tries again at once, if the connection is lost.
+    pub fn retry(&mut self) {
+        if matches!(self.state(), State::Lost(..)) {
+            self.keeper.retry();
+            self.tell(messages::AGAIN);
+        }
+    }
+    /// The same because its user wants it, who then also gets the keyboard and
+    /// mouse back from another computer.
+    pub fn again(&mut self) {
+        if self.kind == Way::Input {
+            self.tell(messages::USE_HERE);
+        } else {
+            self.retry();
+        }
+    }
+    fn tell(&mut self, word: u8) {
+        if let Some(until) = &mut self.until {
+            let _ = until.write_all(&[word]);
+        }
     }
     /// Why it ended: the device cannot come back, or the last message of the
     /// tunnel process.
-    pub fn reason(&self) -> String {
-        if let Some(text) = self.keeper.over() {
-            return crate::printable(&text);
-        }
-        crate::printable(&self.last.lock().unwrap())
+    pub fn reason(&self) -> Reason {
+        let over = self.keeper.over();
+        over.unwrap_or_else(|| self.wait(1, |_| false).last.clone())
     }
 }
 impl Drop for Tunnel {
@@ -334,18 +489,105 @@ impl Drop for Tunnel {
             let _still = self.keeper.stop();
             crate::attach::detach(port, &bus);
         }
-        // It first releases the keys that are down.
+        // An input connection first releases the keys that are down.
         if self.until.take().is_some() {
             for _ in 0..60 {
                 if !matches!(self.proc.try_wait(), Ok(None)) {
                     return;
                 }
-                std::thread::sleep(std::time::Duration::from_millis(50));
+                std::thread::sleep(Duration::from_millis(50));
             }
         }
         let _ = self.proc.kill();
         let _ = self.proc.wait();
     }
+}
+/// A connection for the tests of the window. Its process sends back what it is
+/// told, and has already ended if there is no state.
+#[cfg(all(unix, any(all(test, feature = "desktop"), feature = "visual-tests")))]
+pub fn fake(
+    host: &str,
+    kind: Way,
+    state: Option<State>,
+    last: Reason,
+) -> (Tunnel, std::process::ChildStdout) {
+    let mut proc = Command::new("cat")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let out = proc.stdout.take().unwrap();
+    let mut until = proc.stdin.take();
+    if state.is_none() {
+        until = None;
+        proc.wait().unwrap();
+    }
+    let said = Said {
+        state: state.unwrap_or(State::Up),
+        listening: true,
+        host: None,
+        last,
+        lost: None,
+        tried: Some(Instant::now()),
+        ended: true,
+    };
+    let tunnel = Tunnel {
+        host: host.into(),
+        label: host.into(),
+        endpoint: "127.0.0.1:18631".into(),
+        kind,
+        attached: None,
+        keeper: Arc::default(),
+        hold: None,
+        proc,
+        until,
+        said: Arc::new((Mutex::new(said), Condvar::new())),
+    };
+    (tunnel, out)
+}
+#[test]
+fn a_tunnel_tells_how_it_is() {
+    let keeper = crate::attach::Keeper::default();
+    let mut said = Said {
+        state: State::Opening,
+        listening: false,
+        host: None,
+        last: Reason::said(""),
+        lost: None,
+        tried: None,
+        ended: false,
+    };
+    for line in ["PortRipple/LISTENING", "ssh: some words", ""] {
+        said.hear(line, &keeper);
+    }
+    assert!(said.listening && said.state == State::Opening);
+    assert_eq!(said.last, Reason::said("ssh: some words"));
+    assert!(said.lost.is_none());
+    said.hear("PortRipple/LOST ssh Connection timed out", &keeper);
+    let State::Lost(first, reason) = said.state.clone() else {
+        panic!("not lost");
+    };
+    assert_eq!(
+        (reason.said, &reason.text[..]),
+        (false, "Connection timed out")
+    );
+    std::thread::sleep(Duration::from_millis(5));
+    // It is lost since the first time.
+    said.hear("PortRipple/LOST said This share is paused.", &keeper);
+    let paused = Reason::said("This share is paused.");
+    assert_eq!(said.state, State::Lost(first, paused.clone()));
+    assert_eq!(said.last, paused);
+    assert_eq!(said.lost, Some(paused));
+    said.hear("PortRipple/ACTIVE desk", &keeper);
+    assert_eq!(
+        (said.state.clone(), said.host.as_deref()),
+        (State::Up, Some("desk"))
+    );
+    said.hear("PortRipple/INPUT away", &keeper);
+    assert_eq!(said.state, State::Away(None));
+    said.hear("PortRipple/INPUT denied", &keeper);
+    let used = Reason::said(crate::take::NOT_ALLOWED);
+    assert_eq!(said.state, State::Away(Some(used)));
 }
 #[test]
 fn list_and_revoke() {
@@ -360,4 +602,18 @@ fn list_and_revoke() {
     assert!(r.toggle(&dir, Lang(2)).is_err());
     shares::remove(&dir, "queue").unwrap();
     fs::remove_dir(dir).unwrap();
+}
+#[test]
+fn the_list_of_shares_looks_at_no_folder() {
+    let t = tempfile::tempdir().unwrap();
+    let d = tempfile::tempdir().unwrap();
+    for name in ["a", "b"] {
+        crate::storage::grant(t.path(), name, "ro", d.path()).unwrap();
+    }
+    let file = t.path().join("share-b.conf");
+    let spec = fs::read_to_string(&file).unwrap();
+    fs::write(file, format!("paused {spec}")).unwrap();
+    let rows = grants(t.path()).unwrap();
+    let states = rows.iter().map(|r| r.volume).collect::<Vec<_>>();
+    assert_eq!(states, [Some(Volume::Checking), Some(Volume::Paused)]);
 }

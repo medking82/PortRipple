@@ -46,6 +46,18 @@ impl Pairing {
         } = code.into();
     }
 }
+#[cfg(test)]
+impl Pairing {
+    /// As if the other computer had accepted the code.
+    pub fn joined(link: Link) -> Self {
+        let (tx, rx) = mpsc::channel();
+        tx.send(Ok(Done::Joined(link))).unwrap();
+        Self {
+            job: Some(rx),
+            ..Self::joining()
+        }
+    }
+}
 impl Console {
     pub(super) fn pairing(&mut self, ui: &mut Ui, a: Rect) {
         let l = self.lang.0;
@@ -58,6 +70,8 @@ impl Console {
                     self.home.reload();
                     // The same name can be a different computer now.
                     self.sharing.forget(&link.alias);
+                    self.ended.remove(&link.alias);
+                    self.navigate(Page::Client);
                     self.open_link(&link);
                     return;
                 }
@@ -139,7 +153,7 @@ impl Console {
         let code = self.pairing.code.clone();
         let area = r(at.left(), at.top(), at.width(), 52.);
         let p = ui.painter().clone();
-        let edge = Stroke::new(1., rgb(0xcbd9ea));
+        let edge = Stroke::new(1., EDGE);
         p.rect(area, 14, rgb(0xe9f0f9), edge, StrokeKind::Inside);
         let room = area.width() - 142.;
         let lay = |size| {
@@ -165,7 +179,7 @@ impl Console {
                 .frame(
                     Frame::new()
                         .fill(PAPER)
-                        .stroke(Stroke::new(1., rgb(0xb7cbe0)))
+                        .stroke(Stroke::new(1., FIELD))
                         .corner_radius(12)
                         .inner_margin(vec2(11., 6.)),
                 ),
@@ -198,7 +212,7 @@ impl Console {
                 let v = &mut ui.visuals_mut().widgets;
                 for w in [&mut v.inactive, &mut v.hovered, &mut v.active, &mut v.open] {
                     w.weak_bg_fill = PAPER;
-                    w.bg_stroke = Stroke::new(1., rgb(0xb7cbe0));
+                    w.bg_stroke = Stroke::new(1., FIELD);
                     w.corner_radius = 12.into();
                     w.fg_stroke = Stroke::new(1.5, INK);
                 }
@@ -251,7 +265,7 @@ impl Console {
             p.circle_filled(pos2(at.left() + 5., y), 4., BLUE);
             label(p, at.left() + 18., y, lang::IDLE[l], 14., MUTED);
         } else if let Some(peer) = &self.pairing.peer {
-            let green = rgb(0x087444);
+            let green = GREEN;
             let text = lang::P_ALLOWED[l].replace("{}", peer);
             let y = at.bottom() + 28.;
             let p = ui.painter();

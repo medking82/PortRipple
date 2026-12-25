@@ -1,10 +1,10 @@
 // Only an explicit set of interchangeable, pinned SSH grants is eligible.
 // Decide before passing any local input. A failed stream is never replayed.
+use crate::messages::{self, Messages, News, Pace, Reason};
 use std::{
-    io::{self, BufRead, BufReader, Read},
-    process::{Child, Stdio},
+    io,
+    process::Child,
     sync::{Mutex, mpsc},
-    thread,
     time::{Duration, Instant},
 };
 
@@ -12,6 +12,8 @@ use std::{
 pub enum Kind {
     Ipp,
     Usb,
+    /// What a local port can lead to.
+    Port,
     #[cfg(any(target_os = "linux", test))]
     Fido,
 }
@@ -19,6 +21,7 @@ pub enum Kind {
 impl Kind {
     fn accepts(self, line: &str) -> Option<String> {
         match self {
+            Self::Port => Self::Ipp.accepts(line).or_else(|| Self::Usb.accepts(line)),
             Self::Ipp if line == "PortRipple/IPP" => Some(String::new()),
             Self::Usb => line
                 .strip_prefix("PortRipple/USBIP ")
@@ -88,11 +91,13 @@ impl Pool {
             h.preferred = (i + 1) % self.hosts.len();
         }
     }
+    /// If all of them fail, the error is that of the last one. One that can work
+    /// again counts more than a pairing that is gone.
     pub fn select<T>(
         &self,
         mut connect: impl FnMut(&str) -> io::Result<T>,
     ) -> io::Result<(usize, T)> {
-        let mut last = io::Error::other("no ready endpoint");
+        let mut last = None;
         for i in self.order() {
             match connect(&self.hosts[i]) {
                 Ok(value) => {
@@ -103,11 +108,19 @@ impl Pool {
                 }
                 Err(e) => {
                     self.failed(i);
-                    last = e;
+                    if last.is_none() || !Reason::of(&e).unpaired() {
+                        last = Some(e);
+                    }
                 }
             }
         }
-        Err(last)
+        Err(last.unwrap_or_else(crate::invalid))
+    }
+    /// Starts a session with the first computer that has the share.
+    pub fn ready(&self, kind: Kind) -> io::Result<(usize, Session)> {
+        // Only a single one gets the time that ssh needs to give up.
+        let limit = if self.hosts.len() == 1 { 12 } else { 7 };
+        self.select(|host| ready(host, kind, Duration::from_secs(limit)))
     }
     #[cfg(windows)]
     pub fn any(&self, test: impl FnMut(&String) -> bool) -> bool {
@@ -118,76 +131,145 @@ impl Pool {
     }
 }
 
-pub fn ready(host: &str, kind: Kind) -> io::Result<(Child, String)> {
-    let mut child = crate::ssh(host)?
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
-    let stderr = child.stderr.take().unwrap();
+/// A connection whose other side has said that it has the share.
+pub struct Session {
+    pub child: Child,
+    pub messages: Messages,
+    /// Which device it is, if that can differ.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub id: String,
+}
+fn ready(host: &str, kind: Kind, limit: Duration) -> io::Result<Session> {
+    let mut child = crate::direct(host)?;
     let (tx, rx) = mpsc::sync_channel(1);
-    thread::spawn(move || {
-        let mut input = BufReader::new(stderr);
-        let mut line = Vec::new();
-        while let Ok(n) = input.by_ref().take(1024).read_until(b'\n', &mut line) {
-            if n == 0 || n == 1024 {
-                break;
-            }
-            if line.starts_with(b"PortRipple/") {
-                let _ = tx.send(kind.accepts(String::from_utf8_lossy(&line).trim_end()));
-                drop(tx);
-                let _ = io::copy(&mut input, &mut io::sink());
-                return;
-            }
-            line.clear();
+    let mut greeting = Some(tx);
+    let messages = Messages::read(child.stderr.take().unwrap(), move |line| {
+        // What comes later is about the open connection.
+        if greeting.is_none() {
+            messages::show(line);
+        } else if line.starts_with(messages::OURS)
+            && let Some(tx) = greeting.take()
+        {
+            let _ = tx.send(match kind.accepts(line) {
+                Some(id) => Ok(id),
+                None if line == "PortRipple/BUSY" => Err(crate::take::IN_USE),
+                None => Err("This is not the expected kind of share."),
+            });
         }
     });
-    if let Ok(Some(id)) = rx.recv_timeout(Duration::from_secs(7)) {
-        return Ok((child, id));
-    }
+    let reason = match rx.recv_timeout(limit) {
+        Ok(Ok(id)) => {
+            return Ok(Session {
+                child,
+                messages,
+                id,
+            });
+        }
+        Ok(Err(text)) => Err(text),
+        Err(mpsc::RecvTimeoutError::Disconnected) => Ok(child.wait().ok()),
+        Err(mpsc::RecvTimeoutError::Timeout) => Ok(None),
+    };
     let _ = child.kill();
     let _ = child.wait();
-    Err(io::Error::other(
-        "SSH share unavailable or wrong device type",
-    ))
+    Err(match reason {
+        Ok(status) => messages.reason(status).into(),
+        Err(text) => Reason::said(text).into(),
+    })
+}
+/// Logs in without using the share, so that the app can say whether it works.
+/// It tries again until that succeeds, and again after a use of it failed.
+pub fn check(pool: &Pool, failed: &mpsc::Receiver<()>) {
+    loop {
+        let mut pace = Pace::new(Duration::from_secs(3));
+        loop {
+            match pool.ready(Kind::Port) {
+                Ok((i, mut session)) => {
+                    let _ = session.child.kill();
+                    let _ = session.child.wait();
+                    News::Active(pool.host(i).to_owned()).tell();
+                    break;
+                }
+                Err(e) => {
+                    let reason = Reason::of(&e);
+                    // Only pairing again helps.
+                    if reason.unpaired() {
+                        News::Lost(reason).tell();
+                        std::process::exit(1);
+                    }
+                    let wait = pace.after(&reason);
+                    News::Lost(reason).tell();
+                    messages::nap(wait);
+                }
+            }
+        }
+        if failed.recv().is_err() {
+            return;
+        }
+        while failed.try_recv().is_ok() {}
+    }
 }
 
+/// Keeps a security key of another computer connected to a local socket that
+/// makes a virtual key. `owner` names the lock of that socket.
 #[cfg(target_os = "linux")]
-pub fn key(hosts: &str, socket: &std::path::Path) -> io::Result<()> {
+pub fn key(hosts: &str, socket: &std::path::Path, owner: &str) -> io::Result<()> {
     use std::os::unix::net::UnixStream;
     let pool = Pool::new(hosts)?;
     let dir = crate::profile::default_dir()?;
     crate::private_dir(&dir)?;
-    let _owner = crate::lease(&dir, "key-auto")?;
-    let mut delay = 1;
+    let _owner = crate::lease(&dir, owner)?;
+    let mut pace = Pace::new(Duration::from_secs(1));
+    let mut closed = 0;
     loop {
-        match pool.select(|host| ready(host, Kind::Fido)) {
-            Ok((i, (mut child, id))) => {
+        let error = match pool.ready(Kind::Fido) {
+            Ok((i, mut session)) => {
                 // Opening a new local device invalidates every previous CTAPHID channel.
                 let local = match UnixStream::connect(socket) {
                     Ok(s) => s,
                     Err(e) => {
-                        let _ = child.kill();
-                        let _ = child.wait();
-                        return Err(e);
+                        let _ = session.child.kill();
+                        let _ = session.child.wait();
+                        return Err(io::Error::other(format!("{NO_LOCAL} {e}")));
                     }
                 };
-                let guard = crate::remote::publish(&dir, pool.host(i), &id).ok();
+                let guard = crate::remote::publish(&dir, pool.host(i), &session.id).ok();
+                News::Active(pool.host(i).to_owned()).tell();
                 let start = Instant::now();
-                let _ = crate::bridge(local, child);
+                let result = crate::bridge(local, session.child, session.messages);
                 drop(guard);
                 pool.failed(i);
-                if start.elapsed() >= Duration::from_secs(3) {
-                    delay = 1;
-                    continue;
+                let short = start.elapsed() < Duration::from_secs(3);
+                if !short {
+                    pace.reset();
+                }
+                match result {
+                    // The other side only ends after this one.
+                    Ok(()) if short && closed >= 4 => return Err(io::Error::other(NO_LOCAL)),
+                    Ok(()) => {
+                        closed = if short { closed + 1 } else { 0 };
+                        io::Error::other(NO_LOCAL)
+                    }
+                    Err(e) => e,
                 }
             }
-            Err(e) => crate::eprint!("PortRipple: {e}"),
+            Err(e) => e,
+        };
+        let reason = Reason::of(&error);
+        let wait = pace.after(&reason);
+        if messages::app() {
+            // Somebody has to pair the computers again.
+            if reason.unpaired() {
+                return Err(error);
+            }
+            News::Lost(reason).tell();
+        } else {
+            crate::eprint!("PortRipple: {error}");
         }
-        thread::sleep(Duration::from_secs(delay));
-        delay = (delay * 2).min(10);
+        messages::nap(wait);
     }
 }
+#[cfg(target_os = "linux")]
+const NO_LOCAL: &str = "The virtual security key of this computer does not answer.";
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -247,12 +329,13 @@ mod tests {
 fn fresh_key_socket_on_switch() {
     use std::{
         fs,
-        io::Write,
+        io::{Read, Write},
         os::unix::{fs::PermissionsExt, net::UnixListener},
         process::Command,
+        thread,
     };
     if let Some(path) = std::env::var_os("PR_TEST_SOCKET") {
-        key("key1,key2", std::path::Path::new(&path)).unwrap();
+        key("key1,key2", std::path::Path::new(&path), "key-auto").unwrap();
         return;
     }
     let t = tempfile::tempdir().unwrap();

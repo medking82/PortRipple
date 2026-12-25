@@ -153,6 +153,37 @@ pub fn elastic<R>(ui: &mut Ui, resp: &Response, add: impl FnOnce(&mut Ui) -> R) 
     }
     result
 }
+/// Size and strength of a ring that left a dot so many seconds ago.
+fn ring(age: f32) -> Option<(f32, f32)> {
+    let left = 1. - age / 1.1;
+    let known = (0. ..=1.).contains(&left).then_some(left)?;
+    Some((4. + 5. * (1. - known.powi(3)), known))
+}
+/// Two rings leave the dot, as around a drop in water, once for each `mark`.
+/// They show when a connection really tried to come back.
+pub fn ripple(p: &Painter, id: Id, dot: Pos2, color: Color32, mark: std::time::Instant) {
+    let ctx = p.ctx();
+    if STILL.load(Relaxed) {
+        return;
+    }
+    let now = ctx.input(|i| i.time);
+    let seen = ctx.data(|d| d.get_temp::<(std::time::Instant, f64)>(id));
+    let start = match seen {
+        Some((last, start)) if last == mark => start,
+        // The page was not visible when it happened.
+        _ if mark.elapsed().as_secs_f32() > 2. => f64::MIN,
+        _ => now,
+    };
+    ctx.data_mut(|d| d.insert_temp(id, (mark, start)));
+    let rings = [0., 0.3].map(|delay| ring((now - start) as f32 - delay));
+    for (size, strength) in rings.into_iter().flatten() {
+        let line = Stroke::new(1.5, color.gamma_multiply(strength));
+        p.circle_stroke(dot, size, line);
+    }
+    if now - start < 1.4 {
+        ctx.request_repaint();
+    }
+}
 /// Lets a window over the page grow into its place.
 pub fn unfold(ctx: &Context, layer: LayerId, rect: Rect) {
     let scale = 0.94 + 0.06 * appear(ctx, Id::unique("unfold").with(layer.id));
@@ -217,6 +248,15 @@ mod tests {
         // Only a release swings visibly past its end.
         assert!(run(BOUNCE, 60., 1.).1 > 1.1);
         assert!(run(FADE, 60., 1.).1 < 1.001);
+    }
+    #[test]
+    fn a_ring_grows_and_fades_once() {
+        let (small, strong) = ring(0.).unwrap();
+        let (large, weak) = ring(1.).unwrap();
+        assert!(small < 4.1 && large > 8.5 && large <= 9.);
+        assert!(strong > 0.99 && weak < 0.1);
+        assert!(ring(-0.1).is_none() && ring(1.2).is_none());
+        assert!(ring(f32::INFINITY).is_none());
     }
     #[test]
     fn a_new_target_keeps_place_and_speed() {

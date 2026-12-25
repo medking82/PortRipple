@@ -3,6 +3,7 @@
 use super::*;
 use crate::{
     attach, input,
+    messages::Reason,
     pair::{self, Link},
 };
 use std::collections::BTreeSet;
@@ -14,8 +15,8 @@ pub(super) struct Sharing {
     job: Option<Receiver<io::Result<String>>>,
     /// An input share that waits for the consent of the user.
     ask: Option<Link>,
-    allowed: BTreeSet<String>,
-    opening: Vec<(String, Receiver<io::Result<Tunnel>>)>,
+    pub(super) allowed: BTreeSet<String>,
+    opening: Vec<(Link, Receiver<io::Result<Tunnel>>)>,
     /// Connections that still give their device back. They hold the local port.
     closing: Vec<(String, Receiver<()>)>,
     /// The input share for which the user chooses a computer.
@@ -29,7 +30,7 @@ impl Sharing {
         self.giving = Some(share.to_owned());
     }
     pub fn opening(&self, alias: &str) -> bool {
-        self.opening.iter().any(|o| o.0 == alias)
+        self.opening.iter().any(|o| o.0.alias == alias)
     }
     pub fn closing(&self, alias: &str) -> bool {
         self.closing.iter().any(|c| c.0 == alias)
@@ -42,7 +43,7 @@ impl Sharing {
     /// that opens now ends at once.
     pub fn forget(&mut self, alias: &str) {
         self.allowed.remove(alias);
-        self.opening.retain(|o| o.0 != alias);
+        self.opening.retain(|o| o.0.alias != alias);
         self.ask.take_if(|link| link.alias == alias);
     }
     #[cfg(feature = "visual-tests")]
@@ -69,7 +70,7 @@ pub(super) fn ready(row: &Row) -> bool {
     let _ = row;
     true
 }
-fn dialog<T>(
+pub(super) fn dialog<T>(
     ctx: &Context,
     id: &str,
     size: Vec2,
@@ -77,7 +78,7 @@ fn dialog<T>(
 ) -> (T, bool) {
     let frame = Frame::new()
         .fill(PAPER)
-        .stroke(Stroke::new(1., rgb(0xb7cbe0)))
+        .stroke(Stroke::new(1., EDGE))
         .corner_radius(20)
         .inner_margin(20);
     let modal = Modal::new(Id::unique(id)).frame(frame).show(ctx, |ui| {
@@ -112,13 +113,32 @@ impl Console {
             return;
         }
         self.error.clear();
+        self.connect(link, attach::open);
+    }
+    fn connect(&mut self, link: &Link, open: fn(&Link, Lang) -> io::Result<Tunnel>) {
         let (tx, rx) = mpsc::channel();
-        self.sharing.opening.push((link.alias.clone(), rx));
+        self.sharing.opening.push((link.clone(), rx));
+        self.ended.remove(&link.alias);
         let (link, lang, ctx) = (link.clone(), self.lang, self.ctx.clone());
         std::thread::spawn(move || {
-            let _ = tx.send(attach::open(&link, lang));
+            let _ = tx.send(open(&link, lang));
             ctx.request_repaint();
         });
+    }
+    /// Opens the links again that the last window had when it closed for an
+    /// update. `links` are the pairings of this computer.
+    pub(super) fn restore(
+        &mut self,
+        links: &[Link],
+        reopen: fn(&Link, Lang) -> io::Result<Tunnel>,
+    ) {
+        let before = update::links(&self.dir);
+        let open = |link: &&Link| before.contains(&update::entry(&link.alias, link.kind));
+        for link in links.iter().filter(open) {
+            // The person has allowed a keyboard and mouse in that window.
+            self.sharing.allowed.insert(link.alias.clone());
+            self.connect(link, reopen);
+        }
     }
     #[cfg(target_os = "linux")]
     fn share_device(&mut self, row: &Row, as_input: bool) {
@@ -167,6 +187,7 @@ impl Console {
         });
     }
     pub(super) fn set_switching(&mut self, share: &str, on: bool) {
+        self.error.clear();
         let result = shares::set_switching(&self.dir, share, on);
         self.refresh();
         if let Err(e) = result {
@@ -191,18 +212,23 @@ impl Console {
         let over = |rx: &Receiver<()>| rx.try_recv() != Err(mpsc::TryRecvError::Empty);
         self.sharing.closing.retain(|c| !over(&c.1));
         let mut done = vec![];
-        self.sharing.opening.retain(|(_, rx)| match rx.try_recv() {
-            Ok(result) => {
-                done.push(result);
-                false
-            }
-            Err(mpsc::TryRecvError::Disconnected) => false,
-            Err(mpsc::TryRecvError::Empty) => true,
-        });
-        for result in done {
+        self.sharing
+            .opening
+            .retain(|(link, rx)| match rx.try_recv() {
+                Ok(result) => {
+                    done.push((link.clone(), result));
+                    false
+                }
+                Err(mpsc::TryRecvError::Disconnected) => false,
+                Err(mpsc::TryRecvError::Empty) => true,
+            });
+        for (link, result) in done {
             match result {
                 Ok(tunnel) => self.tunnels.push(tunnel),
-                Err(e) => self.error = lang::error(&e, self.lang),
+                Err(e) => {
+                    self.error = format!("{}: {}", link.share, lang::error(&e, self.lang));
+                    self.ended.insert(link.alias, Reason::of(&e));
+                }
             }
         }
         self.confirm_offer(ctx);
