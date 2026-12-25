@@ -11,6 +11,7 @@ mod mac;
 #[cfg(target_os = "macos")]
 mod mac_install;
 mod menu;
+mod messages;
 mod model;
 #[cfg(feature = "desktop")]
 mod mount;
@@ -30,10 +31,10 @@ use std::{
     fs::{File, OpenOptions},
     io::{self, Read, Write},
     net::{Ipv4Addr, Shutdown, TcpListener, TcpStream},
-    path::Path,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{
-        Arc,
+        Arc, OnceLock,
         atomic::{AtomicUsize, Ordering},
     },
     thread,
@@ -41,6 +42,9 @@ use std::{
 };
 mod pair;
 mod profile;
+use messages::{Messages, News, Reason};
+/// For the app: whether a printer can be reached, before somebody prints.
+const CHECK: &str = "--check";
 #[cfg(target_os = "linux")]
 fn endpoint(hid: bool) -> &'static Path {
     let (new, old) = if hid {
@@ -61,6 +65,7 @@ Menu: menu (choose with the arrow keys, for computers without a desktop)
 Agent: status | doctor | devices --json | pools | pool NAME HOSTS | configure NAME fido VID PID | configure NAME ipp PORT | configure NAME usbip PORT BUS_ID | revoke NAME | install | rollback | update\n  Changes preview by default. Add --apply to commit. Use --json for automation.\n  mcp [--allow-write] | client @POOL PORT | key-auto @POOL [SOCKET] (Linux)
 Pairing:
   pair invite SHARE (on the computer that shares) | pair join CODE (on the other one)
+  pair list [--json] | pair remove SHARE COMPUTER [END_OF_KEY] (on the computer that shares)
 Storage:
   storage mount SSH_ALIAS (macOS: kept across logins) | storage unmount SSH_ALIAS
   storage remember NAME (Linux)
@@ -83,6 +88,16 @@ Client:
   key SSH_ALIAS[,BACKUP...] (Linux) | key-auto SSH_ALIAS[,BACKUP...] (Linux system socket) | key-stdio SSH_ALIAS (raw CTAPHID)
 DIR must be an absolute, private directory. See README for SSH pairing.",
     )
+}
+/// The path of this program. Linux reports another one after an update has
+/// replaced the file, so `main` asks before anything else.
+fn program() -> io::Result<PathBuf> {
+    static PATH: OnceLock<PathBuf> = OnceLock::new();
+    if let Some(path) = PATH.get() {
+        return Ok(path.clone());
+    }
+    let path = std::env::current_exe()?;
+    Ok(PATH.get_or_init(|| path).clone())
 }
 fn state_dir(dir: &Path) -> io::Result<()> {
     if !dir.is_absolute() || !dir.is_dir() {
@@ -238,13 +253,31 @@ fn ssh(host: &str) -> io::Result<Command> {
     ]);
     Ok(command)
 }
+const FAILED: &str = "SSH session failed";
+/// The number follows.
+pub const PORT_USED: &str = "Another program on this computer uses port ";
+/// Why a connection failed. A person has read the words of ssh already.
+fn failure(messages: &Messages, status: std::process::ExitStatus) -> io::Error {
+    if messages::app() {
+        messages.reason(Some(status)).into()
+    } else {
+        messages.finish();
+        io::Error::other(FAILED)
+    }
+}
 fn direct(host: &str) -> io::Result<std::process::Child> {
     ssh(host)?
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
         .spawn()
 }
-fn bridge(connection: impl Local, mut child: std::process::Child) -> io::Result<()> {
+/// Joins a local connection with a session. The error is that of the session.
+fn bridge(
+    connection: impl Local,
+    mut child: std::process::Child,
+    messages: Messages,
+) -> io::Result<()> {
     let src = connection.duplicate()?;
     let stdin = child.stdin.take().unwrap();
     let stdout = child.stdout.take().unwrap();
@@ -257,17 +290,24 @@ fn bridge(connection: impl Local, mut child: std::process::Child) -> io::Result<
     }
     let status = child.wait()?;
     let _ = upload.join();
-    result?;
-    if !status.success() {
-        return Err(io::Error::other("SSH session failed"));
+    // A local program can go away at any time.
+    if result.is_err() || status.success() {
+        return Ok(());
     }
-    Ok(())
+    Err(failure(&messages, status))
 }
 fn route_tcp(socket: TcpStream, pool: &scheduler::Pool, multi: bool) -> io::Result<()> {
     // Reports of a mouse are small and must not wait for the next one.
     socket.set_nodelay(true)?;
     if !multi {
-        return bridge(socket, direct(pool.host(0))?);
+        let mut child = direct(pool.host(0))?;
+        let messages = Messages::read(child.stderr.take().unwrap(), |line| {
+            messages::show(line);
+            if line.starts_with(messages::OURS) {
+                News::Up.tell();
+            }
+        });
+        return bridge(socket, child, messages);
     }
     socket.set_read_timeout(Some(Duration::from_secs(10)))?;
     let mut first = [0u8];
@@ -280,15 +320,20 @@ fn route_tcp(socket: TcpStream, pool: &scheduler::Pool, multi: bool) -> io::Resu
         b'A'..=b'Z' | 0x16 => scheduler::Kind::Ipp,
         _ => return Err(invalid()),
     };
-    let (i, (child, _)) = pool.select(|host| scheduler::ready(host, kind))?;
-    crate::eprint!("PortRipple/ACTIVE {}", pool.host(i));
-    let result = bridge(socket, child);
+    let (i, session) = pool.ready(kind)?;
+    News::Active(pool.host(i).to_owned()).tell();
+    let result = bridge(socket, session.child, session.messages);
     if result.is_err() {
         pool.failed(i);
     }
     result
 }
-fn listen(host: &str, p: u16) -> io::Result<()> {
+/// With this process ends every ssh that it started.
+fn until_eof() {
+    messages::until_eof(|| std::process::exit(0));
+}
+/// `check` says that the app wants to know whether it works before it is used.
+fn listen(host: &str, p: u16, check: bool) -> io::Result<()> {
     let pool = Arc::new(scheduler::Pool::new(host)?);
     let multi = host.contains(',') || host.starts_with('@');
     #[cfg(windows)]
@@ -298,7 +343,16 @@ fn listen(host: &str, p: u16) -> io::Result<()> {
     }) {
         swift::on();
     }
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, p))?;
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, p)).map_err(|e| match e.kind() {
+        io::ErrorKind::AddrInUse => io::Error::other(format!("{PORT_USED}{p}")),
+        _ => e,
+    })?;
+    News::Listening.tell();
+    let (failed, failures) = std::sync::mpsc::channel();
+    if check {
+        let pool = pool.clone();
+        thread::spawn(move || scheduler::check(&pool, &failures));
+    }
     let count = Arc::new(AtomicUsize::new(0));
     for socket in listener.incoming() {
         // A reset peer or a full descriptor table must not end the listener.
@@ -315,12 +369,18 @@ fn listen(host: &str, p: u16) -> io::Result<()> {
         }
         let pool = pool.clone();
         let count = count.clone();
+        let failed = failed.clone();
         count.fetch_add(1, Ordering::AcqRel);
         thread::spawn(move || {
-            if let Err(e) = route_tcp(socket, &pool, multi) {
-                crate::eprint!("{e}");
+            match route_tcp(socket, &pool, multi) {
+                Err(e) if messages::app() => {
+                    News::Lost(Reason::of(&e)).tell();
+                    let _ = failed.send(());
+                }
+                Err(e) => crate::eprint!("{e}"),
+                Ok(()) => {}
             }
-            crate::eprint!("{}", attach::CLOSED);
+            News::Closed.tell();
             count.fetch_sub(1, Ordering::AcqRel);
         });
     }
@@ -353,7 +413,7 @@ fn run(args: &[&str]) -> io::Result<()> {
         ] => agent::cli(args),
         #[cfg(target_os = "linux")]
         ["key-auto", hosts, socket] if Path::new(socket).is_absolute() => {
-            scheduler::key(hosts, Path::new(socket))
+            scheduler::key(hosts, Path::new(socket), "key-auto")
         }
         // A server that has the package with the desktop app.
         #[cfg(all(feature = "desktop", target_os = "linux"))]
@@ -378,19 +438,27 @@ fn run(args: &[&str]) -> io::Result<()> {
         ["usb", rest @ ..] => usbhost::cli(rest),
         ["switching", d, name, "on"] => shares::set_switching(Path::new(d), name, true),
         ["switching", d, name, "off"] => shares::set_switching(Path::new(d), name, false),
-        ["input", host] => input::client(host, false),
-        ["input", host, input::UNTIL_EOF] => input::client(host, true),
+        ["input", host] => input::client(host, false, false),
+        ["input", host, input::UNTIL_EOF] => input::client(host, true, false),
+        ["input", host, input::UNTIL_EOF, input::RETURN_ONLY] => input::client(host, true, true),
         ["take", hosts @ ..] if !hosts.is_empty() => take::take(hosts),
         ["serve", d, name] => shares::serve(Path::new(d), name),
         ["key-stdio", host] => {
             #[cfg(target_os = "linux")]
             let status = remote::run(host)?;
             #[cfg(not(target_os = "linux"))]
-            let status = ssh(host)?.status()?;
+            let status = {
+                let mut child = ssh(host)?.stderr(Stdio::piped()).spawn()?;
+                let messages = child.stderr.take().unwrap();
+                let messages = Messages::read(messages, messages::show);
+                let status = child.wait()?;
+                messages.finish();
+                status
+            };
             if status.success() {
                 Ok(())
             } else {
-                Err(io::Error::other("SSH session failed"))
+                Err(io::Error::other(FAILED))
             }
         }
         ["--version"] => {
@@ -401,19 +469,20 @@ fn run(args: &[&str]) -> io::Result<()> {
             crate::print!("{}", invalid());
             Ok(())
         }
-        ["client", host, p] => listen(host, port(p)?),
-        #[cfg(target_os = "linux")]
-        ["key-auto", hosts] => scheduler::key(hosts, endpoint(true)),
-        #[cfg(target_os = "linux")]
-        ["key", host] if host.contains(',') || host.starts_with('@') => {
-            scheduler::key(host, endpoint(false))
+        ["client", host, p] => listen(host, port(p)?, false),
+        ["client", host, p, input::UNTIL_EOF, check @ ..] if matches!(check, [] | [CHECK]) => {
+            until_eof();
+            listen(host, port(p)?, check == [CHECK])
         }
         #[cfg(target_os = "linux")]
-        ["key", host] => {
-            alias(host)?;
-            let socket = std::os::unix::net::UnixStream::connect(endpoint(false))?;
-            bridge(socket, direct(host)?)
+        ["key-auto", hosts] => scheduler::key(hosts, endpoint(true), "key-auto"),
+        #[cfg(target_os = "linux")]
+        ["key", host, input::UNTIL_EOF] => {
+            until_eof();
+            run(&["key", host])
         }
+        #[cfg(target_os = "linux")]
+        ["key", host] => scheduler::key(host, endpoint(false), "key"),
         #[cfg(target_os = "linux")]
         ["uhid"] => uhid::run(),
         _ => Err(invalid()),
@@ -441,6 +510,7 @@ macro_rules! eprint {
     ($($arg:tt)*) => { $crate::console::error(&format!($($arg)*)) };
 }
 fn main() -> std::process::ExitCode {
+    let _ = program();
     // The Windows SSH server leaves this to the programs in its sessions. An ssh
     // that they start takes it for its own and waits forever.
     // SAFETY: no other thread runs yet.
@@ -460,7 +530,11 @@ fn main() -> std::process::ExitCode {
     match result {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(e) => {
-            crate::eprint!("{}", printable(&e.to_string()));
+            if messages::app() {
+                News::Lost(Reason::of(&e)).tell();
+            } else {
+                crate::eprint!("{}", printable(&e.to_string()));
+            }
             std::process::ExitCode::FAILURE
         }
     }

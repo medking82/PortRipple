@@ -1,4 +1,5 @@
 // SSH stderr carries only the readiness notice. CTAPHID stays on stdin/stdout.
+use crate::messages::{Messages, show};
 use std::os::unix::fs::OpenOptionsExt;
 use std::{
     fs::{File, OpenOptions},
@@ -41,32 +42,21 @@ pub fn publish(dir: &Path, host: &str, id: &str) -> io::Result<File> {
 }
 
 pub fn run(host: &str) -> io::Result<ExitStatus> {
-    use std::io::{BufRead, BufReader};
     let mut child = crate::ssh(host)?.stderr(Stdio::piped()).spawn()?;
-    let mut reader = BufReader::new(child.stderr.take().unwrap());
-    let mut line = Vec::new();
-    let mut guard = None;
-    while let Ok(n) = reader.by_ref().take(4096).read_until(b'\n', &mut line) {
-        if n == 0 {
-            break;
-        }
-        if let Some(id) = std::str::from_utf8(&line)
-            .ok()
-            .and_then(|s| s.trim_end().strip_prefix("PortRipple/FIDO "))
-        {
-            if guard.is_none()
-                && let Some(home) = std::env::var_os("HOME")
-            {
-                guard = publish(&crate::profile::resolve(Path::new(&home)), host, id).ok();
+    let (alias, mut guard) = (host.to_owned(), None);
+    let messages = Messages::read(child.stderr.take().unwrap(), move |line| {
+        match line.strip_prefix("PortRipple/FIDO ") {
+            Some(id) if guard.is_none() => {
+                if let Some(home) = std::env::var_os("HOME") {
+                    guard = publish(&crate::profile::resolve(Path::new(&home)), &alias, id).ok();
+                }
             }
-        } else {
-            let _ = io::stderr().write_all(&line);
+            _ => show(line),
         }
-        line.clear();
-    }
-    let result = child.wait();
-    drop(guard);
-    result
+    });
+    let status = child.wait();
+    messages.finish();
+    status
 }
 
 pub fn keys(dir: &Path) -> Vec<(String, String, bool)> {

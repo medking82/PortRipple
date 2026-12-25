@@ -5,7 +5,11 @@ use nusb::MaybeFuture;
 use std::{
     fs,
     io::{self, Write},
+    net::{Shutdown, TcpStream},
     path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    thread,
+    time::Duration,
 };
 
 pub fn inventory() -> io::Result<()> {
@@ -175,24 +179,110 @@ pub fn list(dir: &Path) -> io::Result<()> {
     }
     Ok(())
 }
+pub const PAUSED: &str = "This share is paused.";
+pub const REMOVED: &str = "This share was removed on the computer that shares it.";
+/// The end of a session that was open when its share was removed.
+pub const GONE: &str = "The other computer stopped sharing this device.";
+pub const NO_PRINTER: &str = "The printer does not answer on the computer that shares it.";
+pub const PAUSED_KEY: &str = "The security key is paused after a wrong PIN.";
+/// Older versions say the same.
+pub const UNPLUGGED_KEY: &str = "no matching FIDO device";
+pub const UNPLUGGED_INPUT: &str = "Input device unavailable";
+/// The share that a session serves. Its owner can remove it at any time.
+pub struct Grant {
+    file: PathBuf,
+    device: Vec<String>,
+    missed: bool,
+}
+impl Grant {
+    /// How often a session looks for its share.
+    pub const BEAT: Duration = Duration::from_millis(500);
+    pub(crate) fn new(dir: &Path, name: &str, spec: &str) -> io::Result<Self> {
+        Ok(Self {
+            file: path(dir, name)?,
+            device: Self::device(spec),
+            missed: false,
+        })
+    }
+    /// The kind and the device. The rest can change while a session is open.
+    fn device(spec: &str) -> Vec<String> {
+        spec.split_whitespace().take(3).map(str::to_owned).collect()
+    }
+    /// False when the share was gone twice in a row. Another program can be
+    /// about to replace the file. Also false after a pairing with it ended.
+    pub fn stands(&mut self) -> bool {
+        if crate::sessions::ended() {
+            return false;
+        }
+        let gone = match fs::read_to_string(&self.file) {
+            Ok(spec) => Self::device(&spec) != self.device,
+            Err(e) => e.kind() == io::ErrorKind::NotFound,
+        };
+        let ended = gone && self.missed;
+        self.missed = gone;
+        if ended {
+            crate::eprint!("{GONE}");
+        }
+        !ended
+    }
+    /// Ends the session when the share is removed, also one that has not asked
+    /// for anything yet.
+    pub fn watch(mut self) -> Device {
+        let device = Device::default();
+        let open = device.clone();
+        thread::spawn(move || {
+            while self.stands() {
+                thread::sleep(Self::BEAT);
+            }
+            open.close();
+        });
+        device
+    }
+}
+/// The connection to the device, once there is one.
+#[derive(Clone, Default)]
+pub struct Device(Arc<Mutex<Option<TcpStream>>>);
+impl Device {
+    pub fn open(&self, connection: &TcpStream) -> io::Result<()> {
+        *self.0.lock().unwrap() = Some(connection.try_clone()?);
+        Ok(())
+    }
+    /// Ends the session with it.
+    pub fn close(&self) {
+        if let Some(s) = &*self.0.lock().unwrap() {
+            let _ = s.shutdown(Shutdown::Both);
+        }
+        crate::sessions::leave();
+    }
+}
 pub fn serve(dir: &Path, name: &str) -> io::Result<()> {
-    let spec = load(path(dir, name)?)?;
-    let _session = crate::sessions::Session::start(dir, name)?;
+    let spec = load(path(dir, name)?).map_err(|e| match e.kind() {
+        io::ErrorKind::NotFound => io::Error::other(REMOVED),
+        _ => e,
+    })?;
+    if spec.starts_with("paused ") {
+        return Err(io::Error::other(PAUSED));
+    }
+    let _session = crate::sessions::Session::own(dir, name)?;
     if spec.starts_with("storage ") {
         return crate::storage::serve(dir, name, &spec);
     }
+    let grant = Grant::new(dir, name, &spec)?;
     match spec.split_whitespace().collect::<Vec<_>>().as_slice() {
         ["ipp", p] => {
-            let s = backend(port(p)?)?;
+            let s = backend(port(p)?).map_err(|_| io::Error::other(NO_PRINTER))?;
             crate::eprint!("PortRipple/IPP");
+            grant.watch().open(&s)?;
             relay(s)
         }
-        ["usbip", p, bus, pin] => usbip::serve(port(p)?, bus, pin, false, dir),
-        ["usbip", p, bus, pin, SWITCHING] => usbip::serve(port(p)?, bus, pin, true, dir),
-        ["fido", v, p] => fido::serve(hex(v)?, hex(p)?, dir),
+        ["usbip", p, bus, pin] => usbip::serve(port(p)?, bus, pin, false, dir, grant.watch()),
+        ["usbip", p, bus, pin, SWITCHING] => {
+            usbip::serve(port(p)?, bus, pin, true, dir, grant.watch())
+        }
+        ["fido", v, p] => fido::serve(hex(v)?, hex(p)?, dir, grant),
         #[cfg(target_os = "linux")]
         ["input", v, p] | ["input", v, p, SWITCHING] => {
-            crate::input::serve(hex(v)?, hex(p)?, dir, name)
+            crate::input::serve(hex(v)?, hex(p)?, dir, name, grant)
         }
         _ => Err(invalid()),
     }

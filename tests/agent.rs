@@ -31,6 +31,37 @@ fn local_changes_require_apply() {
     assert_eq!(run(&["status"], true)["shares"], json!([]));
 }
 #[test]
+fn a_paused_key_is_reported() {
+    let tmp = tempfile::tempdir().unwrap();
+    let paused = || {
+        let out = bin(tmp.path()).args(["status", "--json"]).output().unwrap();
+        let status: Value = serde_json::from_slice(&out.stdout).unwrap();
+        status.get("key_paused").expect("no key_paused").clone()
+    };
+    assert_eq!(paused(), Value::Null);
+    let dir = tmp.path().join(".portripple");
+    std::fs::create_dir(&dir).unwrap();
+    assert_eq!(paused(), Value::Null);
+    let unknown = json!({"from":null,"since":null});
+    let line = "PIN verification failed";
+    for (text, expected) in [
+        (
+            format!("{line}\nfe80::2 1766665544\n"),
+            json!({"from":"fe80::2","since":1766665544}),
+        ),
+        (
+            format!("{line}\nlocal 1766665544\n"),
+            json!({"from":null,"since":1766665544}),
+        ),
+        // Version 0.4.7 writes only the first line.
+        (line.into(), unknown.clone()),
+        (String::new(), unknown),
+    ] {
+        std::fs::write(dir.join("pin-paused"), &text).unwrap();
+        assert_eq!(paused(), expected, "{text}");
+    }
+}
+#[test]
 fn stdio_tools_and_permissions() {
     for write in [false, true] {
         let tmp = tempfile::tempdir().unwrap();
@@ -114,6 +145,18 @@ fn stdio_tools_and_permissions() {
         assert_eq!(
             actual["structuredContent"]["pools"]["lab"].is_array(),
             write
+        );
+        let dir = tmp.path().join(".portripple");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("pin-paused"), "PIN\nfe80::2 5\n").unwrap();
+        let status = call(
+            7,
+            "tools/call",
+            json!({"name":"portripple_status","arguments":{}}),
+        );
+        assert_eq!(
+            status["structuredContent"]["key_paused"],
+            json!({"from":"fe80::2","since":5})
         );
         drop(input);
         assert!(p.wait().unwrap().success());

@@ -1,9 +1,11 @@
 //! The app for a computer without a desktop: lists to choose from, with the
 //! arrow keys in a terminal and with numbers everywhere else.
 use crate::{
-    attach, input,
+    attach,
+    fido::Pause,
+    input,
     lang::{self, Lang},
-    model::{self, Kind, Row, Tunnel},
+    model::{self, Kind, Row, State, Tunnel},
     pair, shares, storage,
 };
 #[cfg(unix)]
@@ -131,17 +133,17 @@ impl Screen {
         let _ = out.write_all(text.as_bytes());
         let _ = out.flush();
     }
-    fn rows() -> usize {
+    /// Rows and columns.
+    fn size() -> (usize, usize) {
         // SAFETY: the kernel fills the one structure that the pointer names.
         let size: libc::winsize = unsafe {
             let mut size = std::mem::zeroed();
             libc::ioctl(1, libc::TIOCGWINSZ, &mut size);
             size
         };
-        if size.ws_row == 0 {
-            24
-        } else {
-            size.ws_row.into()
+        match (size.ws_row, size.ws_col) {
+            (0, _) | (_, 0) => (24, 80),
+            (rows, columns) => (rows.into(), columns.into()),
         }
     }
     fn draw(lines: &[String]) {
@@ -225,6 +227,29 @@ fn window(at: usize, count: usize, room: usize) -> std::ops::Range<usize> {
         .min(count.saturating_sub(room));
     start..count.min(start + room)
 }
+/// Breaks lines between words, because the terminal cuts long ones. A text
+/// without blanks breaks anywhere.
+#[cfg(any(unix, test))]
+fn wrap(text: &str, columns: usize) -> Vec<String> {
+    let mut lines = vec![];
+    for mut rest in text.lines() {
+        loop {
+            let mut used = 0;
+            let over = rest.char_indices().find(|(_, c)| {
+                // Chinese, Japanese and Korean letters take two columns.
+                used += if *c < '\u{1100}' { 1 } else { 2 };
+                used > columns.max(2)
+            });
+            let Some((end, c)) = over else { break };
+            let blank = rest[..end + c.len_utf8()].rfind(' ');
+            let end = blank.map_or(end, |at| at + 1);
+            lines.push(rest[..end].trim_end().to_owned());
+            rest = &rest[end..];
+        }
+        lines.push(rest.to_owned());
+    }
+    lines
+}
 
 struct Menu {
     dir: PathBuf,
@@ -272,14 +297,16 @@ impl Menu {
         if self.keys() {
             let mut at = 0;
             loop {
+                let (rows, columns) = Screen::size();
                 let mut lines = vec![format!("\x1b[1m{title}"), String::new()];
                 for text in [hint, &note] {
                     if !text.is_empty() {
-                        lines.extend(text.lines().map(str::to_owned));
+                        // The end of a line also clears the last column.
+                        lines.extend(wrap(text, columns - 1));
                         lines.push(String::new());
                     }
                 }
-                let room = Screen::rows().saturating_sub(lines.len() + 3);
+                let room = rows.saturating_sub(lines.len() + 3);
                 for i in window(at, items.len(), room) {
                     let mark = if i == at { "\x1b[7m › " } else { "   " };
                     lines.push(format!("{mark}{} ", items[i]));
@@ -362,6 +389,14 @@ impl Menu {
         }
         crate::print!("{text}");
     }
+    /// A warning, which has a colour in a terminal.
+    fn amber(&self, text: &str) -> String {
+        #[cfg(unix)]
+        if self.keys() {
+            return format!("\x1b[33m{text}\x1b[39m");
+        }
+        text.to_owned()
+    }
     /// Keeps the result for the next page.
     fn tell<T>(&mut self, result: io::Result<T>, good: &str) -> Option<T> {
         match result {
@@ -383,23 +418,31 @@ impl Menu {
             let links = pair::links();
             let mut gone = vec![];
             for mut tunnel in std::mem::take(&mut self.open) {
-                let list = if tunnel.alive() {
-                    &mut self.open
+                if tunnel.alive() {
+                    self.open.push(tunnel);
                 } else {
-                    &mut gone
-                };
-                list.push(tunnel);
+                    let why = lang::reason(&tunnel.reason(), Lang(l));
+                    self.note = format!("{}: {why}", tunnel.label);
+                    gone.push(tunnel);
+                }
             }
             self.end(gone);
-            let mut items: Vec<_> = grants
-                .iter()
-                .map(|g| format!("{}    {}    {}", lang::SERVER[l], g.title, g.detail))
-                .collect();
+            let paused = Pause::read(&self.dir).map(|pause| self.amber(&pause.words(l)));
+            let share = |g: &Row| {
+                let detail = match &paused {
+                    Some(state) if g.kind == Kind::Key => format!("{state}    {}", g.detail),
+                    _ => g.detail.clone(),
+                };
+                format!("{}    {}    {detail}", lang::SERVER[l], g.title)
+            };
+            let mut items: Vec<_> = grants.iter().map(share).collect();
             items.extend(links.iter().map(|k| {
                 let state = match self.open.iter().find(|t| t.host == k.alias) {
-                    Some(t) if t.reconnecting() => lang::CONNECTING[l],
-                    Some(_) => lang::CONNECTED[l],
-                    None => "",
+                    Some(t) => lang::state(&t.state(), Lang(l)),
+                    None => {
+                        let text = mounted(&self.dir, &k.alias, Lang(l));
+                        text.lines().next().unwrap_or_default().to_owned()
+                    }
                 };
                 let kind = kind_name(k.kind, l);
                 format!("{}    {}    {kind}    {state}", lang::CLIENT[l], k.computer)
@@ -462,14 +505,40 @@ impl Menu {
                 items.push(lang::GIVE[l].into());
                 hint = format!("{hint}\n{}", lang::INPUT_NOTE[l]);
             }
+            let paused = Pause::read(&self.dir).filter(|_| row.kind == Kind::Key);
+            if let Some(pause) = &paused {
+                items.push(lang::RESUME[l].into());
+                hint = format!("{hint}\n{}", self.amber(&pause.words(l)));
+            }
+            let paired = pair::peers(&self.dir).map(|mut all| {
+                all.retain(|p| p.share == name);
+                all
+            });
+            let count = paired.as_ref().map_or("?".into(), |p| p.len().to_string());
+            items.push(lang::PAIRED[l].replace("{}", &count));
             match self.choose(&name, &hint, &items)? {
                 None => return Ok(()),
                 Some(0) => self.invite(&name)?,
+                Some(i) if i + 1 == items.len() => {
+                    if let Some(peers) = self.tell(paired, "") {
+                        self.unpair(&name, &peers)?;
+                    }
+                }
                 Some(1) => {
-                    let sure = [lang::REMOVE[l].into(), lang::CANCEL_REMOVE[l].into()];
+                    let mut sure = vec![lang::REMOVE[l].into(), lang::CANCEL_REMOVE[l].into()];
+                    if paired.is_ok_and(|p| !p.is_empty()) {
+                        sure.push(format!("{}    {}", lang::REMOVE[l], lang::FORGET_THEM[l]));
+                    }
                     let hint = format!("{}\n{}", lang::KEEP_FILES[l], lang::REMOVE_LIVE[l]);
-                    if self.choose(&name, &hint, &sure)? == Some(0) {
+                    let answer = self.choose(&name, &hint, &sure)?;
+                    if matches!(answer, Some(0 | 2)) {
                         let removed = shares::remove(&self.dir, &name);
+                        // Both run, also when the device cannot be given back.
+                        let forgot = if removed.is_ok() && answer != Some(0) {
+                            pair::unpair(&self.dir, &name, |_| true)
+                        } else {
+                            Ok(())
+                        };
                         #[cfg(target_os = "linux")]
                         let removed = removed.and_then(|()| match spec.split(' ').nth(2) {
                             Some(bus) if spec.starts_with("usbip 3240 ") => {
@@ -477,8 +546,16 @@ impl Menu {
                             }
                             _ => Ok(()),
                         });
-                        self.tell(removed, "");
+                        self.tell(forgot.and(removed), "");
                         return Ok(());
+                    }
+                }
+                Some(2) if paused.is_some() => {
+                    let hint = format!("{}\n{}", lang::PIN_CHECK[l], lang::PIN_LIMIT[l]);
+                    let sure = [lang::RESUME[l].into(), lang::CANCEL_REMOVE[l].into()];
+                    if self.choose(&name, &hint, &sure)? == Some(0) {
+                        let done = Pause::end(&self.dir);
+                        self.tell(done, "");
                     }
                 }
                 Some(2) => {
@@ -499,6 +576,25 @@ impl Menu {
                 }
             }
         }
+    }
+    /// Lists the computers that are paired with a share, to remove one.
+    fn unpair(&mut self, name: &str, peers: &[pair::Peer]) -> Step<()> {
+        let l = self.l;
+        let list = peers.iter().map(|p| (p.computer.clone(), p.end()));
+        let hint = lang::PAIRED_LIST[l];
+        let Some(i) = self.pick(name, hint, lang::NO_PAIRED[l], list.collect())? else {
+            return Ok(());
+        };
+        let peer = &peers[i];
+        let hint = lang::UNPAIR_NOTE[l].replace("{}", &peer.computer);
+        let hint = format!("{hint}\n{}", lang::UNPAIR_LIVE[l]);
+        let sure = [lang::UNPAIR[l].into(), lang::CANCEL_REMOVE[l].into()];
+        let title = format!("{}    {}", peer.computer, peer.end());
+        if self.choose(&title, &hint, &sure)? == Some(0) {
+            let done = pair::unpair(&self.dir, name, |p| p == peer);
+            self.tell(done, "");
+        }
+        Ok(())
     }
     /// Shows a code until another computer used it or the user goes back.
     fn invite(&mut self, name: &str) -> Step<()> {
@@ -564,11 +660,31 @@ impl Menu {
             if on && link.port != 0 {
                 hint = format!("{hint}\n127.0.0.1:{}", link.port);
             }
+            let state = at.filter(|_| on).map(|i| self.open[i].state());
+            if let Some(state) = &state {
+                hint = format!("{hint}\n{}", lang::state(state, Lang(l)));
+            }
+            if let Some(State::Lost(_, reason) | State::Away(Some(reason))) = &state {
+                hint = format!("{hint}\n{}", lang::reason(reason, Lang(l)));
+            }
+            let folder = mounted(&self.dir, &link.alias, Lang(l));
+            if !folder.is_empty() {
+                hint = format!("{hint}\n{folder}");
+            }
             let first = if on { lang::STOP[l] } else { lang::USE_HERE[l] };
-            let items = [first.to_owned(), lang::FORGET[l].into()];
+            let mut items = vec![first.to_owned(), lang::FORGET[l].into()];
+            match state {
+                Some(State::Lost(..)) => items.push(lang::START[l].into()),
+                Some(State::Away(_)) => items.push(lang::USE_HERE[l].into()),
+                _ => {}
+            }
             match self.choose(&link.computer, &hint, &items)? {
                 None => return Ok(()),
                 Some(0) if on => self.close(&link.alias),
+                Some(2) => {
+                    let found = self.open.iter_mut().find(|t| t.host == link.alias);
+                    found.into_iter().for_each(Tunnel::again);
+                }
                 Some(0) => {
                     if link.kind == pair::Kind::Input {
                         let hint = lang::INPUT_ASK[l].replace("{}", &link.computer);
@@ -724,6 +840,15 @@ impl Menu {
         self.choose(title, hint, &items)
     }
 }
+/// What a mounted folder says about itself, with its state in the first line.
+fn mounted(dir: &Path, host: &str, l: Lang) -> String {
+    #[cfg(feature = "desktop")]
+    if let Some(mounted) = crate::mount::status::of(dir, host) {
+        return mounted.words(l);
+    }
+    let _ = (dir, host, l);
+    String::new()
+}
 fn kind_name(kind: pair::Kind, l: usize) -> &'static str {
     match kind {
         pair::Kind::Printer => lang::PRINTER[l],
@@ -809,6 +934,15 @@ fn the_chosen_line_is_always_visible() {
             }
         }
     }
+}
+#[test]
+fn a_long_text_breaks_between_words() {
+    assert_eq!(wrap("one two three", 7), ["one two", "three"]);
+    assert_eq!(wrap("one two\n\nthree", 9), ["one two", "", "three"]);
+    assert_eq!(wrap("a /long/path", 6), ["a", "/long/", "path"]);
+    // These letters take two columns.
+    assert_eq!(wrap("一二三四五", 5), ["一二", "三四", "五"]);
+    assert_eq!(wrap("一二", 0), ["一", "二"]);
 }
 #[test]
 fn the_linux_console_gets_readable_text() {

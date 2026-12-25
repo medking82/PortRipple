@@ -3,11 +3,10 @@ use super::{V, field};
 fn rp(v: Option<&V>) -> bool {
     matches!(v,Some(V::Text(s)) if !s.is_empty() && !s.contains('\0'))
 }
-pub fn allowed(paused: bool, cmd: u8, p: &[u8], next: bool) -> bool {
+pub fn allowed(cmd: u8, p: &[u8], next: bool) -> bool {
     match (cmd, p) {
         (0x86, b) => return b.len() == 8,
         (0x90, [4]) | (0x91, []) => return true,
-        _ if paused => return false,
         (0x90, [8]) => return next,
         (0x83, [0, 3, 0, 0, ..]) => return true,
         (0x83, [0, 1 | 2, _, _, 0, ..]) => return p.len() >= 71,
@@ -75,8 +74,7 @@ mod tests {
             );
             let login = request(2, &[(1, id), (2, hash)]);
             for msg in [login, register] {
-                assert!(allowed(false, 0x90, &msg, false));
-                assert!(!allowed(true, 0x90, &msg, false))
+                assert!(allowed(0x90, &msg, false));
             }
         }
     }
@@ -91,27 +89,21 @@ mod tests {
                     (10, V::Text("example.org".into())),
                 ],
             );
-            assert_eq!(allowed(false, 0x90, &msg, false), (1..=3).contains(&perm));
+            assert_eq!(allowed(0x90, &msg, false), (1..=3).contains(&perm));
         }
-        assert!(!allowed(false, 0x90, &[6, 0xa2, 2, 3, 2, 1], false));
-        assert!(!allowed(false, 0x90, &[6, 0xa2, 2, 9, 9, 1], false));
+        assert!(!allowed(0x90, &[6, 0xa2, 2, 3, 2, 1], false));
+        assert!(!allowed(0x90, &[6, 0xa2, 2, 9, 9, 1], false));
     }
     #[test]
     fn management_denied() {
         for op in [7, 10, 11, 12, 13, 14, 0x40, 0x41] {
-            assert!(!allowed(false, 0x90, &[op], true))
+            assert!(!allowed(0x90, &[op], true))
         }
         for sub in [3, 4, 5, 6, 7, 8, 10] {
-            assert!(!allowed(
-                false,
-                0x90,
-                &request(6, &[(2, V::Integer(sub))]),
-                true
-            ))
+            assert!(!allowed(0x90, &request(6, &[(2, V::Integer(sub))]), true))
         }
-        assert!(!allowed(false, 0x83, &[0, 0x12, 0, 0], false));
-        assert!(!allowed(false, 0x90, &[8], false));
-        assert!(allowed(false, 0x90, &[8], true));
-        assert!(!allowed(true, 0x90, &[8], true));
+        assert!(!allowed(0x83, &[0, 0x12, 0, 0], false));
+        assert!(!allowed(0x90, &[8], false));
+        assert!(allowed(0x90, &[8], true));
     }
 }

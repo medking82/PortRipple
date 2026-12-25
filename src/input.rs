@@ -4,10 +4,12 @@
 //! Every message is 8 bytes: kind, zero, code (16 bits) and value (32 bits).
 //! Codes and values are those of the Linux input system. The client answers a
 //! PING with one byte, and sends TAKE when its user wants the devices.
+use crate::messages::{self, Messages, News, Pace, Reason};
 use std::{
     io::{self, Read, Write},
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering::Relaxed},
+    time::{Duration, Instant},
 };
 #[cfg(target_os = "linux")]
 #[path = "input/evdev.rs"]
@@ -28,6 +30,9 @@ pub const DENIED: u8 = 5;
 /// From the client.
 pub const PONG: u8 = b'P';
 pub const TAKE: u8 = b'T';
+/// The same after the connection was lost. It never takes the devices from
+/// another computer. Versions up to 0.4.7 ignore it.
+pub const BACK: u8 = b'B';
 
 #[cfg(any(target_os = "linux", test))]
 pub fn message(kind: u8, code: u16, value: i32) -> [u8; 8] {
@@ -74,6 +79,23 @@ fn parse(text: &str) -> Vec<Device> {
     }
     found
 }
+/// How long the devices wait for a computer whose connection was lost, and how
+/// often a session says that it still has them.
+#[cfg(any(target_os = "linux", test))]
+const RETURN: Duration = Duration::from_secs(150);
+#[cfg(target_os = "linux")]
+const NOTE: Duration = Duration::from_secs(30);
+/// What happens to the devices when a lost connection returns.
+#[cfg(any(target_os = "linux", test))]
+#[derive(Debug, PartialEq)]
+enum Back {
+    /// The old session still holds them, and nobody can use them.
+    Now,
+    /// They work on this computer now, and somebody can be typing.
+    WhenIdle,
+    /// Somebody chose another computer or this one, or it was away for long.
+    No,
+}
 /// Who has the devices of a share: a session, or None for this computer.
 pub struct Choice {
     file: PathBuf,
@@ -98,6 +120,49 @@ impl Choice {
     pub fn write(&self, to: Option<u32>) -> io::Result<()> {
         let text = to.map_or("local\n".into(), |p| format!("{p}\n"));
         crate::pair::replace(&self.file, text.as_bytes())
+    }
+    /// Beside the choice, because 0.4.7 reads only a number there.
+    #[cfg(any(target_os = "linux", test))]
+    fn user(&self) -> PathBuf {
+        self.file.with_extension("user")
+    }
+    /// Remembers this session as the one that has the devices now.
+    #[cfg(any(target_os = "linux", test))]
+    fn note(&self, me: u32) -> io::Result<()> {
+        let live = self.read().1;
+        let peer = live.iter().find(|l| l.0 == me).map_or("", |l| &l.1);
+        crate::pair::replace(&self.user(), format!("{me} {peer}\n").as_bytes())
+    }
+    /// Whether a session may take the devices from the one that has them: when
+    /// that is an older one of the same computer, or when switching is allowed.
+    #[cfg(any(target_os = "linux", test))]
+    fn may_take(&self, me: u32, switching: bool) -> bool {
+        let (now, live) = self.read();
+        let peer = |id| live.iter().find(|l| l.0 == id).map(|l| &l.1);
+        let same = |now| peer(now) == peer(me) && peer(me).is_some_and(|p| crate::take::real(p));
+        switching || now.is_none_or(|now| now == me || same(now))
+    }
+    /// Whether the devices belong to a computer whose connection returns.
+    #[cfg(any(target_os = "linux", test))]
+    fn back(&self, me: u32) -> Back {
+        let (_, live) = self.read();
+        let word = |file: &Path| std::fs::read_to_string(file).unwrap_or_default();
+        let (named, user) = (word(&self.file), word(&self.user()));
+        let mut user = user.split_whitespace();
+        let mine = live
+            .iter()
+            .any(|l| l.0 == me && crate::take::real(&l.1) && Some(&l.1[..]) == user.clone().nth(1));
+        if !mine || user.next() != Some(named.trim()) {
+            return Back::No;
+        }
+        if live.iter().any(|l| l.0.to_string() == named.trim()) {
+            return Back::Now;
+        }
+        let noted = self.user().metadata().and_then(|m| m.modified());
+        match noted.map(|t| t.elapsed()) {
+            Ok(Ok(age)) if age < RETURN => Back::WhenIdle,
+            _ => Back::No,
+        }
     }
     /// This computer, then every connected one in the order they came.
     #[cfg(target_os = "linux")]
@@ -292,9 +357,13 @@ static STOP: AtomicBool = AtomicBool::new(false);
 static DONE: AtomicBool = AtomicBool::new(false);
 /// For the app: this process ends when its input closes.
 pub const UNTIL_EOF: &str = "--until-eof";
+/// The link was open before the program restarted.
+pub const RETURN_ONLY: &str = "--return-only";
+
+const BEAT: Duration = Duration::from_secs(1);
 
 /// Lets the keyboard and mouse of another computer control this one.
-pub fn client(host: &str, until_eof: bool) -> io::Result<()> {
+pub fn client(host: &str, until_eof: bool, back: bool) -> io::Result<()> {
     if !cfg!(windows) {
         return Err(io::Error::other(
             "Only Windows can use the keyboard and mouse of another computer yet.",
@@ -306,29 +375,72 @@ pub fn client(host: &str, until_eof: bool) -> io::Result<()> {
         crate::swift::on();
     }
     if until_eof {
-        std::thread::spawn(|| {
-            let _ = io::copy(&mut io::stdin(), &mut io::sink());
-            STOP.store(true, Relaxed);
-        });
+        messages::until_eof(|| STOP.store(true, Relaxed));
     }
-    let mut child = crate::direct(host)?;
-    let mut to = child.stdin.take().ok_or_else(crate::invalid)?;
-    let from = child.stdout.take().ok_or_else(crate::invalid)?;
-    let result = to
-        .write_all(&[TAKE])
-        .and_then(|()| receive(from, to, &STOP));
+    let session = |word, heard: &mut bool| {
+        let mut child = crate::direct(host)?;
+        let to = child.stdin.take().ok_or_else(crate::invalid)?;
+        let from = child.stdout.take().ok_or_else(crate::invalid)?;
+        let messages = child.stderr.take().ok_or_else(crate::invalid)?;
+        let messages = Messages::read(messages, messages::show);
+        let result = receive(from, to, (word, BEAT), heard, &STOP, messages::wanted);
+        let reason = messages.end(child, result.as_ref().err());
+        result.map_err(|_| reason.into())
+    };
+    let result = keep(session, &STOP, messages::wanted, BEAT, back);
     DONE.store(true, Relaxed);
-    let _ = child.kill();
-    let _ = child.wait();
     result
 }
+/// Connects again until the user stops it or another try cannot help. `session`
+/// gets the first word and says whether the other computer answered.
+fn keep(
+    mut session: impl FnMut(u8, &mut bool) -> io::Result<()>,
+    stop: &AtomicBool,
+    mut wanted: impl FnMut() -> bool,
+    beat: Duration,
+    back: bool,
+) -> io::Result<()> {
+    let first = if back { BACK } else { TAKE };
+    let (mut word, mut worked, mut pace) = (first, back, Pace::new(beat));
+    loop {
+        let (start, mut heard) = (Instant::now(), false);
+        let result = session(word, &mut heard);
+        let Err(e) = result else { return Ok(()) };
+        if stop.load(Relaxed) {
+            return Ok(());
+        }
+        worked |= heard;
+        let reason = Reason::of(&e);
+        if !worked || reason.unpaired() {
+            return Err(e);
+        }
+        if start.elapsed() >= beat * 20 {
+            pace.reset();
+        }
+        let wait = pace.after(&reason);
+        if !messages::app() {
+            crate::eprint!("The connection was lost. Trying again.");
+        }
+        News::Lost(reason).tell();
+        messages::nap(wait);
+        if stop.load(Relaxed) {
+            return Ok(());
+        }
+        word = if wanted() { TAKE } else { BACK };
+    }
+}
+/// One connection. The other computer says something every beat. Before its
+/// first message ssh has to sign in.
 fn receive(
     mut from: impl Read + Send + 'static,
     mut to: impl Write,
+    (word, beat): (u8, Duration),
+    heard: &mut bool,
     stop: &AtomicBool,
+    mut wanted: impl FnMut() -> bool,
 ) -> io::Result<()> {
     use std::sync::mpsc::{RecvTimeoutError::Timeout, sync_channel};
-    use std::time::{Duration, Instant};
+    to.write_all(&[word])?;
     let (tx, rx) = sync_channel(64);
     std::thread::spawn(move || {
         let mut buf = [0; 4096];
@@ -340,31 +452,49 @@ fn receive(
     });
     let (mut decoder, mut rest, mut acts) = (Decoder::default(), vec![], vec![]);
     let mut releases = Releases::default();
-    let mut heard = Instant::now();
+    let (mut last, mut limit) = (Instant::now(), beat * 15);
+    // Since when the other computer owes the word whether the devices are here.
+    let mut asked = None;
     let result = loop {
         if stop.load(Relaxed) {
             break Ok(());
         }
-        match rx.recv_timeout(Duration::from_millis(100)) {
+        if wanted()
+            && let Err(e) = to.write_all(&[TAKE])
+        {
+            break Err(e);
+        }
+        // Versions up to 0.4.7 say nothing when they do not know the word.
+        if asked.is_some_and(|t: Instant| t.elapsed() > beat * 2) {
+            asked = None;
+            News::Away.tell();
+        }
+        match rx.recv_timeout(beat / 10) {
             Ok(bytes) => {
-                heard = Instant::now();
+                last = Instant::now();
+                if !*heard {
+                    (*heard, limit, asked) = (true, beat * 3, Some(last));
+                }
                 rest.extend(bytes);
             }
-            // The server says something every second.
-            Err(Timeout) if heard.elapsed() < Duration::from_secs(3) => continue,
-            Err(Timeout) => break Err(io::Error::other("The other computer does not answer.")),
-            Err(_) => break Err(io::Error::other("SSH session failed")),
+            Err(Timeout) if last.elapsed() < limit => continue,
+            Err(Timeout) => break Err(io::ErrorKind::TimedOut.into()),
+            Err(_) => break Err(io::ErrorKind::UnexpectedEof.into()),
         }
         let whole = rest.len() / 8 * 8;
         let mut pong = false;
         let step = rest.drain(..whole).collect::<Vec<u8>>();
         let step = step.as_chunks::<8>().0.iter().try_for_each(|m| {
-            match m[0] {
-                PING => pong = true,
-                HERE => crate::eprint!("PortRipple/INPUT here"),
-                AWAY => crate::eprint!("PortRipple/INPUT away"),
-                DENIED => crate::eprint!("{}", crate::take::NOT_ALLOWED),
-                _ => {}
+            let news = match m[0] {
+                HERE => Some(News::Here),
+                AWAY => Some(News::Away),
+                DENIED => Some(News::Denied),
+                _ => None,
+            };
+            pong |= m[0] == PING;
+            if let Some(news) = news {
+                asked = None;
+                news.tell();
             }
             decoder.add(*m, &mut acts)
         });
@@ -457,16 +587,131 @@ mod tests {
             [("0627:0001", "Fly Mouse"), ("046d:c52b", "Receiver")]
         );
     }
+    const BEAT: Duration = Duration::from_millis(20);
+    /// A computer that sends each part after some beats, and then nothing.
+    struct Slow(Vec<(u32, Vec<u8>)>);
+    impl Read for Slow {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            if self.0.is_empty() {
+                std::thread::sleep(BEAT * 100);
+                return Ok(0);
+            }
+            let (beats, bytes) = self.0.remove(0);
+            std::thread::sleep(BEAT * beats);
+            buf[..bytes.len()].copy_from_slice(&bytes);
+            Ok(bytes.len())
+        }
+    }
+    fn talk(from: impl Read + Send + 'static, stop: bool, want: bool) -> (io::Result<()>, Vec<u8>) {
+        let (stop, mut want, mut sent, mut heard) = (stop.into(), want, vec![], false);
+        let wants = || std::mem::take(&mut want);
+        let result = receive(from, &mut sent, (TAKE, BEAT), &mut heard, &stop, wants);
+        (result, sent)
+    }
     #[test]
     fn a_silent_or_closed_connection_ends() {
         let input = [message(HERE, 0, 0), message(PING, 0, 0)].concat();
-        let mut sent = vec![];
-        let stop = AtomicBool::new(false);
-        assert!(receive(io::Cursor::new(input.clone()), &mut sent, &stop).is_err());
-        assert_eq!(sent, [PONG]);
+        let (result, sent) = talk(io::Cursor::new(input.clone()), false, false);
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
+        assert_eq!(sent, [TAKE, PONG]);
         // The user stops it. That is not an error.
-        let stop = AtomicBool::new(true);
-        receive(io::Cursor::new(input), &mut vec![], &stop).unwrap();
+        talk(io::Cursor::new(input), true, false).0.unwrap();
+    }
+    #[test]
+    fn a_slow_sign_in_is_not_silence() {
+        let start = Instant::now();
+        let ping = message(PING, 0, 0).to_vec();
+        let (result, sent) = talk(Slow(vec![(6, ping.clone()), (1, ping)]), false, false);
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut);
+        assert_eq!(sent, [TAKE, PONG, PONG]);
+        assert!(start.elapsed() < BEAT * 60);
+    }
+    #[test]
+    fn the_user_can_ask_again_while_connected() {
+        let input = Slow(vec![(0, message(DENIED, 0, 0).to_vec())]);
+        assert_eq!(talk(input, false, true).1, [TAKE, TAKE]);
+    }
+    #[test]
+    fn a_lost_connection_returns_without_taking() {
+        let lost = || Err(Reason::default().into());
+        let run = |wants: bool, answers: Vec<(bool, Reason)>| {
+            let (stop, mut words) = (AtomicBool::new(false), vec![]);
+            let mut answers = answers.into_iter();
+            let session = |word, heard: &mut bool| {
+                words.push(word);
+                let Some((up, reason)) = answers.next() else {
+                    stop.store(true, Relaxed);
+                    return lost();
+                };
+                *heard = up;
+                Err(reason.into())
+            };
+            let result = keep(session, &stop, || wants, Duration::from_millis(1), false);
+            (result.map_err(|e| Reason::of(&e)), words)
+        };
+        let cut = Reason::default();
+        let out = |text: &str| Reason {
+            said: false,
+            text: text.into(),
+        };
+        let twice = vec![(true, cut.clone()), (false, out("Host is down"))];
+        assert_eq!(run(false, twice.clone()), (Ok(()), vec![TAKE, BACK, BACK]));
+        // Only a person takes them from another computer.
+        assert_eq!(run(true, twice), (Ok(()), vec![TAKE, TAKE, TAKE]));
+        // Nobody waits for a first try that failed, or for a pairing that is gone.
+        let down = out("Host is down");
+        let first = run(false, vec![(false, down.clone())]);
+        assert_eq!(first, (Err(down), vec![TAKE]));
+        let gone = out("me@desk: Permission denied (publickey).");
+        let later = run(false, vec![(true, cut), (false, gone.clone())]);
+        assert_eq!(later, (Err(gone), vec![TAKE, BACK]));
+    }
+    #[test]
+    fn devices_return_only_to_the_computer_that_lost_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let choice = Choice::new(dir.path(), "desk");
+        // Another process holds the lock of a session that lives.
+        let open = |pid: u32, peer: &str| {
+            let name = format!(".client-{pid}-{pid}-{peer}-desk");
+            let file = std::fs::File::create(dir.path().join(name)).unwrap();
+            file.lock().unwrap();
+            file
+        };
+        let old = open(1, "10.0.0.5");
+        let _new = open(2, "10.0.0.5");
+        let _other = open(3, "10.0.0.6");
+        // These two share a tunnel, and can be different computers.
+        let _hidden = (open(4, "127.0.0.1"), open(5, "127.0.0.1"));
+        choice.write(Some(4)).unwrap();
+        choice.note(4).unwrap();
+        assert!(!choice.may_take(5, false) && choice.may_take(4, false));
+        assert_eq!(choice.back(5), Back::No);
+        choice.write(None).unwrap();
+        assert_eq!(choice.back(2), Back::No);
+        choice.write(Some(1)).unwrap();
+        choice.note(1).unwrap();
+        // The old connection is dead, but the computer has not noticed it yet.
+        assert_eq!(choice.back(2), Back::Now);
+        assert!(choice.may_take(2, false));
+        assert_eq!(choice.back(3), Back::No);
+        assert!(!choice.may_take(3, false) && choice.may_take(3, true));
+        drop(old);
+        assert_eq!(choice.back(2), Back::WhenIdle);
+        assert_eq!(choice.back(3), Back::No);
+        assert!(choice.may_take(3, false));
+        // It was away for too long.
+        let user = std::fs::File::options()
+            .write(true)
+            .open(choice.user())
+            .unwrap();
+        let long_ago = std::time::SystemTime::now() - RETURN * 2;
+        user.set_modified(long_ago).unwrap();
+        assert_eq!(choice.back(2), Back::No);
+        user.set_modified(std::time::SystemTime::now()).unwrap();
+        assert_eq!(choice.back(2), Back::WhenIdle);
+        // Somebody wants them on the sharing computer.
+        choice.write(None).unwrap();
+        assert_eq!(choice.back(2), Back::No);
     }
     // On Windows this would press real keys.
     #[cfg(not(windows))]

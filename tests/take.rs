@@ -1,63 +1,23 @@
 //! Two computers use one USB/IP device in turn, with a stand-in for usbipd.
 #![cfg(unix)]
+mod common;
+use common::{IMPORT, usbipd, usbipd_sending};
 use std::{
     fs,
     io::{Read, Write},
-    net::{TcpListener, TcpStream},
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::{Child, Command, Output, Stdio},
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
     thread,
+    time::Duration,
 };
 const BIN: &str = env!("CARGO_BIN_EXE_portripple");
-const IMPORT: [u8; 8] = [1, 17, 128, 3, 0, 0, 0, 0];
-fn device() -> Vec<u8> {
-    let mut d = vec![0; 312];
-    d[256..259].copy_from_slice(b"1-2");
-    d[299] = 1;
-    d[310] = 1;
-    d
-}
-/// Lists one device unless somebody uses it, as usbipd does.
-fn usbipd() -> u16 {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let used = Arc::new(AtomicBool::new(false));
-    thread::spawn(move || {
-        for s in listener.incoming() {
-            let used = used.clone();
-            thread::spawn(move || answer(s.unwrap(), &used));
-        }
-    });
-    port
-}
-fn answer(mut s: TcpStream, used: &AtomicBool) -> std::io::Result<()> {
-    let mut head = [0; 8];
-    s.read_exact(&mut head)?;
-    if head == IMPORT {
-        s.read_exact(&mut [0; 32])?;
-        assert!(!used.swap(true, Ordering::SeqCst), "imported twice");
-        s.write_all(&[1, 17, 0, 3, 0, 0, 0, 0])?;
-        s.write_all(&device())?;
-        let _ = s.read(&mut [0]);
-        used.store(false, Ordering::SeqCst);
-        return Ok(());
-    }
-    s.write_all(&[1, 17, 0, 5, 0, 0, 0, 0, 0, 0, 0])?;
-    if used.load(Ordering::SeqCst) {
-        s.write_all(&[0])
-    } else {
-        s.write_all(&[1])?;
-        s.write_all(&device())
-    }
-}
 struct Setup(tempfile::TempDir);
 impl Setup {
     fn new() -> Self {
+        Self::with(usbipd())
+    }
+    fn with(port: u16) -> Self {
         let t = tempfile::tempdir().unwrap();
         let dir = t.path().join("profile");
         fs::create_dir(&dir).unwrap();
@@ -71,7 +31,7 @@ impl Setup {
         fs::write(&ssh, script).unwrap();
         fs::set_permissions(ssh, fs::Permissions::from_mode(0o700)).unwrap();
         let setup = Self(t);
-        let port = usbipd().to_string();
+        let port = port.to_string();
         assert!(ok(
             &setup.run(&["share", "DIR", "mouse", "usbip", &port, "1-2"])
         ));
@@ -223,4 +183,71 @@ fn reconnecting_never_takes_the_device_from_another_computer() {
     assert!(second.try_wait().unwrap().is_none(), "still in use");
     second.kill().unwrap();
     second.wait().unwrap();
+}
+#[test]
+fn a_removed_share_ends_its_open_session() {
+    let setup = Setup::new();
+    let mut first = setup.import("10.0.0.1").unwrap();
+    // The permission to switch can change while the device is in use.
+    assert!(ok(&setup.run(&["switching", "DIR", "mouse", "on"])));
+    thread::sleep(Duration::from_millis(1500));
+    assert!(first.try_wait().unwrap().is_none(), "still in use");
+    assert!(ok(&setup.run(&["unshare", "DIR", "mouse"])));
+    let ended = (0..300).any(|_| {
+        thread::sleep(Duration::from_millis(10));
+        first.try_wait().unwrap().is_some()
+    });
+    if !ended {
+        first.kill().unwrap();
+    }
+    let out = first.wait_with_output().unwrap();
+    assert!(ended, "the session goes on");
+    assert!(text(&out).contains("stopped sharing"), "{out:?}");
+}
+/// Waits for the end of a session whose output nobody reads.
+fn ends(child: &mut Child) -> bool {
+    (0..300).any(|_| {
+        thread::sleep(Duration::from_millis(10));
+        child.try_wait().unwrap().is_some()
+    })
+}
+#[test]
+fn a_session_that_nobody_reads_lets_go() {
+    // The device was sending when the network broke. The pipe is full.
+    let setup = Setup::with(usbipd_sending(4 << 20));
+    let mut first = setup.import("10.0.0.1").unwrap();
+    thread::sleep(Duration::from_millis(300));
+    assert!(regains(&setup, "10.0.0.1"));
+    assert!(ends(&mut first), "the old session goes on");
+    let mut second = setup.import("10.0.0.1").unwrap();
+    thread::sleep(Duration::from_millis(300));
+    assert!(ok(&setup.run(&["unshare", "DIR", "mouse"])));
+    let ended = ends(&mut second);
+    if !ended {
+        second.kill().unwrap();
+    }
+    assert!(ended, "the session goes on without the share");
+    let left = fs::read_dir(setup.dir()).unwrap();
+    let left = left.map(|e| e.unwrap().file_name().into_string().unwrap());
+    assert!(!left.into_iter().any(|n| n.starts_with(".client-")));
+}
+#[test]
+fn a_session_without_a_request_ends_with_the_share() {
+    let setup = Setup::new();
+    let mut idle = Command::new(BIN)
+        .args(["serve", setup.dir().to_str().unwrap(), "mouse"])
+        .env("SSH_CONNECTION", "10.0.0.1 1 10.0.0.9 22")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    thread::sleep(Duration::from_millis(700));
+    assert!(idle.try_wait().unwrap().is_none(), "ended too early");
+    assert!(ok(&setup.run(&["unshare", "DIR", "mouse"])));
+    let ended = ends(&mut idle);
+    if !ended {
+        idle.kill().unwrap();
+    }
+    assert!(ended, "it can still ask for the device");
 }

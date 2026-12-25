@@ -1,13 +1,17 @@
 //! Moves a device that one computer uses to another one. The computer that
 //! shares must allow this for each share. The old user reconnects by itself, so
 //! the device stays reserved for the new one for a short time.
-use crate::{lease, sessions};
+use crate::{
+    lease,
+    messages::{self, Reason},
+    sessions,
+    shares::Device,
+};
 use std::{
     fs::{self, File},
-    io::{self, Read, Write},
-    net::{IpAddr, Shutdown, TcpStream},
+    io,
+    net::IpAddr,
     path::{Path, PathBuf},
-    process::Stdio,
     thread,
     time::{Duration, Instant, SystemTime},
 };
@@ -28,7 +32,8 @@ pub const NOT_ALLOWED: &str = "Another computer is using this device, and this s
 fn denied(text: &str) -> io::Error {
     io::Error::new(io::ErrorKind::PermissionDenied, text)
 }
-fn now() -> u64 {
+/// In seconds since 1970.
+pub fn now() -> u64 {
     let since = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
     since.map_or(0, |t| t.as_secs())
 }
@@ -46,9 +51,12 @@ pub fn sign(dir: &Path, device: &str) -> io::Result<()> {
 /// SSH server can take minutes to notice that the network broke it.
 pub fn own(dir: &Path, device: &str) -> bool {
     let me = sessions::peer();
-    // Other computers can hide behind a tunnel that ends here.
-    let real = me.parse::<IpAddr>().is_ok_and(|a| !a.is_loopback());
-    real && fs::read_to_string(holder(dir, device)).is_ok_and(|h| h == me)
+    real(&me) && fs::read_to_string(holder(dir, device)).is_ok_and(|h| h == me)
+}
+/// Whether the address stands for one computer. Others can hide behind a tunnel
+/// that ends here.
+pub fn real(peer: &str) -> bool {
+    peer.parse::<IpAddr>().is_ok_and(|a| !a.is_loopback())
 }
 /// Asks the session that holds the device to end. Returns its lock.
 pub fn request(dir: &Path, device: &str) -> io::Result<File> {
@@ -96,107 +104,96 @@ pub fn admit(dir: &Path, device: &str) -> io::Result<()> {
         done => done,
     }
 }
-/// Ends the connection when another computer takes the device.
-pub fn watch(dir: &Path, device: &str, connection: TcpStream) {
+/// Ends the session when another computer takes the device.
+pub fn watch(dir: &Path, device: &str, connection: Device) {
     let note = note(dir, device);
     thread::spawn(move || {
         while !note.exists() {
             thread::sleep(Duration::from_millis(100));
         }
-        let _ = connection.shutdown(Shutdown::Both);
+        connection.close();
     });
 }
 
-/// The answer to a message, or what the other side says instead.
-fn ask(host: &str, message: [u8; 8]) -> io::Result<Result<Vec<u8>, String>> {
-    let mut child = crate::ssh(host)?
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
-    // A refusal closes the pipe early. The message on stderr tells why.
-    let _ = child.stdin.take().map(|mut i| i.write_all(&message));
-    let mut answer = vec![];
-    if let Some(out) = child.stdout.take() {
-        out.take(9).read_to_end(&mut answer)?;
-    }
-    let out = child.wait_with_output()?;
-    if out.status.success() {
-        return Ok(Ok(answer));
-    }
-    Ok(Err(String::from_utf8_lossy(&out.stderr).into_owned()))
+/// The answer to a message, or why there is none.
+fn ask(host: &str, message: [u8; 8]) -> io::Result<Result<Vec<u8>, Reason>> {
+    let answer = messages::ask(&mut crate::ssh(host)?, &message, 9)?;
+    Ok(answer.map_err(|(reason, _)| reason))
 }
 fn send(host: &str, message: [u8; 8]) -> io::Result<()> {
-    let text = match ask(host, message)? {
-        Ok(answer) if answer == YES => return Ok(()),
-        Ok(_) => String::new(),
-        Err(text) => text,
-    };
-    let mut lines = text.lines().filter(|l| !l.starts_with("PortRipple/"));
-    Err(match lines.next() {
-        // An older version answers with its help text.
-        Some(line) if !line.starts_with("PortRipple: LAN") => io::Error::other(line.to_owned()),
-        _ => io::Error::other(OLD),
-    })
+    match ask(host, message)? {
+        Ok(answer) if answer == YES => Ok(()),
+        Ok(_) => Err(Reason::said(OLD).into()),
+        Err(reason) => Err(reason.into()),
+    }
 }
+#[derive(Debug, PartialEq)]
 pub enum Regain {
     Yes,
-    /// The other computer cannot be reached, or the device is not plugged in.
-    Later,
+    /// The other computer cannot be reached, or does not give the device now.
+    Later(Reason),
     /// Trying again would not help, or would disturb another computer.
-    Never(String),
+    Never(Reason),
 }
 pub fn regain(host: &str) -> Regain {
     match ask(host, REGAIN) {
         Ok(answer) => judge(answer),
-        Err(_) => Regain::Later,
+        Err(e) => Regain::Later(Reason::of(&e)),
     }
 }
-fn judge(answer: Result<Vec<u8>, String>) -> Regain {
-    let text = match answer {
-        Ok(a) if a == YES => return Regain::Yes,
-        Ok(a) if a == NO => return Regain::Never(IN_USE.into()),
+fn judge(answer: Result<Vec<u8>, Reason>) -> Regain {
+    match answer {
+        Ok(a) if a == YES => Regain::Yes,
+        Ok(a) if a == NO => Regain::Never(Reason::said(IN_USE)),
         // The connection broke before the answer was complete.
-        Ok(_) => return Regain::Later,
-        Err(text) => text,
-    };
-    // An older version answers with its help text, or that somebody has it.
-    if text.contains("PortRipple: LAN") || text.contains(IN_USE) {
-        return Regain::Never(OLD.into());
-    }
-    // The pairing is gone, or this is a different computer.
-    let refused = ["Permission denied", "Host key verification failed"];
-    match text.lines().find(|l| refused.iter().any(|r| l.contains(r))) {
-        Some(line) => Regain::Never(line.trim().to_owned()),
-        None => Regain::Later,
+        Ok(_) => Regain::Later(Reason::default()),
+        // An older version answers with its help text, or that somebody has it.
+        Err(reason) if reason.said && [OLD, IN_USE].contains(&&reason.text[..]) => {
+            Regain::Never(Reason::said(OLD))
+        }
+        Err(reason) if reason.unpaired() => Regain::Never(reason),
+        Err(reason) => Regain::Later(reason),
     }
 }
 #[test]
 fn only_a_lost_connection_is_tried_again() {
-    let never = |a| matches!(judge(a), Regain::Never(_));
-    let later = |a| matches!(judge(a), Regain::Later);
-    assert!(matches!(judge(Ok(YES.to_vec())), Regain::Yes));
-    assert!(never(Ok(NO.to_vec())) && later(Ok(vec![])));
+    let ssh = |text: &str| Reason {
+        said: false,
+        text: text.into(),
+    };
+    assert_eq!(judge(Ok(YES.to_vec())), Regain::Yes);
+    assert_eq!(judge(Ok(NO.to_vec())), Regain::Never(Reason::said(IN_USE)));
+    assert_eq!(judge(Ok(vec![])), Regain::Later(ssh("")));
+    for old in [OLD, IN_USE] {
+        let answer = judge(Err(Reason::said(old)));
+        assert_eq!(answer, Regain::Never(Reason::said(OLD)));
+    }
     for text in [
-        "PortRipple/BUSY\nPortRipple: LAN device sharing\nMenu",
-        IN_USE,
         "me@desk: Permission denied (publickey).",
         "Host key verification failed.",
     ] {
-        assert!(never(Err(text.into())), "{text}");
+        assert_eq!(judge(Err(ssh(text))), Regain::Never(ssh(text)));
     }
-    for text in [
-        "ssh: connect to host desk port 22: Connection timed out",
-        "",
+    for reason in [
+        ssh("ssh: connect to host desk port 22: Connection timed out"),
+        ssh(""),
+        Reason::said(crate::shares::PAUSED),
+        Reason::said("Permission denied (os error 13)"),
     ] {
-        assert!(later(Err(text.into())), "{text}");
+        assert_eq!(judge(Err(reason.clone())), Regain::Later(reason));
     }
 }
 /// Takes every device or, if one is not free to take, none.
 pub fn take(hosts: &[&str]) -> io::Result<()> {
-    for message in [ASK, TAKE] {
+    // The answer to TAKE is enough for a single one.
+    let first = if hosts.len() > 1 { &[ASK][..] } else { &[] };
+    for message in first.iter().copied().chain([TAKE]) {
         for host in hosts {
-            send(host, message).map_err(|e| io::Error::other(format!("{host}: {e}")))?;
+            send(host, message).map_err(|e| match hosts {
+                // Only one can be meant.
+                [_] => e,
+                _ => io::Error::other(format!("{host}: {e}")),
+            })?;
         }
     }
     Ok(())

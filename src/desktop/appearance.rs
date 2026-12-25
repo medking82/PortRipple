@@ -1,3 +1,5 @@
+#[cfg(target_os = "macos")]
+use super::cocoa;
 #[cfg(target_os = "linux")]
 use super::glass::Glass;
 use super::{Console, lang, paint::*};
@@ -18,7 +20,8 @@ pub struct Finish {
 impl Default for Finish {
     fn default() -> Self {
         Self {
-            desktop: false,
+            // The glass of macOS shows the desktop by itself.
+            desktop: cfg!(target_os = "macos"),
             #[cfg(target_os = "linux")]
             live: false,
             liquid: true,
@@ -34,7 +37,12 @@ impl Finish {
         let mut fields = data.split_whitespace();
         let source = fields.next();
         Self {
-            desktop: source == Some("desktop"),
+            // Up to 0.4.7 every change of a setting saved "aurora", the name of
+            // the former picture. So it does not say that the user chose it.
+            desktop: match source {
+                Some("aurora") | None => Self::default().desktop,
+                chosen => chosen == Some("desktop"),
+            },
             #[cfg(target_os = "linux")]
             live: source == Some("live"),
             liquid: fields.next() != Some("frost"),
@@ -48,7 +56,7 @@ impl Finish {
         }
     }
     fn save(self, dir: &Path) -> std::io::Result<()> {
-        let source = if self.desktop { "desktop" } else { "aurora" };
+        let source = if self.desktop { "desktop" } else { "ripple" };
         #[cfg(target_os = "linux")]
         let source = if self.live { "live" } else { source };
         fs::write(
@@ -105,19 +113,26 @@ fn wallpaper(ctx: &Context) -> Option<Glass> {
     limits.max_image_height = Some(12000);
     limits.max_alloc = Some(256_000_000);
     decoder.limits(limits);
+    let (w, h) = (960, 660);
     let im = decoder
         .decode()
         .ok()?
-        .resize_to_fill(960, 660, image::imageops::FilterType::Triangle)
+        .resize_to_fill(w, h, image::imageops::FilterType::Triangle)
         .to_rgb8();
-    Some(Glass::from_pixels(
-        ctx,
-        im.pixels().map(|p| p.0.map(|v| v as f32)).collect(),
-    ))
+    let raw = im.pixels().map(|p| p.0.map(f32::from)).collect();
+    Some(Glass::from_pixels(ctx, raw, [w as usize, h as usize]))
 }
 impl Console {
     pub fn update_effect(&mut self, frame: &eframe::Frame) {
         let _ = frame;
+        #[cfg(target_os = "macos")]
+        {
+            let full = self.ctx.input(|i| i.viewport().fullscreen == Some(true));
+            if self.lights != Some(!full) {
+                self.lights = Some(!full);
+                cocoa::title_area(frame, !full);
+            }
+        }
         let target = (self.finish.desktop, self.finish.liquid);
         if self.applied != target {
             #[cfg(target_os = "linux")]
@@ -141,7 +156,7 @@ impl Console {
                     old.removeFromSuperview();
                 }
                 if target.0 {
-                    self.backdrop = mac_backdrop(frame, target.1);
+                    self.backdrop = cocoa::backdrop(frame, target.1);
                     if self.backdrop.is_none() {
                         self.fallback();
                     }
@@ -297,7 +312,7 @@ impl Console {
                         );
                     });
                     ui.visuals_mut().widgets.inactive.bg_fill = PAPER;
-                    ui.visuals_mut().widgets.inactive.bg_stroke = Stroke::new(1., rgb(0x8298b3));
+                    ui.visuals_mut().widgets.inactive.bg_stroke = Stroke::new(1., FIELD);
                     ui.add(
                         DragValue::new(&mut self.finish.opacity)
                             .range(45..=95)
@@ -313,8 +328,7 @@ impl Console {
             lang::QUIT[i],
             false,
         ) {
-            self.quitting = true;
-            self.ctx.send_viewport_cmd(ViewportCommand::Close);
+            self.quit();
         }
         let name = lang::AUTO_CHECK[i];
         let row = r(x, y + 322., 264., 28.);
@@ -368,40 +382,17 @@ fn preference_round_trip() {
         f.save(&d).unwrap();
         assert!(Finish::load(&d) == f);
     }
-    fs::remove_file(d.join("appearance")).unwrap();
-    fs::remove_dir(d).unwrap();
-}
-
-#[cfg(target_os = "macos")]
-fn mac_backdrop(
-    frame: &eframe::Frame,
-    liquid: bool,
-) -> Option<objc2::rc::Retained<objc2_app_kit::NSVisualEffectView>> {
-    use objc2::{MainThreadMarker, MainThreadOnly};
-    use objc2_app_kit::*;
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    let mt = MainThreadMarker::new()?;
-    let RawWindowHandle::AppKit(h) = frame.window_handle().ok()?.as_raw() else {
-        return None;
+    // A former version wrote this with every setting, also without a choice.
+    let shown = |text: &str| {
+        fs::write(d.join("appearance"), text).unwrap();
+        let f = Finish::load(&d);
+        (f.desktop, f.liquid, f.opacity, f.check)
     };
-    // The frame keeps this NSView alive for the call. A child of the GL view
-    // would blur the controls themselves, so insert a sibling behind it.
-    let view = unsafe { h.ns_view.cast::<NSView>().as_ref() };
-    let parent = unsafe { view.superview() }?;
-    view.window()?.setTitlebarAppearsTransparent(false);
-    let blur = NSVisualEffectView::initWithFrame(NSVisualEffectView::alloc(mt), parent.bounds());
-    let mask =
-        NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable;
-    blur.setAutoresizingMask(mask);
-    blur.setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
-    blur.setMaterial(NSVisualEffectMaterial::Sidebar);
-    blur.setState(NSVisualEffectState::Active);
-    if liquid && objc2::runtime::AnyClass::get(c"NSGlassEffectView").is_some() {
-        let glass = NSGlassEffectView::initWithFrame(NSGlassEffectView::alloc(mt), blur.bounds());
-        glass.setAutoresizingMask(mask);
-        glass.setCornerRadius(16.);
-        blur.addSubview(&glass);
-    }
-    parent.addSubview_positioned_relativeTo(&blur, NSWindowOrderingMode::Below, Some(view));
-    Some(blur)
+    let mac = cfg!(target_os = "macos");
+    assert_eq!(shown("aurora frost 62 manual\n"), (mac, false, 62, false));
+    assert_eq!(shown("ripple liquid 70\n"), (false, true, 70, true));
+    assert_eq!(shown("desktop liquid 45\n"), (true, true, 45, true));
+    fs::remove_file(d.join("appearance")).unwrap();
+    assert_eq!(Finish::load(&d).desktop, mac);
+    fs::remove_dir(d).unwrap();
 }

@@ -1,4 +1,5 @@
 //! The texts are in `lang/*.txt`, one file for each language.
+use crate::{messages::Reason, model::State};
 use std::path::Path;
 include!(concat!(env!("OUT_DIR"), "/lang.rs"));
 /// The position in `CODES`.
@@ -41,14 +42,70 @@ impl Lang {
 }
 /// The text for an error that the user can act on, in their language.
 pub fn error(e: &std::io::Error, language: Lang) -> String {
-    let (l, text) = (language.0, e.to_string());
-    match &text[..] {
-        crate::pair::WRONG_CODE => P_WRONG[l].into(),
-        crate::pair::NO_SSH => P_OFF[l].into(),
-        crate::pair::NOT_ALLOWED => P_DENIED[l].into(),
-        crate::pair::UNREACHABLE => P_FAR[l].into(),
-        crate::attach::MISSING => NO_USBIP[l].into(),
-        _ => crate::printable(&text),
+    reason(&Reason::of(e), language)
+}
+/// Why a connection failed and what to do, in the language of the user.
+pub fn reason(reason: &Reason, language: Lang) -> String {
+    use crate::{attach, pair, shares, storage, take, usbip};
+    let l = language.0;
+    let text = &reason.text[..];
+    if let Some(port) = text.strip_prefix(crate::PORT_USED) {
+        return PORT_USED[l].replace("{}", &crate::printable(port));
+    }
+    // The words of ssh are in English and about its own work.
+    if !reason.said {
+        return if reason.unpaired() { PAIR_AGAIN } else { P_FAR }[l].into();
+    }
+    match text {
+        "" => ENDED[l].into(),
+        pair::WRONG_CODE => P_WRONG[l].into(),
+        pair::NO_SSH => P_OFF[l].into(),
+        pair::NOT_ALLOWED => P_DENIED[l].into(),
+        pair::UNREACHABLE => P_FAR[l].into(),
+        pair::HIDDEN => {
+            // The installer for Windows does not add the program to the path.
+            let program = crate::program().unwrap_or_default();
+            let folder = program.parent().unwrap_or(&program).display();
+            let run = format!(".{}portripple pair", std::path::MAIN_SEPARATOR);
+            let how = format!("cd \"{folder}\"\n{run} list\n{run} remove SHARE COMPUTER");
+            format!("{}\n{how}", LIST_CLOSED[l])
+        }
+        pair::STILL_OPEN => OLD_SESSION[l].into(),
+        attach::MISSING => NO_USBIP[l].into(),
+        attach::OPEN => LINK_OPEN[l].into(),
+        take::IN_USE => USED[l].into(),
+        take::NOT_ALLOWED => NO_SWITCH[l].replace("{}", SWITCHING[l]),
+        take::OLD => NEWER[l].into(),
+        shares::PAUSED => SHARE_PAUSED[l].into(),
+        shares::NO_PRINTER => PRINTER_OFF[l].into(),
+        shares::PAUSED_KEY => KEY_PAUSED[l].replace("{}", RESUME[l]),
+        shares::REMOVED | shares::GONE => SHARE_GONE[l].into(),
+        storage::EXISTS => EXISTS[l].into(),
+        storage::CHANGED => CHANGED[l].into(),
+        usbip::UNAVAILABLE => UNBOUND[l].into(),
+        shares::UNPLUGGED_KEY | shares::UNPLUGGED_INPUT => UNPLUGGED[l].into(),
+        _ => crate::printable(text),
+    }
+}
+/// How a connection is now. A lost one says for how long.
+pub fn state(state: &State, language: Lang) -> String {
+    let l = language.0;
+    match state {
+        State::Opening => CONNECTING[l].into(),
+        State::Up => CONNECTED[l].into(),
+        State::Away(_) => AWAY[l].into(),
+        State::Lost(since, _) => {
+            let time = clock(since.elapsed().as_secs());
+            format!("{} {time}", RECONNECTING[l].trim_end_matches('…'))
+        }
+    }
+}
+/// A length of time that every language writes the same way.
+fn clock(seconds: u64) -> String {
+    let (h, m, s) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
+    match h {
+        0 => format!("{m}:{s:02}"),
+        _ => format!("{h}:{m:02}:{s:02}"),
     }
 }
 fn locale() -> String {
@@ -97,4 +154,12 @@ fn saves_choice() {
     }
     std::fs::remove_file(p.join("language")).unwrap();
     std::fs::remove_dir(p).unwrap();
+}
+#[test]
+fn a_paused_key_tells_what_to_do() {
+    let paused = Reason::said(crate::shares::PAUSED_KEY);
+    for (l, resume) in RESUME.iter().enumerate() {
+        let text = reason(&paused, Lang(l));
+        assert!(text.contains(resume), "{text}");
+    }
 }

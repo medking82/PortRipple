@@ -1,5 +1,6 @@
 use super::*;
-use crate::storage::{self, Listing};
+use crate::storage::{self, Job, Listing};
+use std::sync::Arc;
 #[derive(Default)]
 pub(super) struct Files {
     pub active: bool,
@@ -12,7 +13,25 @@ pub(super) struct Files {
     path: String,
     notice: String,
     list: Option<Listing>,
-    pending: Option<Receiver<io::Result<(String, Listing, bool)>>>,
+    pending: Option<Receiver<io::Result<(String, Listing)>>>,
+}
+/// A download or an upload. It goes on while the user opens another folder.
+pub(super) struct Transfer {
+    put: bool,
+    name: String,
+    size: u64,
+    host: String,
+    folder: String,
+    job: Arc<Job>,
+    end: Receiver<io::Result<()>>,
+}
+impl Drop for Transfer {
+    /// The app can end with it, so this waits until the thread has removed what
+    /// is not complete.
+    fn drop(&mut self) {
+        self.job.stop();
+        let _ = self.end.recv_timeout(Duration::from_secs(2));
+    }
 }
 fn field(ui: &mut Ui, rect: Rect, value: &mut String, hint: &str) {
     ui.put(
@@ -24,7 +43,7 @@ fn field(ui: &mut Ui, rect: Rect, value: &mut String, hint: &str) {
             .frame(
                 Frame::new()
                     .fill(PAPER)
-                    .stroke(Stroke::new(1., rgb(0xb7cbe0)))
+                    .stroke(Stroke::new(1., FIELD))
                     .corner_radius(12)
                     .inner_margin(vec2(11., 6.)),
             ),
@@ -43,6 +62,21 @@ fn size(bytes: u64) -> String {
         value /= 1000.;
     }
     format!("{value:.1} TB")
+}
+#[cfg(not(test))]
+fn ask(dialog: impl FnOnce(rfd::FileDialog) -> Option<PathBuf>) -> Option<PathBuf> {
+    dialog(rfd::FileDialog::new())
+}
+/// A dialog is a real window, which a test must not open. It answers here.
+#[cfg(test)]
+pub(super) static ANSWER: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+#[cfg(test)]
+fn ask(_: impl FnOnce(rfd::FileDialog) -> Option<PathBuf>) -> Option<PathBuf> {
+    ANSWER.lock().unwrap().take()
+}
+/// The later clicks of a double click can meet what has come in the same place.
+fn clicked(response: &Response) -> bool {
+    response.clicked() && !response.double_clicked() && !response.triple_clicked()
 }
 /// Downloads to `local`. The save dialog has already asked before replacing a
 /// file, so the old copy goes only once the new one is complete.
@@ -121,12 +155,7 @@ impl Files {
         self.host = host.into();
         self.start(ctx, String::new(), None);
     }
-    fn start(
-        &mut self,
-        ctx: &Context,
-        path: String,
-        action: Option<(&'static str, String, PathBuf)>,
-    ) {
+    fn start(&mut self, ctx: &Context, path: String, action: Option<&'static str>) {
         let (tx, rx) = mpsc::channel();
         self.pending = Some(rx);
         self.notice.clear();
@@ -135,36 +164,129 @@ impl Files {
         let running = update::Running::start();
         std::thread::spawn(move || {
             let result = (|| {
-                let changed = action
-                    .as_ref()
-                    .is_some_and(|a| !matches!(a.0, "mount" | "unmount"));
-                if let Some((op, target, local)) = action {
-                    if op == "mount" {
-                        crate::mount::start(&host)?;
-                    } else if op == "unmount" {
-                        #[cfg(target_os = "macos")]
-                        crate::mount::stop(&host)?;
-                    } else if op == "get" {
-                        download(&local, |to| {
-                            storage::remote(&host, op, &target, to).map(|_| ())
-                        })?;
-                    } else {
-                        storage::remote(&host, op, &target, &local)?;
-                    }
+                match action {
+                    Some("mount") => crate::mount::start(&host)?,
+                    #[cfg(target_os = "macos")]
+                    Some(_) => crate::mount::stop(&host)?,
+                    _ => {}
                 }
                 let list = storage::remote(&host, "list", &path, Path::new(""))?
                     .ok_or_else(crate::invalid)?;
-                Ok((path, list, changed))
+                Ok((path, list))
             })();
             drop(running);
             let _ = tx.send(result);
             ctx.request_repaint();
         });
     }
+    /// Moves a file between the folder on screen and this computer.
+    fn transfer(
+        &self,
+        ctx: &Context,
+        put: bool,
+        name: &str,
+        size: u64,
+        local: PathBuf,
+    ) -> Transfer {
+        let (tx, end) = mpsc::channel();
+        let job = Arc::new(Job::default());
+        let transfer = Transfer {
+            put,
+            name: crate::printable(name),
+            size,
+            host: self.host.trim().to_owned(),
+            folder: self.path.clone(),
+            job: job.clone(),
+            end,
+        };
+        let (host, path) = (transfer.host.clone(), join(&self.path, name));
+        let ctx = ctx.clone();
+        let running = update::Running::start();
+        std::thread::spawn(move || {
+            let result = if put {
+                storage::upload(&host, &path, &local, &job, None)
+            } else {
+                download(&local, |to| storage::download(&host, &path, to, &job, None))
+            };
+            drop(running);
+            let _ = tx.send(result);
+            ctx.request_repaint();
+        });
+        transfer
+    }
 }
 impl Console {
+    /// Takes the result of a transfer on whatever page the user is.
+    pub(super) fn transferred(&mut self, ctx: &Context) {
+        let Some(t) = &self.transfer else { return };
+        let result = match t.end.try_recv() {
+            Err(mpsc::TryRecvError::Empty) => {
+                ctx.request_repaint_after(Duration::from_millis(250));
+                return;
+            }
+            result => result.unwrap_or_else(|_| Err(io::Error::other(""))),
+        };
+        let f = &mut self.files;
+        f.notice.clear();
+        match result {
+            Ok(()) => {
+                let here = f.host.trim() == t.host && f.path == t.folder;
+                if t.put && here && f.list.is_some() && f.pending.is_none() {
+                    f.start(ctx, t.folder.clone(), None);
+                }
+                f.notice = lang::FILES_OK[self.lang.0].into();
+            }
+            Err(_) if t.job.stopped() => {}
+            Err(e) => self.error = format!("{}: {}", t.name, lang::error(&e, self.lang)),
+        }
+        self.transfer = None;
+    }
+    /// The line of a transfer. Its Stop is in the place of the upload button.
+    pub(super) fn progress(&self, ui: &mut Ui, a: Rect) {
+        let Some(t) = &self.transfer else { return };
+        let l = self.lang.0;
+        let p = ui.painter().clone();
+        let (x, y, room) = (a.left(), a.bottom() - 21., a.width() - 160.);
+        let (moved, stopped, lost) = (t.job.moved(), t.job.stopped(), t.job.lost());
+        let (state, color) = if stopped {
+            (lang::STOPPING[l].into(), MUTED)
+        } else if lost.is_some() {
+            (lang::RECONNECTING[l].into(), AMBER)
+        } else {
+            (format!("{} / {}", size(moved), size(t.size)), MUTED)
+        };
+        let words = p.layout_no_wrap(state.clone(), FontId::proportional(14.), color);
+        let end = room - words.size().x;
+        let op = if t.put {
+            lang::FILES_PUT[l]
+        } else {
+            lang::FILES_GET[l]
+        };
+        let title = format!("{op}    {}", t.name);
+        home::line(&p, x, y, &title, 14., end - 12., INK);
+        p.galley(pos2(x + end, y - words.size().y / 2.), words, color);
+        let bar = r(x, a.bottom() - 7., room, 4.);
+        let part = (moved as f32 / t.size.max(1) as f32).min(1.);
+        p.rect_filled(bar, 2, shade(30));
+        p.rect_filled(bar.with_max_x(x + room * part), 2, BLUE);
+        let line = r(x, a.bottom() - 32., room, 32.);
+        let resp = ui.interact(line, ui.scope_id().with("transfer"), Sense::hover());
+        resp.widget_info(|| {
+            let state = format!("{title} {state}");
+            WidgetInfo::labeled(Role::ProgressIndicator, true, state)
+        });
+        resp.on_hover_text(match lost {
+            Some(reason) => format!("{title}\n{}", lang::reason(&reason, self.lang)),
+            None => title,
+        });
+        let at = r(a.right() - 146., a.bottom() - 32., 146., 32.);
+        if !stopped && button(ui, at, lang::STOP[l], false) {
+            t.job.stop();
+        }
+    }
     pub(super) fn files_form(&mut self, ui: &mut Ui, a: Rect) {
         let l = self.lang.0;
+        let busy = self.transfer.is_some();
         let p = ui.painter().clone();
         let (x, y, w) = (a.left(), a.top() + 48., a.width());
         let f = &mut self.files;
@@ -202,7 +324,10 @@ impl Console {
             let note = p.layout(lang::FILES_NOTE[l].into(), font, MUTED, w);
             let below = y + 130. + note.size().y + 14.;
             p.galley(pos2(x, y + 130.), note, MUTED);
-            if button(
+            let name = f.name.trim().to_owned();
+            if self.jobs.running(&name).is_some() {
+                label(&p, x, below + 16., lang::CHECKING[l], 14., MUTED);
+            } else if button(
                 ui,
                 r(x, below, 170., 32.),
                 if f.edit {
@@ -213,39 +338,30 @@ impl Console {
                 true,
             ) {
                 let mode = if f.rw { "rw" } else { "ro" };
-                let result = if f.edit {
-                    storage::access(&self.dir, &f.name, mode)
-                } else {
-                    storage::grant(&self.dir, f.name.trim(), mode, Path::new(&f.root))
-                };
-                match result {
-                    Ok(()) => {
-                        *f = Files::default();
-                        self.navigate(Page::Shared)
-                    }
-                    Err(e) => self.error = e.to_string(),
-                }
+                let root = (!f.edit).then(|| PathBuf::from(&f.root));
+                self.change(&name.clone(), true, move |dir| match root {
+                    Some(root) => storage::grant(dir, &name, mode, &root),
+                    None => storage::access(dir, &name, mode),
+                });
             }
             return;
         }
-        if let Some(rx) = &f.pending {
-            match rx.try_recv() {
-                Ok(Ok((path, list, changed))) => {
-                    f.path = path;
-                    f.list = Some(list);
-                    if changed {
-                        f.notice = lang::FILES_OK[l].into()
-                    }
-                }
-                // The folder on screen is still valid after a failed step.
-                Ok(Err(e)) => self.error = crate::printable(&e.to_string()),
-                Err(mpsc::TryRecvError::Empty) => {
-                    label(&p, x, y + 16., lang::CONNECTING[l], 16., MUTED);
-                    return;
-                }
-                Err(_) => self.error = lang::ENDED[l].into(),
+        match f.pending.as_ref().map(Receiver::try_recv) {
+            None => {}
+            Some(Err(mpsc::TryRecvError::Empty)) if f.list.is_none() => {
+                label(&p, x, y + 16., lang::CONNECTING[l], 16., MUTED);
+                return;
             }
-            f.pending = None;
+            // The folder on screen stays in sight until the next one is here.
+            Some(Err(mpsc::TryRecvError::Empty)) => ui.disable(),
+            Some(result) => {
+                f.pending = None;
+                match result.unwrap_or_else(|_| Err(io::Error::other(""))) {
+                    Ok((path, list)) => (f.path, f.list) = (path, Some(list)),
+                    // The folder on screen is still valid after a failed step.
+                    Err(e) => self.error = lang::error(&e, self.lang),
+                }
+            }
         }
         let old = f.host.clone();
         field(ui, r(x, y, w - 212., 32.), &mut f.host, lang::ALIAS[l]);
@@ -276,11 +392,7 @@ impl Console {
             false,
         ) {
             self.error.clear();
-            f.start(
-                ui.ctx(),
-                f.path.clone(),
-                Some(("mount", String::new(), PathBuf::new())),
-            );
+            f.start(ui.ctx(), f.path.clone(), Some("mount"));
             return;
         }
         let Some(list) = &f.list else {
@@ -363,11 +475,7 @@ impl Console {
             if let Some(host) = selected {
                 f.host = host;
                 self.error.clear();
-                f.start(
-                    ui.ctx(),
-                    String::new(),
-                    mount.map(|op| (op, String::new(), PathBuf::new())),
-                )
+                f.start(ui.ctx(), String::new(), mount)
             }
 
             return;
@@ -394,10 +502,10 @@ impl Console {
         } else {
             lang::FILES_RO[l]
         };
-        let access = p.layout_no_wrap(access.into(), FontId::proportional(14.), BLUE);
+        let access = p.layout_no_wrap(access.into(), FontId::proportional(14.), LINK);
         let area = access.size();
         let at = pos2(a.right() - area.x.max(103.), y + 57. - area.y / 2.);
-        p.galley(at, access, BLUE);
+        p.galley(at, access, LINK);
         let mut go = None;
         let rows = r(x, y + 80., w, a.bottom() - y - 120.);
         if list.entries.is_empty() {
@@ -416,14 +524,17 @@ impl Console {
                 .show_rows(ui, 36., list.entries.len(), |ui, range| {
                     for i in range {
                         let e = &list.entries[i];
+                        // One transfer at a time.
+                        let acts = e.folder || !busy;
+                        let sense = if acts { Sense::click() } else { Sense::hover() };
                         let (rect, response) =
-                            ui.allocate_exact_size(vec2(ui.available_width(), 36.), Sense::click());
-                        response.widget_info(|| WidgetInfo::labeled(Role::Button, true, &e.name));
+                            ui.allocate_exact_size(vec2(ui.available_width(), 36.), sense);
+                        response.widget_info(|| WidgetInfo::labeled(Role::Button, acts, &e.name));
                         let p = ui.painter();
                         if response.has_focus() {
                             p.rect_stroke(rect, 12, Stroke::new(2., BLUE), StrokeKind::Inside);
                         }
-                        if response.hovered() {
+                        if acts && response.hovered() {
                             p.rect_filled(rect, 12, Color32::from_white_alpha(168));
                         }
                         let cy = rect.center().y;
@@ -441,6 +552,9 @@ impl Console {
                         if !e.folder {
                             label(p, rect.right() - 201., cy, &size(e.bytes), 14., MUTED);
                         }
+                        if !acts {
+                            continue;
+                        }
                         label(
                             p,
                             rect.right() - 103.,
@@ -451,9 +565,9 @@ impl Console {
                                 lang::FILES_GET[l]
                             },
                             14.,
-                            BLUE,
+                            LINK,
                         );
-                        if response.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                        if clicked(&response.on_hover_cursor(CursorIcon::PointingHand)) {
                             go = Some(i)
                         }
                     }
@@ -465,10 +579,13 @@ impl Console {
             if e.folder {
                 f.start(ui.ctx(), target, None);
             } else if storage::safe_name(&e.name)
-                && let Some(local) = rfd::FileDialog::new().set_file_name(&e.name).save_file()
+                && let Some(local) = ask(|d| d.set_file_name(&e.name).save_file())
             {
-                f.start(ui.ctx(), f.path.clone(), Some(("get", target, local)))
+                self.transfer = Some(f.transfer(ui.ctx(), false, &e.name, e.bytes, local));
             }
+            return;
+        }
+        if busy {
             return;
         }
         if f.notice.is_empty() && list.unreadable > 0 {
@@ -477,21 +594,14 @@ impl Console {
         } else {
             label(&p, x, a.bottom() - 16., &f.notice, 14., MUTED);
         }
+        let at = r(a.right() - 146., a.bottom() - 32., 146., 32.);
         if list.writable
-            && button(
-                ui,
-                r(a.right() - 146., a.bottom() - 32., 146., 32.),
-                lang::FILES_PUT[l],
-                true,
-            )
-            && let Some(local) = rfd::FileDialog::new().pick_file()
+            && clicked(&press(ui, at, lang::FILES_PUT[l], true))
+            && let Some(local) = ask(|d| d.pick_file())
             && let Some(name) = local.file_name().and_then(|s| s.to_str())
         {
-            f.start(
-                ui.ctx(),
-                f.path.clone(),
-                Some(("put", join(&f.path, name), local)),
-            )
+            let bytes = local.metadata().map_or(0, |m| m.len());
+            self.transfer = Some(f.transfer(ui.ctx(), true, name, bytes, local.clone()));
         }
     }
 }
