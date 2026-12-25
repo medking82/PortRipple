@@ -68,7 +68,7 @@ PortRipple connects again by itself and tries at most 10 seconds apart. **Home**
 - A USB device is never taken back from another computer that uses it now. The connection ends and you decide.
 - A paused or removed share is asked for about once a minute. If the pairing is no longer valid, the connection ends and you pair again.
 
-Both computers need this version for all of this.
+Both computers need 0.5.0 or newer for all of this.
 
 ### Let an AI agent set it up
 
@@ -434,7 +434,7 @@ Only copy new files to a writable volume. Existing files cannot be edited, overw
 
 - **macOS:** Files that you copy while the other computer does not answer are sent later. **Other computers** shows how many still wait, and this computer has to stay on until then. Files that the other computer refused go to `~/PortRipple/Not sent` (the name follows the language of the app). A read that waits longer than about 75 seconds ends with an error.
 - **Linux:** A program that uses the folder path does not hear about a failed upload. GNOME Files and `gio copy` wait and show errors.
-- **Windows:** The limit is 50 MB for each file. Use the file window of PortRipple for larger ones, or raise `FileSizeLimitInBytes` of the WebClient service. After an outage of about a minute the copy fails and you can repeat it. File times are not kept. Before this version, new files arrived empty.
+- **Windows:** The limit is 50 MB for each file. Use the file window of PortRipple for larger ones, or raise `FileSizeLimitInBytes` of the WebClient service. After an outage of about a minute the copy fails and you can repeat it. File times are not kept. Before 0.5.0, new files arrived empty.
 
 Each volume uses WebDAV on the client’s loopback interface. SSH carries the files across the LAN. Eject or disconnect the network volume when finished. On macOS a mounted share returns at the next login and after a crash, and waits for its server if the server is offline. Ejecting it in Finder stops it until the next login. `portripple storage unmount ALIAS` stops it for good.
 
