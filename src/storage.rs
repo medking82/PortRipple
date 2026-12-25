@@ -890,6 +890,8 @@ fn answer(input: &mut impl Read, phase: &mut Phase) -> io::Result<Reply> {
 #[derive(Default)]
 pub struct Job {
     moved: AtomicU64,
+    /// Whether data surely crossed the network since the last lost connection.
+    crossed: AtomicBool,
     stopped: AtomicBool,
     /// Why the connection is lost, until the other side answers again.
     lost: Mutex<Option<Reason>>,
@@ -930,20 +932,36 @@ impl Job {
         self.lost.lock().unwrap().clone()
     }
 }
-/// The file on this computer. It counts for the job and ends when that stops.
-struct Local<'a>(&'a fs::File, &'a Job);
+/// So much of an upload can wait in ssh and in the system of this computer. It
+/// has not crossed the network. That room is full in much less than `FILLED`, so
+/// what is read later takes the place of data that has left.
+const WAITING: u64 = 8 << 20;
+const FILLED: Duration = Duration::from_secs(10);
+/// The file on this computer, and since when it moves. It counts for the job and
+/// ends when that stops.
+struct Local<'a>(&'a fs::File, &'a Job, Instant);
+impl<'a> Local<'a> {
+    fn new(file: &'a fs::File, job: &'a Job) -> Self {
+        Self(file, job, Instant::now())
+    }
+}
 impl Read for Local<'_> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         self.1.check()?;
-        match self.1.count(self.0.read(buf))? {
-            0 => Err(err("Source changed during upload")),
-            n => Ok(n),
+        let n = self.1.count(self.0.read(buf))?;
+        if n == 0 {
+            return Err(err("Source changed during upload"));
         }
+        if self.1.moved.load(Relaxed) > WAITING || self.2.elapsed() > FILLED {
+            self.1.crossed.store(true, Relaxed);
+        }
+        Ok(n)
     }
 }
 impl Write for Local<'_> {
     fn write(&mut self, data: &[u8]) -> io::Result<usize> {
         self.1.check()?;
+        self.1.crossed.store(true, Relaxed);
         self.1.count(self.0.write(data))
     }
     fn flush(&mut self) -> io::Result<()> {
@@ -1004,7 +1022,7 @@ fn exchange(
                 #[cfg(target_os = "linux")]
                 fits(file, n)?;
                 job.start(0);
-                receive(input, &mut Local(file, job), n)
+                receive(input, &mut Local::new(file, job), n)
             })?;
             return Ok(None);
         }
@@ -1018,7 +1036,8 @@ fn exchange(
             send(out, &Request::Put(remote.into(), meta.len()))?;
             if let Reply::Ready = answer(input, phase)? {
                 job.start(0);
-                let hash = match transfer(&mut Local(&f, job), out, meta.len()) {
+                let mut local = Local::new(&f, job);
+                let hash = match transfer(&mut local, out, meta.len()) {
                     // The endpoint stopped reading. It says why before it closes.
                     Err(e) if e.kind() == io::ErrorKind::BrokenPipe => {
                         return Err(reply(input).err().unwrap_or(e));
@@ -1031,7 +1050,12 @@ fn exchange(
                 job.check()?;
                 out.write_all(&hash)?;
                 out.flush()?;
-                if let Reply::Done = reply(input)? {
+                let end = reply(input);
+                // ssh ends a dead connection sooner. This one was only slow.
+                if local.2.elapsed() > FILLED * 3 {
+                    job.crossed.store(true, Relaxed);
+                }
+                if let Reply::Done = end? {
                     return Ok(None);
                 }
             }
@@ -1335,7 +1359,7 @@ pub fn download(
             if next < size {
                 ask(out, path, next, MAX_PART, Some(stamp))?;
             }
-            receive(input, &mut Local(file, job), len)?;
+            receive(input, &mut Local::new(file, job), len)?;
             done = next;
             if done >= size {
                 return Ok(());
@@ -1374,13 +1398,16 @@ fn repeat(
     mut run: impl FnMut(bool) -> io::Result<()>,
 ) -> io::Result<()> {
     let mut pace = Pace::new(Duration::from_secs(1));
-    let mut last = None::<Instant>;
-    let mut ended = None;
+    // When a connection broke that had answered, and when one broke that had moved
+    // data. Only the second gives the transfer more time, also when it moved the
+    // same data again.
+    let (mut broken, mut last) = (None::<Instant>, None::<Instant>);
+    let (mut furthest, mut ended) = (0, None);
     let mut again = false;
     loop {
         let e = match run(again) {
             Err(e) if lost(&e) => e,
-            Err(e) if e.to_string() == FULL && last.is_some_and(|last| last.elapsed() < HELD) => e,
+            Err(e) if e.to_string() == FULL && broken.is_some_and(|at| at.elapsed() < HELD) => e,
             result => return result,
         };
         let reason = Reason::of(&e);
@@ -1392,6 +1419,10 @@ fn repeat(
             return Err(err("The other computer cannot go on with this file"));
         }
         if answered && moved > 0 {
+            broken = Some(Instant::now());
+        }
+        if job.crossed.swap(false, Relaxed) || moved > furthest {
+            furthest = furthest.max(moved);
             last = Some(Instant::now());
             pace.reset();
             if limit.is_some() {
@@ -1429,6 +1460,7 @@ fn same(host: &str, path: &str, local: &Path, job: &Job) -> io::Result<bool> {
         job.check()?;
         let part = read(host, path, at, MAX_PART, stamp)?;
         job.moved.fetch_add(part.data.len() as u64, Relaxed);
+        job.crossed.store(true, Relaxed);
         let mut mine = vec![0; part.data.len()];
         if part.size != len || file.read_exact(&mut mine).is_err() || mine != part.data {
             return Ok(false);
@@ -1689,6 +1721,51 @@ mod tests {
             });
             assert_eq!((result.is_err(), tries), (true, count));
         }
+    }
+    /// The first connection moves data. The later ones answer and break again.
+    /// An upload that is slow moves data all the same.
+    #[test]
+    fn only_moving_data_gives_a_transfer_more_time() {
+        let (t, limit) = (tempfile::tempdir().unwrap(), Duration::from_millis(2500));
+        let path = t.path().join("film");
+        fs::write(&path, vec![7; 200_000]).unwrap();
+        for put in [false, true] {
+            let (job, start) = (Job::default(), Instant::now());
+            let mut tries = 0;
+            let result = repeat("test", &job, Some(limit), |again| {
+                tries += 1;
+                if put {
+                    // What this computer reads can still wait here for the network.
+                    job.start(0);
+                    let file = fs::File::open(&path)?;
+                    Local::new(&file, &job).read_exact(&mut [0; 65536])?;
+                } else {
+                    job.start(if again { 65536 } else { 0 });
+                    if !again {
+                        let file = fs::File::create(t.path().join("part"))?;
+                        Local::new(&file, &job).write_all(&[0; 65536])?;
+                    }
+                }
+                assert!(start.elapsed() < limit * 6, "put {put}: it never ends");
+                let text = "Connection reset by 10.0.0.5 port 22".into();
+                let reason = Reason { said: false, text };
+                Err(io::Error::new(io::ErrorKind::UnexpectedEof, reason))
+            });
+            assert!(lost(&result.unwrap_err()));
+            // After one second, and after two more.
+            assert_eq!(tries, 3, "put {put}");
+        }
+        let (file, job) = (fs::File::open(&path).unwrap(), Job::default());
+        let crossed = |local: &mut Local| {
+            local.read_exact(&mut [0; 1000]).unwrap();
+            job.crossed.swap(false, Relaxed)
+        };
+        let mut local = Local::new(&file, &job);
+        assert!(!crossed(&mut local));
+        local.2 -= FILLED;
+        assert!(crossed(&mut local));
+        job.start(WAITING);
+        assert!(crossed(&mut Local::new(&file, &job)));
     }
     #[test]
     fn a_failure_of_this_disk_is_no_lost_connection() {
