@@ -1671,7 +1671,8 @@ mod tests {
     }
     #[test]
     fn a_transfer_is_repeated_until_the_limit_or_a_stop() {
-        let limit = Some(Duration::from_millis(1));
+        // Shorter than the wait before the next try.
+        let limit = Some(Duration::from_millis(300));
         // What the first try does, the limit, and how many tries follow.
         for (first, limit, count) in [(0, limit, 1), (1, limit, 2), (2, None, 1)] {
             let job = Job::default();

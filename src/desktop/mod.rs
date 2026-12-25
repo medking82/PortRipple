@@ -2255,11 +2255,14 @@ mod tests {
     #[test]
     fn a_lost_connection_says_why_and_tries_again_on_request() {
         use crate::messages::AGAIN;
-        let since = std::time::Instant::now() - Duration::from_secs(75);
+        let since = std::time::Instant::now() - Duration::from_secs(70);
         let paused = Reason::said(shares::PAUSED);
         let lost = Some(State::Lost(since, paused.clone()));
         let (_t, mut app, mut heard) = connected(vec![(Way::Printer, "office", lost, paused)]);
-        assert!(shows(&mut app, "Reconnecting 1:15    desk"));
+        let line = said(&mut app);
+        // The clock goes on while a slow computer draws.
+        let line = line.lines().find(|t| t.starts_with("Reconnecting 1:1"));
+        assert!(line.is_some_and(|t| t.contains("    desk")), "{line:?}");
         assert!(shows(&mut app, "This share is paused on the computer"));
         click_on(&mut app, "Connect");
         // So does somebody who returns to the window.
@@ -2294,7 +2297,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn home_tells_everything_and_leads_to_the_connection() {
-        let since = std::time::Instant::now() - Duration::from_secs(83);
+        let since = std::time::Instant::now() - Duration::from_secs(80);
         let lost = Some(State::Lost(since, Reason::default()));
         let up = |name| (Way::Printer, name, Some(State::Up), Reason::said(""));
         let key = (Way::Key, "key-1050-0406", lost, Reason::said(""));
@@ -2302,9 +2305,12 @@ mod tests {
         app.page = Page::Home;
         let size = SIZE.into();
         // Whole names and states, although there is little room.
-        for text in ["key-1050-0406", "Reconnecting 1:23", "Stop"] {
+        for text in ["key-1050-0406", "Reconnecting 1:2", "Stop"] {
             let all = texts(&mut app, size);
-            assert!(all.iter().any(|t| t.0 == text), "{text} is not in {all:?}");
+            assert!(
+                all.iter().any(|t| t.0.starts_with(text)),
+                "{text} is not in {all:?}"
+            );
         }
         // A click beside the button does not stop it.
         let at = place_in(&mut app, size, "key-1050-0406").unwrap();
@@ -2749,12 +2755,20 @@ mod tests {
         assert!(text.contains("1 passed"), "{text}");
         None
     }
+    /// Tells the stand-in for ssh what happens. It reads all the time, so it must
+    /// never see a file that is still empty.
+    #[cfg(unix)]
+    fn network(home: &Path, name: &str, text: &str) {
+        let next = home.join("next");
+        fs::write(&next, text).unwrap();
+        fs::rename(next, home.join(name)).unwrap();
+    }
     /// The window with the list of files of the share `s`.
     #[cfg(unix)]
     fn browsing(home: &Path) -> Console {
         let mut app = Console::new(&Context::default(), home.join(".portripple"));
         app.lang = Lang(2);
-        fs::write(home.join("answer"), "hold 0").unwrap();
+        network(home, "answer", "hold 0");
         app.open_link(&crate::pair::Link {
             alias: "s".into(),
             share: "s".into(),
@@ -2804,10 +2818,10 @@ mod tests {
         let answer = |path: &str| *files::ANSWER.lock().unwrap() = Some(home.join(path));
         let free = || files::ANSWER.lock().unwrap().is_none();
         let here = || count(&home.join("here"));
-        let hold = |rule: &str| fs::write(home.join("answer"), rule).unwrap();
+        let hold = |rule: &str| network(&home, "answer", rule);
         let calls = || fs::read(home.join("calls")).unwrap().len();
         let mut app = browsing(&home);
-        hold("hold 3000000");
+        hold("hold 2700000");
         answer("here/film.mov");
         click_on(&mut app, "film.mov");
         wait_for(&mut app, |texts| {
@@ -2825,7 +2839,7 @@ mod tests {
         click_on(&mut app, "photos");
         click_on(&mut app, "Refresh");
         assert!(place(&mut app, "notes.txt").is_some());
-        hold("hold 3000000");
+        hold("hold 2700000");
         wait_for(&mut app, |texts| texts.contains(&"tree.jpg"));
         assert_eq!(calls(), before + 1);
         assert!(place(&mut app, "Download    film.mov").is_some());
@@ -2834,7 +2848,9 @@ mod tests {
             assert!(!texts.contains(&"Connecting…"));
             texts.contains(&"notes.txt")
         });
-        // It ends with the next data. Until then it is the only one.
+        // It ends with the next data. Until then it is the only one. What the
+        // other computer has sent before the pause must be here first.
+        wait_for(&mut app, |texts| texts.contains(&"2.7 MB / 12.6 MB"));
         click_on(&mut app, "Stop");
         assert!(place(&mut app, "Stop").is_none());
         click_on(&mut app, "notes.txt");
@@ -2866,7 +2882,7 @@ mod tests {
         let Some(home) = alone("a_download_waits_for_the_other_computer") else {
             return;
         };
-        let set = |name: &str, text: &str| fs::write(home.join(name), text).unwrap();
+        let set = |name: &str, text: &str| network(&home, name, text);
         fs::write(home.join("data/film.mov"), film()).unwrap();
         let mut app = browsing(&home);
         set("answer", "hold 10000000");
@@ -2908,14 +2924,14 @@ mod tests {
         // A third of a second later, a click in the same place is a new one.
         let later = |app: &mut Console| (0..20).for_each(|_| frame(app, vec![]));
         let mut app = browsing(&home);
-        fs::write(home.join("request"), "hold 3000000").unwrap();
+        network(&home, "request", "hold 3000000");
         answer();
         click_on(&mut app, "Upload file");
         wait_for(&mut app, |texts| texts.contains(&"Upload file    film.mov"));
         wait_for(&mut app, |_| count(&there) == 1);
         let stop = place(&mut app, "Stop").unwrap();
         click(&mut app, stop.x, stop.y);
-        fs::write(home.join("request"), "hold 4000000").unwrap();
+        network(&home, "request", "hold 4000000");
         let start = std::time::Instant::now();
         while app.busy().0 && start.elapsed() < Duration::from_secs(20) {
             std::thread::sleep(Duration::from_millis(5));
@@ -2934,7 +2950,7 @@ mod tests {
         });
         assert!(fs::read(there.join("film.mov")).unwrap() == film());
         // A failure is also shown on another page.
-        fs::write(home.join("answer"), "hold 0").unwrap();
+        network(&home, "answer", "hold 0");
         answer();
         later(&mut app);
         click_on(&mut app, "Upload file");
@@ -2952,7 +2968,7 @@ mod tests {
         };
         fs::write(home.join("data/film.mov"), film()).unwrap();
         let mut app = browsing(&home);
-        fs::write(home.join("answer"), "hold 3000000").unwrap();
+        network(&home, "answer", "hold 3000000");
         *files::ANSWER.lock().unwrap() = Some(home.join("here/film.mov"));
         click_on(&mut app, "film.mov");
         wait_for(&mut app, |_| count(&home.join("here")) == 1);
