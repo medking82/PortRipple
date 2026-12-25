@@ -54,9 +54,21 @@ A new installation shares nothing. You choose each share, and each computer need
 
 ![Files of a shared folder in Other computers](docs/guide/en/open.webp)
 
-**Shared** lists everything this computer offers. You can pause a folder there. The waste bin next to a share, here and on Home, removes it after a question. The waste bin next to something you use from another computer removes that connection from this computer.
+**Shared** lists everything this computer offers. You can pause a folder there. The waste bin next to a share, here and on Home, removes it after a question, and can forget its paired computers too. The link **Paired** shows which computers are paired with a share. The waste bin there ends one pairing. The waste bin next to something you use from another computer removes that connection from this computer.
 
 ![Two folders and a printer under Shared](docs/guide/en/shared.webp)
+
+### When a connection breaks
+
+PortRipple connects again by itself and tries at most 10 seconds apart. **Home** and **Other computers** show how long a connection has been away and why. **Connect** tries at once and **Stop** ends it.
+
+- A running copy to or from a mounted folder waits for the connection and goes on.
+- A download in PortRipple goes on behind its last complete part. An upload starts again from its beginning.
+- A keyboard and mouse come back when nobody has touched them for two seconds.
+- A USB device is never taken back from another computer that uses it now. The connection ends and you decide.
+- A paused or removed share is asked for about once a minute. If the pairing is no longer valid, the connection ends and you pair again.
+
+Both computers need this version for all of this.
 
 ### Let an AI agent set it up
 
@@ -94,13 +106,13 @@ Downloads are for macOS on Apple silicon, Ubuntu 26.04 x64 and Windows x64. This
 
 Open PortRipple or run `portripple gui [DIR]`. New installations use ~/.portripple. Existing profiles are detected automatically. Keep using the existing profile path in forced SSH commands. Use `portripple native DIR` on macOS for the older Chinese AppKit console. Build with `--no-default-features` for a CLI-only installation.
 
-The interface is available in 16 languages: Simplified and Traditional Chinese, English, Japanese, Korean, Spanish, French, German, Portuguese, Russian, Italian, Indonesian, Vietnamese, Thai, Turkish and Hindi. Chinese and Japanese text uses the character forms of the selected language. Right-to-left scripts such as Arabic are not supported yet. Appearance lets you switch between the built-in background and Desktop, select frosted or liquid glass and adjust opacity. The profile stores these preferences in language and appearance.
+The interface is available in 16 languages: Simplified and Traditional Chinese, English, Japanese, Korean, Spanish, French, German, Portuguese, Russian, Italian, Indonesian, Vietnamese, Thai, Turkish and Hindi. Chinese and Japanese text uses the character forms of the selected language. Right-to-left scripts such as Arabic are not supported yet. Appearance lets you switch between the built-in background and Desktop (the default on macOS), select frosted or liquid glass and adjust opacity. The profile stores these preferences in language and appearance.
 
-Desktop uses macOS window blur with Liquid Glass where available, Windows Acrylic, or a locally decoded GNOME wallpaper on Ubuntu (PNG, JPEG or WebP). On Ubuntu, Desktop shows only the wallpaper. Choose Appearance → Live to see windows behind PortRipple. For real-time Frosted and Liquid effects, enable Blur my Shell (tested with version 78). With unused default application rules PortRipple sets a PortRipple-only whitelist and selects a dynamic pipeline. Switch back to Desktop or Aurora to restore those defaults. If existing rules conflict or the extension is unavailable, Live uses transparency alone. No screen recording is required. Unsupported backgrounds fall back to built-in light patterns. The bundled CJK font subsets are distributed under the [SIL Open Font License](src/desktop/fonts/OFL.txt).
+Desktop uses Liquid Glass on macOS 26 and newer, macOS window blur on older versions and with frosted glass, Windows Acrylic, or a locally decoded GNOME wallpaper on Ubuntu (PNG, JPEG or WebP). On Ubuntu, Desktop shows only the wallpaper. Choose Appearance → Live to see windows behind PortRipple. For real-time Frosted and Liquid effects, enable Blur my Shell (tested with version 78). With unused default application rules PortRipple sets a PortRipple-only whitelist and selects a dynamic pipeline. Switch back to Desktop or Built-in to restore those defaults. If existing rules conflict or the extension is unavailable, Live uses transparency alone. No screen recording is required. Unsupported backgrounds fall back to the built-in picture. The bundled CJK font subsets are distributed under the [SIL Open Font License](src/desktop/fonts/OFL.txt).
 
 ## Computers without a desktop
 
-On a server, run `portripple menu` in a terminal. Choose with the arrow keys and Enter, or type a number if the terminal does not support keys. The menu shares devices, pairs computers, connects and switches. It follows the system language. The Linux text console cannot show Chinese, Japanese, Korean, Thai and Hindi and uses English there.
+On a server, run `portripple menu` in a terminal. Choose with the arrow keys and Enter, or type a number if the terminal does not support keys. The menu shares devices, pairs computers, connects and switches. It also shows the paired computers of a share and ends a pairing. It follows the system language. The Linux text console cannot show Chinese, Japanese, Korean, Thai and Hindi and uses English there.
 
 ## Installation and updates
 
@@ -110,7 +122,7 @@ PortRipple asks GitHub for a new version when it starts and once a day. A blue v
 
 PortRipple verifies the Ed25519 signature on the GitHub Releases manifest, then checks the downloaded package against its SHA-256 hash.
 
-The window restarts itself after an update. If it holds connections, it waits until you select the restart button. Versions before 0.4.6 need a manual restart. Restart separate background clients when they are idle. Version 0.1.0 needs one manual upgrade. The packages do not have publisher signatures.
+The window restarts itself after an update. If it holds connections, it waits until you select the restart button, and the new window opens them again. The update from 0.4.7 does not do this yet, and connections entered by hand do not come back. A device that another computer took meanwhile stays there. A mounted folder changes to the new version by itself. If a program uses it, PortRipple asks you to eject it and mount it again. Versions before 0.4.6 need a manual restart. Restart other separate background clients when they are idle. After the update from 0.4.7, open PortRipple once on a computer that shares folders before you restart that computer. Otherwise share the folders again. Version 0.1.0 needs one manual upgrade. The packages do not have publisher signatures.
 
 ## Build
 
@@ -166,9 +178,16 @@ portripple pair join me@192.168.1.20/K7QF-29XM-4TRA  # on the computer that uses
 
 The code holds the address and 60 random bits. Both computers derive a temporary SSH key from it, and OpenSSH lets that key do one thing: exchange the lasting public key for the name of the share. The answer carries a proof over the SSH host key, so another machine on the network cannot take the place of the sharing computer. The code works once and for 10 minutes. Anyone who has it in that time can pair with this one share, so do not post it in public.
 
-The sharing computer gets one restricted line in `~/.ssh/authorized_keys`. The other one gets a key, a pinned host key and an alias such as `printer-studio` in `~/.ssh/portripple`, and one `Include` line in `~/.ssh/config`. Delete the line of a computer to end its access.
+The sharing computer gets one restricted line in `~/.ssh/authorized_keys`. The other one gets a key, a pinned host key and an alias such as `printer-studio` in `~/.ssh/portripple`, and one `Include` line in `~/.ssh/config`. To see the paired computers and to end a pairing, use **Shared** or these commands on the computer that shares:
 
-If the Windows account is an administrator, OpenSSH reads `C:\ProgramData\ssh\administrators_authorized_keys` instead. Windows then asks for permission when you create a code, and the paired computer's command runs with administrator rights. Share from a standard account to avoid both. The SSH server must use its default shell, `cmd.exe`.
+```sh
+portripple pair list
+portripple pair remove printer studio  # if two have this name, add the end of the key
+```
+
+This deletes the line and ends the open sessions of that share. Computers that are still paired connect again. The other computer chose its name itself, so compare the end of the key. `ssh-keygen -y -f ~/.ssh/portripple/ALIAS` shows it there.
+
+If the Windows account is an administrator, OpenSSH reads `C:\ProgramData\ssh\administrators_authorized_keys` instead. Windows then asks for permission when you create a code, and the paired computer's command runs with administrator rights. Only a terminal opened as administrator can list or end the pairings then. The window shows the commands. Share from a standard account to avoid all this. The SSH server must use its default shell, `cmd.exe`.
 
 ### Pairing by hand
 
@@ -188,7 +207,7 @@ Host lab-printer
     IdentitiesOnly yes
 ```
 
-Do not configure a RemoteCommand or print messages to stdout. The client requires noninteractive authentication and strict host key checking. Stop a client with Ctrl+C. To revoke future sessions run `portripple unshare "$D" printer`. Remove the matching SSH key and terminate existing sessions to revoke access immediately. Old SSH key entries will regain access if you reuse a share name.
+Do not configure a RemoteCommand or print messages to stdout. The client requires noninteractive authentication and strict host key checking. Stop a client with Ctrl+C. `portripple unshare "$D" printer` ends the share and its open sessions. The SSH keys stay and regain access if you reuse the share name. `portripple pair remove` deletes them.
 
 ### Printers
 
@@ -200,9 +219,9 @@ Run `portripple client lab-printer 18631`. Add the printer using its actual queu
 
 On a little-endian Linux client with systemd supporting OpenFile and Linux UHID at 10:239, install the binary at /usr/local/bin/portripple. Load uhid. Copy the two systemd units from deploy to /etc/systemd/system. Set SocketUser to the trusted desktop user in the socket unit. The default is root only. Run `systemctl daemon-reload` and `systemctl enable --now portripple-fido.socket` as administrator. Keep /dev/uhid restricted. Run `portripple key lab-key` as the desktop user with an alias paired to the key profile. Stop and disable the socket before uninstalling.
 
-Idle clients can stay connected. The server serializes operations using a shared lock and returns CHANNEL_BUSY for contention. An assertion sequence retains the lock for up to 30 seconds between responses. A PIN exchange spans multiple operations. Avoid simultaneous sign-ins. A key may invalidate another client's ongoing operation. There is no automatic retry of PIN checks. The physical touch belongs to the pending operation, so only authorize requests you recognize.
+Idle clients can stay connected. If the key is pulled out, their session ends about a second later and they connect again by themselves. The server serializes operations using a shared lock and returns CHANNEL_BUSY for contention. An assertion sequence retains the lock for up to 30 seconds between responses. A PIN exchange spans multiple operations. Avoid simultaneous sign-ins. A key may invalidate another client's ongoing operation. There is no automatic retry of PIN checks. One wrong PIN pauses all shared keys of that computer for every client. Check the PIN there, then choose **Resume** under **Devices**, **Shared** or in the terminal menu. A restart does not end the pause. The physical touch belongs to the pending operation, so only authorize requests you recognize.
 
-For integrations, `portripple key-stdio lab-key` exchanges binary 64-byte CTAPHID reports over stdin/stdout. It does not create a browser-visible device.
+For integrations, `portripple key-stdio lab-key` exchanges binary 64-byte CTAPHID reports over stdin/stdout. It does not create a browser-visible device. It ends with an error when the key is pulled out or paused.
 
 ### Other USB devices
 
@@ -229,7 +248,7 @@ Experimental. A Linux computer can share a keyboard, a mouse or a wireless recei
 
 1. On Linux open **Devices**, choose **Share device** next to the receiver and pick **Keyboard and mouse**. Pair each Windows computer.
 2. On each Windows computer choose **Use here** and accept the question.
-3. Under **Shared**, choose who uses it. If you turn on **Allow switching**, you can also tap Right Ctrl or Scroll Lock twice, or hold both mouse buttons for a second, to move to the next computer.
+3. Under **Shared**, choose who uses it. If you turn on **Allow switching**, you can also tap Right Ctrl or Scroll Lock twice, or hold both mouse buttons for a second, to move to the next computer. Without switching, tapping Right Ctrl or Scroll Lock twice returns them to the Linux computer.
 
 ```sh
 portripple share "$HOME/.portripple" desk input 1234 5678  # Linux, IDs from "portripple devices"
@@ -298,7 +317,7 @@ apk cache download
 portripple usb keep
 ```
 
-Without the package cache, usbip and nftables are missing after a restart and nothing is shared. `usb keep` runs these commands for you. Run `lbu commit` again after each new pairing or change:
+Without the package cache, usbip and nftables are missing after a restart and nothing is shared. `usb keep` runs these commands for you. Run `lbu commit` again after each new or ended pairing and each change:
 
 ```sh
 lbu include /usr/local/bin/portripple  # the program
@@ -329,7 +348,7 @@ usbip.exe detach -p 1
 
 Use the port number that `usbip.exe port` shows, and detach before you stop the tunnel. For other computers, a lost connection can block the device for some minutes.
 
-**Reconnecting.** When you started the device with "Use here", PortRipple connects it again after the network, Alpine or the receiver was away. It keeps trying, at most 10 seconds apart, until you press "Stop". It never takes the device from another computer that uses it now: the connection then ends, and you decide whether to take it back. Both computers need this version. A Linux client reconnects only as root, because attaching a device asks for the password. A device that you attached with the commands above is not reconnected by PortRipple.
+**Reconnecting.** When you started the device with "Use here", PortRipple connects it again after the network, Alpine or the receiver was away, as described [above](#when-a-connection-breaks). A Linux client reconnects only as root, because attaching a device asks for the password. A device that you attached with the commands above is not reconnected by PortRipple.
 
 ## Validation
 
@@ -380,7 +399,7 @@ The new configuration commands preview by default. Add `--apply` after reviewing
 
 On Windows, JSON output holds only ASCII and other output follows the console code page.
 
-`mcp` uses stdio. The `portripple_` tools list and share devices, prepare USB devices, create and join pairings, connect, and switch who uses a device. They are read-only or preview-only by default. Only on a trusted local agent, start `mcp --allow-write` and require user approval before passing `confirm: true`. Connections opened by a tool end with the MCP server. Keep driver installation, PIN entry and touch under local control.
+`mcp` uses stdio. The `portripple_` tools list and share devices, prepare USB devices, create, list, join and end pairings, connect, and switch who uses a device. They are read-only or preview-only by default. Only on a trusted local agent, start `mcp --allow-write` and require user approval before passing `confirm: true`. Connections opened by a tool end with the MCP server. A paused security key can only be resumed by a person, in the app or the terminal menu. Keep driver installation, PIN entry and touch under local control.
 
 ## Storage sharing
 
@@ -401,19 +420,27 @@ portripple storage get drop report.pdf ./copy.pdf
 
 Use separate aliases for the read-only volume and the writable folder. The latter accepts new files and folders only. Applications that rename or replace files on save may fail. Windows servers require hard links for uploads.
 
+A shared folder works again after the sharing computer restarts and after its drive was plugged in again. A folder that was deleted and made again must be shared again, and so must another drive at the same path. A folder on a filesystem without birth times must be shared again after each restart. Pausing or removing a folder ends a running upload.
+
+While the app transfers a file, it shows the progress and a **Stop** button. A stopped transfer leaves no half file. `storage get` and `storage put` give up after five minutes without data.
+
 ### Mount a network volume
 
 Finder uses `mount_webdav` on macOS. Ubuntu GNOME Files needs `gio` and the GVfs DAV backend. Windows File Explorer needs the WebClient service enabled and a free drive letter (experimental).
 
 Folder listings are kept for 2 seconds, and large files are read in parts of up to 8 MB. Both computers need 0.3.6 for reading in parts. File names are sent as Unicode, so the code page of a Windows computer does not change them. Linux names that are not Unicode, such as old GBK or Shift-JIS names, are counted in PortRipple but cannot be opened.
 
-Only copy new, non-empty files to a writable volume. Use PortRipple to upload empty files. Existing files cannot be edited, overwritten or deleted. Keep your source copy until you have checked the transfer.
+Only copy new files to a writable volume. Existing files cannot be edited, overwritten or deleted. Programs that save through a temporary file cannot save there. Keep your source copy until you have checked the transfer.
+
+- **macOS:** Files that you copy while the other computer does not answer are sent later. **Other computers** shows how many still wait, and this computer has to stay on until then. Files that the other computer refused go to `~/PortRipple/Not sent` (the name follows the language of the app). A read that waits longer than about 75 seconds ends with an error.
+- **Linux:** A program that uses the folder path does not hear about a failed upload. GNOME Files and `gio copy` wait and show errors.
+- **Windows:** The limit is 50 MB for each file. Use the file window of PortRipple for larger ones, or raise `FileSizeLimitInBytes` of the WebClient service. After an outage of about a minute the copy fails and you can repeat it. File times are not kept. Before this version, new files arrived empty.
 
 Each volume uses WebDAV on the client’s loopback interface. SSH carries the files across the LAN. Eject or disconnect the network volume when finished. On macOS a mounted share returns at the next login and after a crash, and waits for its server if the server is offline. Ejecting it in Finder stops it until the next login. `portripple storage unmount ALIAS` stops it for good.
 
 ### Reconnect a USB drive on Linux
 
-New grants on eligible USB drives record a device fingerprint. For existing grants, verify the physical drive while both shares still work, then run the following on the Linux server.
+New grants on eligible USB drives record a device fingerprint. To add this stricter check to an older grant, verify the physical drive while both shares still work, then run the following on the Linux server.
 
 ```sh
 portripple storage remember archive
