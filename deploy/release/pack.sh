@@ -13,6 +13,11 @@ in=$(cd "$1" && pwd)
 mkdir -p "$2"
 out=$(cd "$2" && pwd)
 runtime=${APPIMAGE_RUNTIME:?}
+# Signing happens in OUT, so a relative path is resolved now.
+key=
+if [ -n "${SIGNING_KEY:-}" ]; then
+  key=$(realpath -e -- "$SIGNING_KEY")
+fi
 repo=$PWD
 export LC_ALL=C
 umask 022
@@ -80,13 +85,13 @@ packages=(PortRipple-Linux-musl-x64.tar.gz PortRipple-macOS-arm64.pkg PortRipple
   PortRipple-Ubuntu-amd64.deb PortRipple-Ubuntu-x64.tar.gz PortRipple-x86_64.AppImage
   PortRipple-Windows-x64-Setup.exe PortRipple-Windows-x64.zip)
 listed=("${packages[@]}")
-if [ -n "${SIGNING_KEY:-}" ]; then
+if [ -n "$key" ]; then
   # update.bin: a 64-byte Ed25519 signature, then the text
   {
     echo "v$version"
     sha256sum "${packages[@]}"
   } > "$work/manifest"
-  openssl pkeyutl -sign -rawin -inkey "$SIGNING_KEY" -in "$work/manifest" -out "$work/signature"
+  openssl pkeyutl -sign -rawin -inkey "$key" -in "$work/manifest" -out "$work/signature"
   { printf '\x30\x2a\x30\x05\x06\x03\x2b\x65\x70\x03\x21\x00'; cat "$repo/src/desktop/release.pub"; } > "$work/public.der"
   openssl pkeyutl -verify -rawin -pubin -keyform DER -inkey "$work/public.der" \
     -sigfile "$work/signature" -in "$work/manifest"

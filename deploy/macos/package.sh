@@ -6,7 +6,12 @@ set -eu
 repo=$PWD
 mkdir -p "$1"
 out=$(cd "$1" && pwd)
-target=${CARGO_TARGET_DIR:-$repo/target}
+target=${CARGO_TARGET_DIR:-target}
+# The menu is built from another folder, so both builds need the whole path.
+case $target in
+  /*) ;;
+  *) target=$repo/$target ;;
+esac
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 CARGO_TARGET_DIR=$target cargo build --release --locked
 (cd deploy/macos && CARGO_TARGET_DIR=$target cargo build --release --locked)
