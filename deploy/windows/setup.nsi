@@ -56,6 +56,13 @@ WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\PortRipple
 WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\PortRipple" "UninstallString" '"$INSTDIR\Uninstall.exe"'
 SectionEnd
 Section "Uninstall"
+; The icon in the notification area ends the program if nothing is in use.
+FindWindow $0 "PortRippleTray"
+IntCmp $0 0 closed
+SendMessage $0 16 0 0 /TIMEOUT=2000
+Sleep 1000
+closed:
+DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "PortRipple"
 Delete "$SMPROGRAMS\PortRipple.lnk"
 Delete "$INSTDIR\*.portripple-old"
 Delete "$INSTDIR\portripple.exe"

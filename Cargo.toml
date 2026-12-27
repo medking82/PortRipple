@@ -12,7 +12,7 @@ path="src/main.rs"
 [features]
 default = ["desktop"]
 visual-tests = ["desktop","dep:image"]
-desktop = ["dep:dav-server","dep:bytes","dep:hyper","dep:hyper-util","dep:rfd","dep:tokio","dep:futures-lite","dep:notify","dep:ksni","dep:eframe", "dep:sys-locale","dep:miniz_oxide","dep:epaint_default_fonts","dep:window-vibrancy","dep:image","dep:url"]
+desktop = ["dep:windows-sys","dep:dav-server","dep:bytes","dep:hyper","dep:hyper-util","dep:rfd","dep:tokio","dep:futures-lite","dep:notify","dep:ksni","dep:eframe", "dep:sys-locale","dep:miniz_oxide","dep:epaint_default_fonts","dep:window-vibrancy","dep:image","dep:url"]
 [dependencies]
 dav-server={version="=0.11.0",default-features=false,optional=true}
 bytes={version="1",optional=true}
@@ -62,6 +62,7 @@ objc2-quartz-core = { version="0.3.2", default-features=false, features=["CALaye
 
 [target.'cfg(target_os="windows")'.dependencies]
 window-vibrancy = {version="0.8.1",optional=true}
+windows-sys = {version="0.61",optional=true,features=["Win32_Graphics_Gdi","Win32_Security","Win32_System_Console","Win32_System_LibraryLoader","Win32_System_Registry","Win32_System_Threading","Win32_UI_Shell","Win32_UI_WindowsAndMessaging"]}
 
 [target.'cfg(target_os="linux")'.dependencies.url]
 version="2.5"
