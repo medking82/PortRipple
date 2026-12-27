@@ -729,6 +729,9 @@ async fn connections(
                             {
                                 std::future::pending::<()>().await;
                             }
+                            if cfg!(windows) && method.as_str() == "PROPFIND" {
+                                return read_only(answer, &bridge, &prefix).await;
+                            }
                             answer
                         })
                         .await
@@ -768,6 +771,76 @@ async fn connections(
             }
         });
     }
+}
+/// Windows writes to its own copy first and does not tell the program that the
+/// other computer refused. It refuses by itself to change or delete a file that
+/// is marked as read-only, so the files that are already there are marked.
+async fn read_only(answer: Response<Body>, bridge: &fs::Bridge, prefix: &str) -> Response<Body> {
+    use hyper::body::Body as _;
+    let (mut head, mut body) = answer.into_parts();
+    let mut list = Vec::new();
+    while let Some(frame) = std::future::poll_fn(|cx| Pin::new(&mut body).poll_frame(cx)).await {
+        let Ok(frame) = frame else {
+            let mut failed = Response::new(Body::empty());
+            *failed.status_mut() = hyper::StatusCode::INTERNAL_SERVER_ERROR;
+            return failed;
+        };
+        if let Ok(data) = frame.into_data() {
+            list.extend_from_slice(&data);
+        }
+    }
+    let list = mark_read_only(&String::from_utf8_lossy(&list), |path| {
+        // A new file is still on its way and has to take its content.
+        path.parse().is_ok_and(|uri| bridge.new_here(&uri, prefix))
+    });
+    head.headers.remove(hyper::header::CONTENT_LENGTH);
+    Response::from_parts(head, Body::from(list))
+}
+/// Adds the read-only bit to each file of a listing, unless `new` names it.
+/// Folders keep their attributes.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn mark_read_only(list: &str, new: impl Fn(&str) -> bool) -> String {
+    const ATTRIBUTES: &str = "<Z:Win32FileAttributes>";
+    list.split_inclusive("</D:response>")
+        .map(|entry| {
+            let href = entry
+                .split_once("<D:href>")
+                .and_then(|(_, rest)| rest.split_once("</D:href>"));
+            if href.is_some_and(|(path, _)| new(&path.replace("&amp;", "&"))) {
+                return entry.to_owned();
+            }
+            // 0x20 is an ordinary file and 0x02 a hidden one. 0x01 is read-only.
+            entry
+                .replace(
+                    &format!("{ATTRIBUTES}00000020<"),
+                    &format!("{ATTRIBUTES}00000021<"),
+                )
+                .replace(
+                    &format!("{ATTRIBUTES}00000022<"),
+                    &format!("{ATTRIBUTES}00000023<"),
+                )
+        })
+        .collect()
+}
+#[cfg(test)]
+#[test]
+fn only_the_files_already_there_are_read_only() {
+    let entry = |name: &str, attributes: &str| {
+        format!(
+            "<D:response><D:href>/t/{name}</D:href><Z:Win32FileAttributes>{attributes}</Z:Win32FileAttributes></D:response>"
+        )
+    };
+    let list = |old: &str, hidden: &str| {
+        [
+            entry("", "00000010"),
+            entry("old", old),
+            entry(".hidden", hidden),
+            entry("new", "00000020"),
+        ]
+        .concat()
+    };
+    let marked = mark_read_only(&list("00000020", "00000022"), |path| path == "/t/new");
+    assert_eq!(marked, list("00000021", "00000023"));
 }
 fn allowed<B>(req: &Request<B>, prefix: &str, port: u16) -> bool {
     let h = req.headers();

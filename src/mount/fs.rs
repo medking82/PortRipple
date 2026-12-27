@@ -955,7 +955,12 @@ mod tests {
         let empty = Listing {
             capacity: None,
             writable: true,
-            entries: vec![],
+            entries: vec![storage::Entry {
+                name: "old".into(),
+                folder: false,
+                bytes: 1,
+                modified: None,
+            }],
             ranges: true,
             unreadable: 0,
         };
@@ -997,6 +1002,25 @@ mod tests {
         assert_eq!(ask("DELETE", "other", ""), or(204, 405));
         assert_eq!(ask("DELETE", "none", ""), or(403, 405));
         assert_eq!(bridge.placeholders("").len(), or(1, 2) as usize);
+        // Windows learns which files it must not change: not the one that
+        // still waits for its content.
+        if cfg!(windows) {
+            let body = r#"<?xml version="1.0"?><D:propfind xmlns:D="DAV:" xmlns:Z="urn:schemas-microsoft-com:"><D:prop><Z:Win32FileAttributes/></D:prop></D:propfind>"#;
+            let attributes = |name: &str| {
+                let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+                let len = body.len();
+                let head = format!("PROPFIND /t/{name} HTTP/1.1\r\nHost: 127.0.0.1:{port}");
+                let request = format!(
+                    "{head}\r\nDepth: 0\r\nConnection: close\r\nContent-Length: {len}\r\n\r\n{body}"
+                );
+                stream.write_all(request.as_bytes()).unwrap();
+                let mut answer = String::new();
+                stream.read_to_string(&mut answer).unwrap();
+                answer
+            };
+            assert!(attributes("old").contains(">00000021<"));
+            assert!(attributes("film").contains(">00000020<"));
+        }
     }
     #[test]
     fn refused_write_takes_its_body_then_fails() {
