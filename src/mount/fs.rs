@@ -109,6 +109,9 @@ const EMPTY_FIRST: bool = cfg!(any(target_os = "macos", windows));
 /// How long a new file can stay empty before it is sent like that. A program
 /// may create a file first and open it again to fill it.
 const EMPTY: Duration = Duration::from_secs(if cfg!(windows) { 10 } else { 120 });
+/// Windows sets the attributes of a file that it copied once more, just after
+/// the file has arrived.
+const JUST_SENT: Duration = Duration::from_secs(5);
 
 /// A new file that the other computer does not have yet.
 #[derive(Clone, Debug)]
@@ -187,6 +190,8 @@ pub(super) struct Bridge {
     pub(super) writable: bool,
     /// New files on macOS. A program can still have one of them open.
     pending: Arc<Mutex<HashMap<String, New>>>,
+    /// New files that have just arrived at the other computer.
+    sent: Arc<Mutex<HashMap<String, Instant>>>,
     notes: Arc<Mutex<Notes>>,
     cache: Cache,
     /// The files that are being read.
@@ -230,6 +235,7 @@ impl Bridge {
             host,
             writable,
             pending: Default::default(),
+            sent: Default::default(),
             notes: Default::default(),
             cache: Default::default(),
             open: Default::default(),
@@ -327,6 +333,15 @@ impl Bridge {
     pub(super) fn new_here(&self, uri: &hyper::Uri, prefix: &str) -> bool {
         name(uri, prefix).is_some_and(|name| locked(&self.pending).contains_key(&name))
     }
+    /// Whether a program here still makes this file, or finished a moment ago.
+    pub(super) fn made_here(&self, uri: &hyper::Uri, prefix: &str) -> bool {
+        name(uri, prefix).is_some_and(|name| {
+            locked(&self.pending).contains_key(&name)
+                || locked(&self.sent)
+                    .get(&name)
+                    .is_some_and(|time| time.elapsed() < JUST_SENT)
+        })
+    }
     /// Sends a new file that stays empty.
     async fn settle(self, name: String) {
         let new = || locked(&self.pending).get(&name).cloned();
@@ -375,6 +390,9 @@ impl Bridge {
             self.changed(name).await;
             if result.is_ok() {
                 locked(&self.pending).remove(name);
+                let mut sent = locked(&self.sent);
+                sent.retain(|_, time| time.elapsed() < JUST_SENT);
+                sent.insert(name.to_owned(), Instant::now());
             }
             result.map_err(|e| failed(&e, FsError::Forbidden))
         }
@@ -1002,6 +1020,19 @@ mod tests {
         assert_eq!(ask("DELETE", "other", ""), or(204, 405));
         assert_eq!(ask("DELETE", "none", ""), or(403, 405));
         assert_eq!(bridge.placeholders("").len(), or(1, 2) as usize);
+        // Windows may not take the read-only bit away from a file that is
+        // already there. New files and the times of old ones still pass.
+        if cfg!(windows) {
+            let attributes = times.replace(
+                "<Z:Win32LastModifiedTime>Fri, 25 Dec 2026 05:00:00 GMT</Z:Win32LastModifiedTime>",
+                "<Z:Win32FileAttributes>00000020</Z:Win32FileAttributes>",
+            );
+            assert_eq!(ask("PROPPATCH", "old", &attributes), 403);
+            // "film" is locked above.
+            assert_eq!(ask("PUT", "fresh", ""), 201);
+            assert_eq!(ask("PROPPATCH", "fresh", &attributes), 207);
+            assert_ne!(ask("PROPPATCH", "old", times), 403);
+        }
         // Windows learns which files it must not change: not the one that
         // still waits for its content.
         if cfg!(windows) {
