@@ -66,7 +66,7 @@ fn launch(host: &str) -> io::Result<String> {
     {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x08000000);
-        keep_output();
+        detach(&mut cmd);
     }
     let mut child = cmd
         .args(["storage", "mount-worker", host])
@@ -87,23 +87,29 @@ fn launch(host: &str) -> io::Result<String> {
         ))
     }
 }
-/// Windows gives a child every handle that may be inherited, also those it
-/// does not use. A worker holding the output of this command would keep its
-/// reader waiting until the share is unmounted.
+/// Prepares a program that goes on after this command ends, the worker or the
+/// file manager. If it held the output of this command, a reader would wait
+/// until that program ends too.
 #[cfg(windows)]
-fn keep_output() {
+fn detach(cmd: &mut std::process::Command) {
+    use std::process::Stdio;
     #[link(name = "kernel32")]
     unsafe extern "system" {
         fn GetStdHandle(which: u32) -> *mut core::ffi::c_void;
         fn SetHandleInformation(handle: *mut core::ffi::c_void, mask: u32, flags: u32) -> i32;
     }
     const INHERIT: u32 = 1;
-    // Input, output and error.
+    // Windows gives a child every handle that may be inherited, also those it
+    // does not use. Input, output and error.
     for which in [-10i32, -11, -12] {
         // SAFETY: plain numbers and a handle of this process. A missing handle
         // makes the second call fail, which changes nothing.
         unsafe { SetHandleInformation(GetStdHandle(which as u32), INHERIT, 0) };
     }
+    // And a command takes from this process what it does not name.
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
 }
 #[cfg(not(target_os = "macos"))]
 fn record(host: &str) -> io::Result<std::path::PathBuf> {
@@ -903,25 +909,21 @@ fn the_last_message_of_a_long_log_is_shown() {
 }
 
 /// A process that leaves another one running, as `storage mount` leaves its
-/// worker, must not leave its reader waiting.
+/// worker and the file manager, must not leave its reader waiting.
 #[cfg(all(test, windows))]
 #[test]
 #[allow(clippy::zombie_processes)] // Leaving the other process is the point.
-fn a_worker_does_not_hold_the_output() {
-    use std::process::{Command, Stdio};
-    const ROLE: &str = "PORTRIPPLE_TEST_LEAVES_A_WORKER";
-    const NAME: &str = "mount::a_worker_does_not_hold_the_output";
+fn a_program_left_running_does_not_hold_the_output() {
+    use std::process::Command;
+    const ROLE: &str = "PORTRIPPLE_TEST_LEAVES_A_PROGRAM";
+    const NAME: &str = "mount::a_program_left_running_does_not_hold_the_output";
     if let Ok(role) = std::env::var(ROLE) {
-        if role == "kept" {
-            keep_output();
+        let mut ping = Command::new("ping.exe");
+        ping.args(["-n", "20", "127.0.0.1"]);
+        if role == "detached" {
+            detach(&mut ping);
         }
-        Command::new("ping.exe")
-            .args(["-n", "20", "127.0.0.1"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
+        ping.spawn().unwrap();
         return;
     }
     let read = |role| {
@@ -936,7 +938,7 @@ fn a_worker_does_not_hold_the_output() {
         began.elapsed()
     };
     let limit = Duration::from_secs(10);
-    // Without the call the reader waits for the other process to end.
+    // Without the call the reader waits for the other program to end.
     assert!(read("plain") >= limit);
-    assert!(read("kept") < limit);
+    assert!(read("detached") < limit);
 }

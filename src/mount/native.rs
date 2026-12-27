@@ -269,9 +269,9 @@ pub fn attach(_: &str, url: &str, _: bool) -> io::Result<String> {
 }
 #[cfg(windows)]
 pub fn reveal(drive: &str) {
-    let _ = Command::new("explorer.exe")
-        .arg(format!("{drive}\\"))
-        .spawn();
+    let mut explorer = Command::new("explorer.exe");
+    super::detach(&mut explorer);
+    let _ = explorer.arg(format!("{drive}\\")).spawn();
 }
 #[cfg(windows)]
 pub fn unmount(drive: &str) -> io::Result<()> {
