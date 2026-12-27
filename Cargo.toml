@@ -49,6 +49,12 @@ panic = "abort"
 # Hashing runs over every transferred byte.
 [profile.release.package.sha2]
 opt-level = 3
+# Line numbers for our own code are enough for backtraces. Full debug information makes the program
+# four times larger. For a debugger: cargo build --config 'profile.dev.debug="full"'
+[profile.dev]
+debug = "line-tables-only"
+[profile.dev.package."*"]
+debug = false
 [build-dependencies]
 epaint_default_fonts = { version="0.38", features=["monochrome_emoji_fonts"] }
 miniz_oxide = "0.8"
