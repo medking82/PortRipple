@@ -1,0 +1,9 @@
+Package: portripple
+Version: @VERSION@
+Architecture: amd64
+Section: net
+Priority: optional
+Maintainer: PortRipple contributors <medking82@users.noreply.github.com>
+Depends: libc6 (>= 2.43), libgcc-s1, libgl1, libxkbcommon0, libwayland-client0, libx11-6, openssh-client, libx11-xcb1, libxcb1, libxcursor1, libxi6, libxrender1, libxkbcommon-x11-0, libegl1, libwayland-egl1
+Description: USB sharing over LAN for security keys, printers, storage and USB/IP
+ SSH pairing and virtual device drivers are configured separately.
