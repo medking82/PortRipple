@@ -116,7 +116,9 @@ On a server, run `portripple menu` in a terminal. Choose with the arrow keys and
 
 ## Installation and updates
 
-[Downloads](https://github.com/medking82/PortRipple/releases/latest) include macOS Apple Silicon, Ubuntu 26.04 x64 and Windows x64. On Ubuntu, download PortRipple-x86_64.AppImage, run `chmod +x PortRipple-x86_64.AppImage` and launch it. The AppImage needs FUSE and does not install drivers. Closing the window quits the app. It asks first when you use a device of another computer or a transfer runs. What you share stays available. On Windows and Linux, Appearance has a switch to minimize the window instead.
+[Downloads](https://github.com/medking82/PortRipple/releases/latest) include macOS Apple Silicon, Ubuntu 26.04 x64 and Windows x64. On Ubuntu, download PortRipple-x86_64.AppImage, run `chmod +x PortRipple-x86_64.AppImage` and launch it. The AppImage needs FUSE and does not install drivers. Closing the window quits the app. It asks first when you use a device of another computer or a transfer runs. What you share stays available. On Linux, Appearance has a switch to minimize the window instead.
+
+On Windows, closing the window keeps PortRipple in the notification area. Its menu there opens the window or quits, and Appearance has a switch to quit on close instead. The installed app starts at sign-in without a window, which you can switch off in Appearance.
 
 PortRipple asks GitHub for a new version when it starts and once a day. A blue version number in the sidebar means one is available. Nothing is downloaded until you select it, and Appearance has a switch to turn the check off. Windows Setup and AppImage installations update in place. The macOS package and the Ubuntu `.deb` open the system installer.
 

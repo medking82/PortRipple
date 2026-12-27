@@ -19,6 +19,9 @@ mod pairing;
 mod sharing;
 #[cfg(target_os = "linux")]
 mod tray;
+#[cfg(windows)]
+#[path = "tray_windows.rs"]
+mod tray;
 use crate::{
     fido::Pause,
     lang::{self, Lang, NAMES},
@@ -67,12 +70,18 @@ fn hid_job(job: impl FnOnce() + Send + 'static) {
 enum Closing {
     Quit,
     Minimize,
+    /// Only the icon in the notification area stays.
+    #[cfg(windows)]
+    Hide,
     Ask,
 }
 struct Console {
     live: live::Live,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     tray: Option<tray::Tray>,
+    /// Whether Windows starts PortRipple at sign-in. None where there is no
+    /// such switch.
+    login: Option<bool>,
     #[cfg(target_os = "linux")]
     reopen: bool,
     brand: TextureHandle,
@@ -172,8 +181,9 @@ impl Console {
             growth: 1.,
             lang,
             live: live::Live::new(ctx, &dir),
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", windows))]
             tray: None,
+            login: None,
             #[cfg(target_os = "linux")]
             reopen: false,
             dir,
@@ -296,7 +306,7 @@ impl Console {
                         } else {
                             self.lang = next;
                             self.error.clear();
-                            #[cfg(target_os = "linux")]
+                            #[cfg(any(target_os = "linux", windows))]
                             if let Some(t) = &self.tray {
                                 t.language(next);
                             }
@@ -1018,6 +1028,10 @@ impl Console {
     /// What the close button of the window does.
     fn on_close(&self, busy: bool) -> Closing {
         if self.finish.shrink && cfg!(not(target_os = "macos")) {
+            #[cfg(windows)]
+            if self.tray.as_ref().is_some_and(tray::Tray::added) {
+                return Closing::Hide;
+            }
             Closing::Minimize
         } else if busy {
             Closing::Ask
@@ -1041,8 +1055,33 @@ impl Console {
         #[cfg(target_os = "linux")]
         tray::show(&self.ctx);
         #[cfg(not(target_os = "linux"))]
-        for cmd in [ViewportCommand::Minimized(false), ViewportCommand::Focus] {
+        self.raise();
+    }
+    /// Brings the window back from the notification area or the taskbar.
+    #[cfg(not(target_os = "linux"))]
+    fn raise(&self) {
+        for cmd in [
+            ViewportCommand::Visible(true),
+            ViewportCommand::Minimized(false),
+            ViewportCommand::Focus,
+        ] {
             self.ctx.send_viewport_cmd(cmd);
+        }
+    }
+    #[cfg(windows)]
+    fn tray_news(&mut self) {
+        let Some(asked) = self.tray.as_ref().map(tray::Tray::asked) else {
+            return;
+        };
+        if asked.open || asked.again {
+            self.raise();
+        }
+        // An installer may have replaced this program while it ran.
+        if asked.again {
+            self.update.replaced();
+        }
+        if asked.quit {
+            self.quit();
         }
     }
     /// For buttons that say so. It never minimizes the window instead.
@@ -1472,12 +1511,19 @@ impl eframe::App for Console {
         if self.tray.as_ref().is_some_and(tray::Tray::exiting) {
             self.quit();
         }
+        #[cfg(windows)]
+        self.tray_news();
         if ctx.input(|i| i.viewport().close_requested()) && !self.quitting {
             match self.on_close(connected || working) {
                 Closing::Quit => self.quitting = true,
                 Closing::Minimize => {
                     ctx.send_viewport_cmd(ViewportCommand::CancelClose);
                     ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+                }
+                #[cfg(windows)]
+                Closing::Hide => {
+                    ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+                    ctx.send_viewport_cmd(ViewportCommand::Visible(false));
                 }
                 Closing::Ask => {
                     ctx.send_viewport_cmd(ViewportCommand::CancelClose);
@@ -1734,6 +1780,7 @@ impl Console {
         // Lists scroll by themselves. These pages scroll when they do not fit.
         let need = match self.page {
             Page::Appearance if cfg!(target_os = "macos") => 350.,
+            Page::Appearance if self.login.is_some() => 414.,
             Page::Appearance => 382.,
             Page::Add => 290.,
             Page::Guide => 268.,
@@ -1831,7 +1878,11 @@ const FULL: f32 = 200.;
 const RAIL: f32 = 800.;
 /// Width of the sidebar with icons only. The window buttons of macOS fit in it.
 const ICONS: f32 = 68.;
-pub fn run(path: Option<&Path>) -> io::Result<()> {
+/// `quiet` starts with the icon alone, as at sign-in. Only Windows has that.
+pub fn run(path: Option<&Path>, quiet: bool) -> io::Result<()> {
+    let _ = quiet;
+    #[cfg(windows)]
+    tray::leave_console();
     let dir = match path {
         Some(p) => p.to_path_buf(),
         None => crate::profile::default_dir()?,
@@ -1860,6 +1911,29 @@ pub fn run(path: Option<&Path>) -> io::Result<()> {
         Some(s)
     } else {
         None
+    };
+    #[cfg(windows)]
+    let instance = if path.is_none() {
+        let Some(instance) = tray::primary(quiet)? else {
+            return Ok(());
+        };
+        Some(instance)
+    } else {
+        None
+    };
+    #[cfg(windows)]
+    let icon = {
+        if path.is_none()
+            && let Err(e) = tray::login::install_default(&dir)
+        {
+            crate::eprint!("PortRipple start at sign-in: {e}");
+        }
+        let icon = tray::Tray::start(Lang::load(&dir), path.is_none());
+        // Nothing to show yet, so no window is made until it is asked for.
+        if quiet && icon.as_ref().is_some_and(|icon| !icon.wait()) {
+            return Ok(());
+        }
+        icon
     };
     let size = SIZE;
     #[cfg(feature = "visual-tests")]
@@ -1895,12 +1969,29 @@ pub fn run(path: Option<&Path>) -> io::Result<()> {
         tray::run(opts, dir, socket)?;
         return update::relaunch(path);
     }
+    #[cfg(windows)]
+    let only = path.is_none();
     eframe::run_native(
         "PortRipple",
         opts,
-        Box::new(move |cc| Ok(Box::new(Console::new(&cc.egui_ctx, dir)))),
+        Box::new(move |cc| {
+            #[cfg_attr(not(windows), allow(unused_mut))]
+            let mut app = Console::new(&cc.egui_ctx, dir);
+            #[cfg(windows)]
+            {
+                if let Some(icon) = icon {
+                    icon.watch(&cc.egui_ctx);
+                    app.tray = Some(icon);
+                }
+                app.login = only.then(tray::login::enabled);
+            }
+            Ok(Box::new(app))
+        }),
     )
     .map_err(|e| io::Error::other(e.to_string()))?;
+    // The new version must not find this one.
+    #[cfg(windows)]
+    drop(instance);
     update::relaunch(path)
 }
 
@@ -2585,6 +2676,7 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let mut app = Console::new(&Context::default(), t.path().into());
         app.lang = Lang(2);
+        app.finish.shrink = false;
         assert_eq!(app.on_close(false), Closing::Quit);
         assert_eq!(app.on_close(true), Closing::Ask);
         let c = pos2(990., 690.) / 2.;

@@ -424,9 +424,12 @@ fn run(args: &[&str]) -> io::Result<()> {
             menu::run()
         }
         #[cfg(feature = "desktop")]
-        [] | ["gui"] => desktop::run(None),
+        [] | ["gui"] => desktop::run(None, false),
+        // The entry that starts PortRipple at sign-in.
+        #[cfg(all(feature = "desktop", windows))]
+        ["gui", "--background"] => desktop::run(None, true),
         #[cfg(feature = "desktop")]
-        ["gui", d] => desktop::run(Some(Path::new(d))),
+        ["gui", d] => desktop::run(Some(Path::new(d)), false),
         #[cfg(target_os = "macos")]
         ["native", d] => mac::run(Some(Path::new(d))),
         ["devices"] => shares::inventory(),

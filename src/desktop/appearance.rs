@@ -14,7 +14,8 @@ pub struct Finish {
     pub opacity: u8,
     /// Look for updates at the start and once a day.
     pub check: bool,
-    /// Closing the window minimizes it. macOS has no such option.
+    /// Closing the window keeps PortRipple running: in the notification area
+    /// on Windows, minimized on Linux. macOS has no such option.
     pub shrink: bool,
 }
 impl Default for Finish {
@@ -27,7 +28,8 @@ impl Default for Finish {
             liquid: true,
             opacity: 70,
             check: true,
-            shrink: false,
+            // Windows users expect the close button to leave the icon.
+            shrink: cfg!(windows),
         }
     }
 }
@@ -36,6 +38,10 @@ impl Finish {
         let data = fs::read_to_string(dir.join("appearance")).unwrap_or_default();
         let mut fields = data.split_whitespace();
         let source = fields.next();
+        let liquid = fields.next() != Some("frost");
+        let opacity = fields.next().and_then(|v| v.parse().ok());
+        let check = fields.next() != Some("manual");
+        let close = fields.next();
         Self {
             // Up to 0.4.7 every change of a setting saved "aurora", the name of
             // the former picture. So it does not say that the user chose it.
@@ -45,20 +51,22 @@ impl Finish {
             },
             #[cfg(target_os = "linux")]
             live: source == Some("live"),
-            liquid: fields.next() != Some("frost"),
-            opacity: fields
-                .next()
-                .and_then(|v| v.parse().ok())
-                .unwrap_or(70u8)
-                .clamp(45, 95),
-            check: fields.next() != Some("manual"),
-            shrink: fields.next() == Some("shrink"),
+            liquid,
+            opacity: opacity.unwrap_or(70u8).clamp(45, 95),
+            check,
+            shrink: close == Some("shrink") || (cfg!(windows) && close != Some("quit")),
         }
     }
     fn save(self, dir: &Path) -> std::io::Result<()> {
         let source = if self.desktop { "desktop" } else { "ripple" };
         #[cfg(target_os = "linux")]
         let source = if self.live { "live" } else { source };
+        // Windows has to say both, because its default is the other one.
+        let close = match self.shrink {
+            true => " shrink",
+            false if cfg!(windows) => " quit",
+            false => "",
+        };
         fs::write(
             dir.join("appearance"),
             format!(
@@ -66,12 +74,12 @@ impl Finish {
                 source,
                 if self.liquid { "liquid" } else { "frost" },
                 self.opacity,
-                match (self.check, self.shrink) {
-                    (true, false) => "",
-                    (true, true) => " auto",
+                match (self.check, close.is_empty()) {
+                    (true, true) => "",
+                    (true, false) => " auto",
                     (false, _) => " manual",
                 },
-                if self.shrink { " shrink" } else { "" }
+                close
             ),
         )
     }
@@ -203,6 +211,15 @@ impl Console {
         self.finish.desktop = false;
         self.error = lang::UNAVAILABLE[self.lang.0].into();
         let _ = self.finish.save(&self.dir);
+    }
+    fn set_login(&mut self, on: bool) {
+        #[cfg(windows)]
+        match super::tray::login::set(&self.dir, on) {
+            Ok(()) => self.login = Some(super::tray::login::enabled()),
+            Err(e) => self.error = e.to_string(),
+        }
+        #[cfg(not(windows))]
+        let _ = on;
     }
     pub fn appearance(&mut self, ui: &mut Ui, a: Rect) {
         let i = self.lang.0;
@@ -343,7 +360,11 @@ impl Console {
             self.finish.check ^= true;
         }
         if cfg!(not(target_os = "macos")) {
-            let name = lang::SHRINK[i];
+            let name = if cfg!(windows) {
+                lang::TRAY[i]
+            } else {
+                lang::SHRINK[i]
+            };
             let row = row.translate(vec2(0., 32.));
             label(&p, x, row.center().y, name, 14., INK);
             if switch(
@@ -354,6 +375,15 @@ impl Console {
                 self.finish.shrink,
             ) {
                 self.finish.shrink ^= true;
+            }
+        }
+        if let Some(on) = self.login {
+            let name = lang::LOGIN[i];
+            let row = row.translate(vec2(0., 64.));
+            label(&p, x, row.center().y, name, 14., INK);
+            let at = r(row.right() - 46., row.top() + 1., 46., 26.);
+            if switch(ui, at, "login", name, on) {
+                self.set_login(!on);
             }
         }
         if before != self.finish {
@@ -389,6 +419,9 @@ fn preference_round_trip() {
         (f.desktop, f.liquid, f.opacity, f.check)
     };
     let mac = cfg!(target_os = "macos");
+    // Without a choice, Windows keeps the icon and others quit.
+    fs::write(d.join("appearance"), "ripple liquid 70\n").unwrap();
+    assert_eq!(Finish::load(&d).shrink, cfg!(windows));
     assert_eq!(shown("aurora frost 62 manual\n"), (mac, false, 62, false));
     assert_eq!(shown("ripple liquid 70\n"), (false, true, 70, true));
     assert_eq!(shown("desktop liquid 45\n"), (true, true, 45, true));

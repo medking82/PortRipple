@@ -324,6 +324,19 @@ impl Update {
             *last = now;
         }
     }
+    /// Somebody started PortRipple again. If the file of this program has
+    /// changed since it started, an installer has put another version there.
+    #[cfg(windows)]
+    pub fn replaced(&mut self) {
+        if let Some((path, first, _)) = &self.program
+            && let now = stamp(path)
+            && now.is_some()
+            && now != *first
+            && self.job.is_none()
+        {
+            self.state = State::Ready;
+        }
+    }
     /// Starts the new version after the window has closed.
     pub fn relaunch(&self, dir: &Path, links: Vec<String>) {
         *RESTART.lock().unwrap() = Some((dir.into(), links));
@@ -490,8 +503,12 @@ pub fn relaunch(dir: Option<&Path>) -> io::Result<()> {
     // The same process continues, so a system service keeps track of it.
     #[cfg(unix)]
     return Err(std::os::unix::process::CommandExt::exec(&mut run));
+    // Without this, a console window would open for the new one.
     #[cfg(windows)]
-    run.spawn().map(drop)
+    {
+        use std::os::windows::process::CommandExt;
+        run.creation_flags(0x08000000).spawn().map(drop)
+    }
 }
 pub(crate) fn agent_update(apply: bool) -> std::io::Result<serde_json::Value> {
     use serde_json::json;

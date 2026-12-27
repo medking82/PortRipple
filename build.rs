@@ -14,8 +14,15 @@ fn main() {
         pack(script, &std::fs::read(file).unwrap());
     }
     languages(std::path::Path::new(&out));
-    // Rust links this target with LLD. Compact relocations need glibc 2.36.
     let var = |name: &str| std::env::var(name).unwrap_or_default();
+    if var("CARGO_CFG_TARGET_OS") == "windows" && var("CARGO_CFG_TARGET_ENV") == "msvc" {
+        let dir = var("CARGO_MANIFEST_DIR");
+        let manifest = format!("{dir}/deploy/windows/portripple.manifest");
+        println!("cargo:rerun-if-changed={manifest}");
+        println!("cargo:rustc-link-arg-bins=/MANIFEST:EMBED");
+        println!("cargo:rustc-link-arg-bins=/MANIFESTINPUT:{manifest}");
+    }
+    // Rust links this target with LLD. Compact relocations need glibc 2.36.
     if var("PROFILE") == "release" && var("TARGET") == "x86_64-unknown-linux-gnu" {
         println!("cargo:rustc-link-arg-bins=-Wl,-z,pack-relative-relocs,--icf=all");
         let dir = var("CARGO_MANIFEST_DIR");

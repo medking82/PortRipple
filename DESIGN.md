@@ -5,7 +5,7 @@ Read this before you change the window, its texts or a menu. The look below is s
 ## Scope
 
 - The desktop window for macOS, Linux and Windows: `src/desktop`, drawn with egui.
-- Its texts: `src/desktop/lang`. The Linux tray: `src/desktop/tray.rs`. The menu bar helper of macOS: `deploy/macos/menu.rs`.
+- Its texts: `src/desktop/lang`. The Linux tray: `src/desktop/tray.rs`. The Windows tray: `src/desktop/tray_windows.rs`. The menu bar helper of macOS: `deploy/macos/menu.rs`.
 - Not covered: the terminal menu (`src/menu.rs`), which shares the texts, and the separate AppKit window that `portripple native DIR` opens (`src/mac.rs`).
 
 ## What must be seen first
@@ -78,7 +78,8 @@ Put a new shared colour into `paint.rs` with a comment that says what it is for.
 
 ## Tray and menu bar
 
-- The tray offers Open and Quit. Above them it shows a security key from another computer when there is one. Quit asks first when something is in use.
+- Windows (`src/desktop/tray_windows.rs`) offers Open and Quit, and a left click opens the window. Closing the window hides it behind the icon. The start at sign-in shows the icon alone and makes no window until Open. A second start shows the running window.
+- The Linux tray offers Open and Quit. Above them it shows a security key from another computer when there is one. Quit asks first when something is in use.
 - The macOS helper has only Open and Quit. Its icon `assets/PortRipple-mono.png` is a template, which macOS colours itself. It reads the language when it starts, so the window restarts it after a change.
 
 ## Accessibility
