@@ -1,6 +1,6 @@
 //! Connections that an app keeps open, with stand-ins for the other programs.
 #![cfg(all(unix, feature = "desktop"))]
-mod common;
+use crate::common;
 use serde_json::{Value, json};
 use std::{
     fs,

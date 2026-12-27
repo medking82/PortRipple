@@ -245,7 +245,7 @@ usbip port
 `cargo clippy --locked --all-targets -- -D warnings`와 `cargo test --locked`를 실행합니다. 아래 테스트는 선택 사항입니다. 사용하지 않는 실제 키에 INIT와 GetInfo만 보내고, 첫 세션을 연결한 채 두 번째 세션을 엽니다.
 
 ```sh
-PORTRIPPLE_TEST_VID=1050 PORTRIPPLE_TEST_PID=0406 cargo test --locked --test discovery -- --ignored
+PORTRIPPLE_TEST_VID=1050 PORTRIPPLE_TEST_PID=0406 cargo test --locked --test integration discovery -- --ignored
 ```
 
 지금까지 macOS와 Ubuntu 빌드, Mac에 꽂은 실제 키, SSH를 통한 동시 IPP 속성 조회 두 건, USB/IP 프로토콜 테스트 데이터를 확인했습니다. 실제 용지 인쇄, 실제 장치의 USB/IP 가져오기, 이 독립 버전을 통한 브라우저 로그인은 실제 하드웨어에서 검증해야 합니다. 이 독립 프로젝트에는 개인 배포 스크립트, 계정 설정, 타사 USB 서버 프로그램이 들어 있지 않습니다.

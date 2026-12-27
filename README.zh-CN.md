@@ -373,7 +373,7 @@ usbip.exe detach -p 1
 运行 `cargo clippy --locked --all-targets -- -D warnings` 和 `cargo test --locked`。下面的可选测试需要一把空闲的实体密钥，只发送 INIT 和 GetInfo，并在第一个会话保持连接时打开第二个会话。
 
 ```sh
-PORTRIPPLE_TEST_VID=1050 PORTRIPPLE_TEST_PID=0406 cargo test --locked --test discovery -- --ignored
+PORTRIPPLE_TEST_VID=1050 PORTRIPPLE_TEST_PID=0406 cargo test --locked --test integration discovery -- --ignored
 ```
 
 本机检查包括 macOS 和 Ubuntu 编译、一把接在 Mac 上的实体密钥、两个经 SSH 并发的 IPP 属性查询，以及 USB/IP 协议测试数据。实际打印、实体设备的 USB/IP 导入，以及用这个独立版本完成的浏览器登录，仍需在真实硬件上验证。这个独立项目不包含私人部署脚本、账号设置或第三方 USB 服务程序。

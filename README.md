@@ -357,7 +357,7 @@ Use the port number that `usbip.exe port` shows, and detach before you stop the 
 Run `cargo clippy --locked --all-targets -- -D warnings` and `cargo test --locked`. The optional test below uses an idle physical key and sends only INIT and GetInfo. It opens a second session while the first remains connected.
 
 ```sh
-PORTRIPPLE_TEST_VID=1050 PORTRIPPLE_TEST_PID=0406 cargo test --locked --test discovery -- --ignored
+PORTRIPPLE_TEST_VID=1050 PORTRIPPLE_TEST_PID=0406 cargo test --locked --test integration discovery -- --ignored
 ```
 
 Local checks covered macOS and Ubuntu builds, a Mac physical key, two concurrent IPP attribute queries over SSH and USB/IP protocol fixtures. Printing paper, physical USB/IP import and end-to-end browser login through this standalone release require hardware validation. This independent project includes no private deployment scripts, account settings or third-party USB server binaries.

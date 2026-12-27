@@ -1,7 +1,6 @@
 //! Two computers use one USB/IP device in turn, with a stand-in for usbipd.
 #![cfg(unix)]
-mod common;
-use common::{IMPORT, usbipd, usbipd_sending};
+use crate::common::{IMPORT, usbipd, usbipd_sending};
 use std::{
     fs,
     io::{Read, Write},
