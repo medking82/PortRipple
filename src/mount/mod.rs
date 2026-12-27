@@ -66,6 +66,7 @@ fn launch(host: &str) -> io::Result<String> {
     {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x08000000);
+        keep_output();
     }
     let mut child = cmd
         .args(["storage", "mount-worker", host])
@@ -84,6 +85,24 @@ fn launch(host: &str) -> io::Result<String> {
         Err(io::Error::other(
             "Cannot mount share. Check SSH pairing and the system WebDAV client.",
         ))
+    }
+}
+/// Windows gives a child every handle that may be inherited, also those it
+/// does not use. A worker holding the output of this command would keep its
+/// reader waiting until the share is unmounted.
+#[cfg(windows)]
+fn keep_output() {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetStdHandle(which: u32) -> *mut core::ffi::c_void;
+        fn SetHandleInformation(handle: *mut core::ffi::c_void, mask: u32, flags: u32) -> i32;
+    }
+    const INHERIT: u32 = 1;
+    // Input, output and error.
+    for which in [-10i32, -11, -12] {
+        // SAFETY: plain numbers and a handle of this process. A missing handle
+        // makes the second call fail, which changes nothing.
+        unsafe { SetHandleInformation(GetStdHandle(which as u32), INHERIT, 0) };
     }
 }
 #[cfg(not(target_os = "macos"))]
@@ -881,4 +900,43 @@ fn the_last_message_of_a_long_log_is_shown() {
         std::fs::write(&log, format!("{old}{end}")).unwrap();
         assert_eq!(agent::last_line(&log).unwrap(), last);
     }
+}
+
+/// A process that leaves another one running, as `storage mount` leaves its
+/// worker, must not leave its reader waiting.
+#[cfg(all(test, windows))]
+#[test]
+#[allow(clippy::zombie_processes)] // Leaving the other process is the point.
+fn a_worker_does_not_hold_the_output() {
+    use std::process::{Command, Stdio};
+    const ROLE: &str = "PORTRIPPLE_TEST_LEAVES_A_WORKER";
+    const NAME: &str = "mount::a_worker_does_not_hold_the_output";
+    if let Ok(role) = std::env::var(ROLE) {
+        if role == "kept" {
+            keep_output();
+        }
+        Command::new("ping.exe")
+            .args(["-n", "20", "127.0.0.1"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        return;
+    }
+    let read = |role| {
+        let began = Instant::now();
+        let out = Command::new(std::env::current_exe().unwrap())
+            .args([NAME, "--exact"])
+            .env(ROLE, role)
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        assert!(String::from_utf8_lossy(&out.stdout).contains("1 passed"));
+        began.elapsed()
+    };
+    let limit = Duration::from_secs(10);
+    // Without the call the reader waits for the other process to end.
+    assert!(read("plain") >= limit);
+    assert!(read("kept") < limit);
 }
