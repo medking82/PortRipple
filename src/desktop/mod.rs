@@ -1921,6 +1921,9 @@ pub fn run(path: Option<&Path>, quiet: bool) -> io::Result<()> {
     } else {
         None
     };
+    // Taken before the wait, during which an installer can replace the program.
+    #[cfg(windows)]
+    let update = update::Update::new();
     #[cfg(windows)]
     let icon = {
         if path.is_none()
@@ -1984,6 +1987,8 @@ pub fn run(path: Option<&Path>, quiet: bool) -> io::Result<()> {
                     app.tray = Some(icon);
                 }
                 app.login = only.then(tray::login::enabled);
+                app.update = update;
+                app.update.replaced();
             }
             Ok(Box::new(app))
         }),
