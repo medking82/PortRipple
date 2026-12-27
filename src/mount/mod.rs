@@ -720,7 +720,27 @@ async fn connections(
                             if method.as_str() == "UNLOCK" {
                                 bridge.closed(req.uri(), &prefix).await;
                             }
-                            let answer = fs::RANGE.scope(range, handler.handle(req)).await;
+                            let answer = if cfg!(windows) && method.as_str() == "PROPPATCH" {
+                                let (parts, body) = req.into_parts();
+                                let Some(body) = whole(body).await else {
+                                    return failed();
+                                };
+                                if unprotects(&String::from_utf8_lossy(&body))
+                                    && !bridge.made_here(&parts.uri, &prefix)
+                                {
+                                    return Response::builder()
+                                        .status(403)
+                                        .body(Body::empty())
+                                        .unwrap();
+                                }
+                                let req = Request::from_parts(
+                                    parts,
+                                    Body::from(bytes::Bytes::from(body)),
+                                );
+                                fs::RANGE.scope(range, handler.handle(req)).await
+                            } else {
+                                fs::RANGE.scope(range, handler.handle(req)).await
+                            };
                             // macOS asks for a range while a program reads the
                             // file, and takes an error for the end of the file.
                             if cfg!(target_os = "macos")
@@ -728,6 +748,9 @@ async fn connections(
                                 && !answer.status().is_success()
                             {
                                 std::future::pending::<()>().await;
+                            }
+                            if cfg!(windows) && method.as_str() == "PROPFIND" {
+                                return read_only(answer, &bridge, &prefix).await;
                             }
                             answer
                         })
@@ -768,6 +791,120 @@ async fn connections(
             }
         });
     }
+}
+/// Windows writes to its own copy first and does not tell the program that the
+/// other computer refused. It refuses by itself to change or delete a file that
+/// is marked as read-only, so the files that are already there are marked.
+async fn read_only(answer: Response<Body>, bridge: &fs::Bridge, prefix: &str) -> Response<Body> {
+    let (mut head, body) = answer.into_parts();
+    let Some(list) = whole(body).await else {
+        return failed();
+    };
+    let list = mark_read_only(&String::from_utf8_lossy(&list), |path| {
+        // A new file is still on its way and has to take its content.
+        path.parse().is_ok_and(|uri| bridge.new_here(&uri, prefix))
+    });
+    head.headers.remove(hyper::header::CONTENT_LENGTH);
+    Response::from_parts(head, Body::from(list))
+}
+fn failed() -> Response<Body> {
+    let mut response = Response::new(Body::empty());
+    *response.status_mut() = hyper::StatusCode::INTERNAL_SERVER_ERROR;
+    response
+}
+async fn whole<B>(mut body: B) -> Option<Vec<u8>>
+where
+    B: hyper::body::Body + Unpin,
+{
+    use bytes::Buf;
+    let mut all = Vec::new();
+    while let Some(frame) = std::future::poll_fn(|cx| Pin::new(&mut body).poll_frame(cx)).await {
+        if let Ok(data) = frame.ok()?.into_data() {
+            let mut data = data;
+            while data.has_remaining() {
+                let part = data.chunk();
+                all.extend_from_slice(part);
+                let len = part.len();
+                data.advance(len);
+            }
+        }
+    }
+    Some(all)
+}
+/// Whether a change of attributes takes the read-only bit away from a file, and
+/// does nothing else. Windows does that just before it replaces or deletes a
+/// read-only file, and then does not tell that the other computer refused.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn unprotects(change: &str) -> bool {
+    // A copy sends the times of the file along.
+    !change.contains("Time>")
+        && change
+            .split_once("<Z:Win32FileAttributes>")
+            .and_then(|(_, rest)| rest.split_once('<'))
+            .and_then(|(value, _)| u32::from_str_radix(value, 16).ok())
+            // Neither read-only nor a folder.
+            .is_some_and(|attributes| attributes & 0x11 == 0)
+}
+#[cfg(test)]
+#[test]
+fn only_a_change_that_unprotects_a_file_is_told_apart() {
+    let change = |properties: &str| format!("<D:prop>{properties}</D:prop>");
+    let attributes = |value| format!("<Z:Win32FileAttributes>{value}</Z:Win32FileAttributes>");
+    let time = "<Z:Win32LastModifiedTime>x</Z:Win32LastModifiedTime>";
+    assert!(unprotects(&change(&attributes("00000020"))));
+    assert!(!unprotects(&change(&attributes("00000021"))));
+    assert!(!unprotects(&change(&attributes("00000010"))));
+    assert!(!unprotects(&change(&format!(
+        "{time}{}",
+        attributes("00000020")
+    ))));
+    assert!(!unprotects(&change(time)));
+}
+/// Adds the read-only bit to each file of a listing, unless `new` names it.
+/// Folders keep their attributes.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn mark_read_only(list: &str, new: impl Fn(&str) -> bool) -> String {
+    const ATTRIBUTES: &str = "<Z:Win32FileAttributes>";
+    list.split_inclusive("</D:response>")
+        .map(|entry| {
+            let href = entry
+                .split_once("<D:href>")
+                .and_then(|(_, rest)| rest.split_once("</D:href>"));
+            if href.is_some_and(|(path, _)| new(&path.replace("&amp;", "&"))) {
+                return entry.to_owned();
+            }
+            // 0x20 is an ordinary file and 0x02 a hidden one. 0x01 is read-only.
+            entry
+                .replace(
+                    &format!("{ATTRIBUTES}00000020<"),
+                    &format!("{ATTRIBUTES}00000021<"),
+                )
+                .replace(
+                    &format!("{ATTRIBUTES}00000022<"),
+                    &format!("{ATTRIBUTES}00000023<"),
+                )
+        })
+        .collect()
+}
+#[cfg(test)]
+#[test]
+fn only_the_files_already_there_are_read_only() {
+    let entry = |name: &str, attributes: &str| {
+        format!(
+            "<D:response><D:href>/t/{name}</D:href><Z:Win32FileAttributes>{attributes}</Z:Win32FileAttributes></D:response>"
+        )
+    };
+    let list = |old: &str, hidden: &str| {
+        [
+            entry("", "00000010"),
+            entry("old", old),
+            entry(".hidden", hidden),
+            entry("new", "00000020"),
+        ]
+        .concat()
+    };
+    let marked = mark_read_only(&list("00000020", "00000022"), |path| path == "/t/new");
+    assert_eq!(marked, list("00000021", "00000023"));
 }
 fn allowed<B>(req: &Request<B>, prefix: &str, port: u16) -> bool {
     let h = req.headers();
