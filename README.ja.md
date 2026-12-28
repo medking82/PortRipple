@@ -2,7 +2,7 @@
 
 # PortRipple
 
-[English](README.md) · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [MIT](LICENSE)
+[English](README.md) · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [GPL-3.0](LICENSE)
 
 macOS、Linux、Windows を使い分けていると、同じセキュリティキーや USB メモリーを何度も差し替えることになります。手間がかかり、抜き差しのたびにポートも傷みます。PortRipple なら機器は挿したまま、ほかのパソコンから LAN 経由で使えます。
 
@@ -338,3 +338,7 @@ portripple storage remember drop
 ```
 
 同じドライブを元のパスにマウントすると、USB シリアル番号、ファイルシステムの UUID、フォルダーの識別情報を照合し、一致すれば元の権限で利用できます。識別情報が不足している場合や照合に失敗した場合は、実機を確認して対象の共有を作り直してください。一時停止中の共有は自動で再開しません。必要に応じてクライアント側でも再マウントしてください。
+
+## ライセンス
+
+Copyright (C) 2026 PortRipple contributors。PortRipple は [GNU General Public License](LICENSE) バージョン 3 またはそれ以降の条件で配布するフリーソフトウェアです。無保証です。0.5.4 以前のバージョンは MIT License で公開されており、引き続きその条件で利用できます。同梱のフォントとライブラリには、それぞれのライセンスが適用されます。

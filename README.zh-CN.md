@@ -2,7 +2,7 @@
 
 # PortRipple
 
-[English](README.md) · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [MIT](LICENSE)
+[English](README.md) · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [GPL-3.0](LICENSE)
 
 同时使用 macOS、Linux 和 Windows 时，常要把同一个安全密钥或 U 盘在几台电脑之间换来换去。这样很麻烦，反复插拔也会磨损接口。有了 PortRipple，设备插着不动，其他电脑通过局域网就能使用。
 
@@ -466,3 +466,7 @@ portripple storage remember drop
 ```
 
 将同一块盘重新挂载到原路径后，PortRipple 会核对 USB 序列号、文件系统 UUID 和目录身份，匹配后沿用原权限。若缺少标识或核对失败，请先确认设备，再重建受影响的共享。已暂停的共享保持暂停。必要时在客户端重新挂载网络卷。
+
+## 许可证
+
+Copyright (C) 2026 PortRipple contributors。PortRipple 是自由软件，按 [GNU 通用公共许可证](LICENSE)第 3 版或更新版本发布，不提供任何担保。0.5.4 及更早版本按 MIT 许可证发布，仍可按该许可证使用。附带的字体和依赖库保留各自的许可证。
