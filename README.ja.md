@@ -245,7 +245,7 @@ usbip port
 `cargo clippy --locked --all-targets -- -D warnings` と `cargo test --locked` を実行します。次のテストは任意です。使っていない実物のキーに INIT と GetInfo だけを送り、最初のセッションを接続したまま 2 つ目を開きます。
 
 ```sh
-PORTRIPPLE_TEST_VID=1050 PORTRIPPLE_TEST_PID=0406 cargo test --locked --test discovery -- --ignored
+PORTRIPPLE_TEST_VID=1050 PORTRIPPLE_TEST_PID=0406 cargo test --locked --test integration discovery -- --ignored
 ```
 
 これまでに確認したのは、macOS と Ubuntu でのビルド、Mac につないだ実物のキー、SSH 経由で同時に行う 2 件の IPP 属性の問い合わせ、USB/IP プロトコルのテストデータです。用紙への印刷、実機での USB/IP インポート、この単体版によるブラウザーでのサインインは、実機での検証が必要です。この独立したプロジェクトには、個人用の配備スクリプト、アカウント設定、第三者の USB サーバーは含まれません。

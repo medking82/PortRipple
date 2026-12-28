@@ -245,7 +245,7 @@ usbip port
 執行 `cargo clippy --locked --all-targets -- -D warnings` 和 `cargo test --locked`。下面的選用測試需要一把閒置的實體金鑰，只傳送 INIT 和 GetInfo，並在第一個工作階段保持連線時開啟第二個。
 
 ```sh
-PORTRIPPLE_TEST_VID=1050 PORTRIPPLE_TEST_PID=0406 cargo test --locked --test discovery -- --ignored
+PORTRIPPLE_TEST_VID=1050 PORTRIPPLE_TEST_PID=0406 cargo test --locked --test integration discovery -- --ignored
 ```
 
 本機檢查包括 macOS 和 Ubuntu 編譯、一把接在 Mac 上的實體金鑰、兩個經 SSH 並行的 IPP 屬性查詢，以及 USB/IP 協定測試資料。實際列印、實體裝置的 USB/IP 匯入，以及用這個獨立版本完成的瀏覽器登入，仍需在真實硬體上驗證。這個獨立專案不包含私人部署指令碼、帳號設定或第三方 USB 伺服器程式。

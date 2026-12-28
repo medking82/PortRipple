@@ -10,7 +10,7 @@ Run the rows that match the diff.
 | Any code | `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked` |
 | Code used without the desktop | `cargo test --locked --no-default-features` |
 | Interface or text | `cargo build --locked --features visual-tests`, then `YS_PREVIEW=<temporary directory>/x.png YS_VIEW=<view> YS_SIZE=1100x760 target/debug/portripple gui <absolute private temporary directory>`. It saves a picture and exits. The views are in `src/desktop/mod.rs` |
-| Security key | `PORTRIPPLE_TEST_VID=<id> PORTRIPPLE_TEST_PID=<id> cargo test --locked --test discovery -- --ignored`. It needs an idle key; ask first |
+| Security key | `PORTRIPPLE_TEST_VID=<id> PORTRIPPLE_TEST_PID=<id> cargo test --locked --test integration discovery -- --ignored`. It needs an idle key; ask first |
 | Packages | macOS: the steps in `.github/workflows/ci.yml`. Linux: `deploy/linux/appimage.sh`. Windows: `deploy/windows/setup.nsi` |
 
 1. Look at the pictures at 1100x760 and 620x700, in Chinese and one long language. The file `language` in `DIR` sets the language; the codes are in `src/desktop/lang/languages.txt`. Some views list the real USB devices of this computer, so do not commit or publish the pictures.

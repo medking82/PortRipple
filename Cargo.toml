@@ -6,9 +6,13 @@ rust-version = "1.95"
 license = "MIT"
 description = "Share local printer, USB/IP and FIDO endpoints over authenticated SSH sessions"
 publish = false
+autotests = false
 [[bin]]
 name="portripple"
 path="src/main.rs"
+[[test]]
+name="integration"
+path="tests/main.rs"
 [features]
 default = ["desktop"]
 visual-tests = ["desktop","dep:image"]
