@@ -2,7 +2,7 @@
 
 # PortRipple
 
-[English](README.md) · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [MIT](LICENSE)
+[English](README.md) · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [GPL-3.0](LICENSE)
 
 同時使用 macOS、Linux 和 Windows 時，常要把同一支安全金鑰或隨身碟在幾台電腦之間換來換去。這樣很麻煩，反覆插拔也會磨損連接埠。有了 PortRipple，裝置插著不動，其他電腦經由區域網路就能使用。
 
@@ -338,3 +338,7 @@ portripple storage remember drop
 ```
 
 將同一顆磁碟重新掛載到原路徑後，PortRipple 會核對 USB 序號、檔案系統 UUID 和資料夾身分，相符後沿用原權限。若缺少識別資訊或核對失敗，請先確認裝置，再重新建立受影響的共享。已暫停的共享維持暫停。必要時在用戶端重新掛載網路磁碟。
+
+## 授權條款
+
+Copyright (C) 2026 PortRipple contributors。PortRipple 是自由軟體，依 [GNU 通用公共授權條款](LICENSE)第 3 版或更新版本發布，不提供任何擔保。0.5.4 及更早版本依 MIT 授權條款發布，仍可依該條款使用。隨附的字型與函式庫保留各自的授權。

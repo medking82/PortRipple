@@ -2,7 +2,7 @@
 
 # PortRipple
 
-[English](README.md) · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [MIT](LICENSE)
+[English](README.md) · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [GPL-3.0](LICENSE)
 
 macOS, Linux, Windows를 함께 쓰다 보면 같은 보안 키나 USB 드라이브를 여러 컴퓨터에 번갈아 꽂게 됩니다. 번거롭고, 자주 꽂고 뺄수록 포트도 닳습니다. PortRipple을 쓰면 장치는 그대로 꽂아 두고 다른 컴퓨터에서 로컬 네트워크로 사용합니다.
 
@@ -338,3 +338,7 @@ portripple storage remember drop
 ```
 
 같은 드라이브를 원래 경로에 다시 마운트하면 USB 일련번호, 파일 시스템 UUID, 폴더 식별 정보를 확인하고 일치할 때 기존 권한을 적용합니다. 식별 정보가 없거나 확인에 실패하면 장치를 확인한 후 해당 공유를 다시 만드세요. 일시 중지된 공유는 그대로 유지됩니다. 필요한 경우 클라이언트에서 네트워크 드라이브를 다시 마운트하세요.
+
+## 라이선스
+
+Copyright (C) 2026 PortRipple contributors. PortRipple은 [GNU General Public License](LICENSE) 버전 3 또는 그 이후 버전에 따라 배포하는 자유 소프트웨어이며, 어떠한 보증도 없습니다. 0.5.4 이하 버전은 MIT License로 공개되었고 계속 그 조건으로 사용할 수 있습니다. 포함된 글꼴과 라이브러리에는 각자의 라이선스가 적용됩니다.

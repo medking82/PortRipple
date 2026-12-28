@@ -2,7 +2,7 @@
 
 # PortRipple
 
-[English](README.md) · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [MIT](LICENSE) · [Security](SECURITY.md)
+[English](README.md) · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [GPL-3.0](LICENSE) · [Security](SECURITY.md)
 
 If you work on macOS, Linux and Windows, you probably move the same security key or drive from one computer to the next all day. It is a nuisance, and every move wears the ports. With PortRipple each device stays where it is and your other computers use it over the local network.
 
@@ -450,3 +450,7 @@ portripple storage remember drop
 ```
 
 Reconnect the same drive at the same mount path. PortRipple checks the USB serial number, filesystem UUID and directory identity before allowing access with the original permissions. If the check fails or identifiers are missing, verify the drive and recreate the affected grant. A paused share stays paused. Remount the client volume if needed.
+
+## License
+
+Copyright (C) 2026 PortRipple contributors. PortRipple is free software under the [GNU General Public License](LICENSE), version 3 or any later version. It comes without any warranty. Versions up to 0.5.4 were released under the MIT License and stay available under it. Bundled fonts and libraries keep their own licenses.

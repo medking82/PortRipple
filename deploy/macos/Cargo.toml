@@ -2,7 +2,7 @@
 name = "portripple-menu"
 edition = "2024"
 version = "0.5.4"
-license = "MIT"
+license = "GPL-3.0-or-later"
 publish = false
 
 [[bin]]
