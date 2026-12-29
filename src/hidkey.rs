@@ -19,6 +19,12 @@ use crate::{
 };
 use serde_cbor::Value;
 use windows_sys::Win32::{
+    Devices::DeviceAndDriverInstallation::{
+        CM_DRP_HARDWAREID, CM_GETIDLIST_FILTER_ENUMERATOR, CM_GETIDLIST_FILTER_PRESENT,
+        CM_Get_DevNode_Registry_PropertyW, CM_Get_DevNode_Status, CM_Get_Device_ID_List_SizeW,
+        CM_Get_Device_ID_ListW, CM_LOCATE_DEVNODE_NORMAL, CM_Locate_DevNodeW, CR_SUCCESS,
+        DN_STARTED,
+    },
     Foundation::{
         CloseHandle, ERROR_ACCESS_DENIED, ERROR_IO_PENDING, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED,
         GetLastError, HANDLE, INVALID_HANDLE_VALUE, LocalFree,
@@ -477,16 +483,58 @@ fn session(pool: &Pool) -> io::Result<relay::Link> {
     Ok((Box::new(to), Box::new(Answers(from, child))))
 }
 
-/// Whether the driver runs: Windows then has its key.
+/// Whether the driver runs: Windows then has its key. No program but Windows
+/// itself may open a security key, so this asks for the device of the driver.
 pub fn installed() -> bool {
-    hidapi::HidApi::new().is_ok_and(|api| {
-        api.device_list().any(|device| {
-            (device.vendor_id(), device.product_id()) == (0x1209, 1)
-                && device.usage_page() == 0xf1d0
-        })
-    })
+    let filter = wide("ROOT");
+    let flags = CM_GETIDLIST_FILTER_ENUMERATOR | CM_GETIDLIST_FILTER_PRESENT;
+    let mut length = 0;
+    // SAFETY: the filter ends in zero.
+    if unsafe { CM_Get_Device_ID_List_SizeW(&mut length, filter.as_ptr(), flags) } != CR_SUCCESS {
+        return false;
+    }
+    let mut ids = vec![0u16; length as usize];
+    // SAFETY: the buffer is writable for the length given.
+    let listed =
+        unsafe { CM_Get_Device_ID_ListW(filter.as_ptr(), ids.as_mut_ptr(), length, flags) };
+    listed == CR_SUCCESS
+        && ids
+            .split_inclusive(|&unit| unit == 0)
+            .any(|id| id.len() > 1 && is_started_key(id))
 }
 
+/// `id` names a device and ends in zero.
+fn is_started_key(id: &[u16]) -> bool {
+    let mut node = 0;
+    // SAFETY: the name ends in zero.
+    if unsafe { CM_Locate_DevNodeW(&mut node, id.as_ptr(), CM_LOCATE_DEVNODE_NORMAL) } != CR_SUCCESS
+    {
+        return false;
+    }
+    let mut names = [0u16; 256];
+    let mut size = size_of_val(&names) as u32;
+    // SAFETY: the buffer is writable for the size given.
+    let read = unsafe {
+        CM_Get_DevNode_Registry_PropertyW(
+            node,
+            CM_DRP_HARDWAREID,
+            null_mut(),
+            names.as_mut_ptr().cast(),
+            &mut size,
+            0,
+        )
+    };
+    let (mut status, mut problem) = (0, 0);
+    // SAFETY: the node exists, and both values are writable.
+    let asked = unsafe { CM_Get_DevNode_Status(&mut status, &mut problem, node, 0) };
+    // The hardware ID that install.ps1 gives the device.
+    read == CR_SUCCESS
+        && asked == CR_SUCCESS
+        && status & DN_STARTED != 0
+        && names.split(|&unit| unit == 0).any(|name| {
+            String::from_utf16_lossy(name).eq_ignore_ascii_case(r"root\PortRippleHidKey")
+        })
+}
 /// Whether another program has the pipe already.
 fn taken(e: &io::Error) -> bool {
     // There is one instance, and the first one only.
