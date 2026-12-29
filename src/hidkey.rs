@@ -1,12 +1,23 @@
 //! The other end of the virtual security key in `deploy/windows/hidkey`: the
 //! driver connects to this pipe and moves 64-byte CTAPHID reports over it.
-//! For now a stand-in answers, to see what Windows and the browsers send.
+//! `bridge` passes them to the key of another computer; `stand_in` answers them
+//! itself, to see what Windows and the browsers send.
 
-use std::{io, ptr::null_mut, time::Instant};
+mod relay;
 
+use std::{
+    io,
+    process::{Child, ChildStdout, Stdio},
+    ptr::null_mut,
+    sync::{Arc, Mutex},
+    time::Instant,
+};
+
+use crate::messages::{self, Messages};
 use windows_sys::Win32::{
     Foundation::{
-        CloseHandle, ERROR_PIPE_CONNECTED, GetLastError, HANDLE, INVALID_HANDLE_VALUE, LocalFree,
+        CloseHandle, ERROR_IO_PENDING, ERROR_PIPE_CONNECTED, GetLastError, HANDLE,
+        INVALID_HANDLE_VALUE, LocalFree,
     },
     Security::{
         Authorization::{
@@ -15,16 +26,19 @@ use windows_sys::Win32::{
         },
         GetTokenInformation, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER, TokenUser,
     },
-    Storage::FileSystem::{FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX, ReadFile, WriteFile},
+    Storage::FileSystem::{
+        FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, PIPE_ACCESS_DUPLEX, ReadFile,
+        WriteFile,
+    },
     System::{
+        IO::{GetOverlappedResult, OVERLAPPED},
         Pipes::{
             ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_REJECT_REMOTE_CLIENTS,
             PIPE_TYPE_BYTE, PIPE_WAIT,
         },
-        Threading::{GetCurrentProcess, OpenProcessToken},
+        Threading::{CreateEventW, GetCurrentProcess, OpenProcessToken},
     },
 };
-
 type Frame = [u8; 64];
 /// The same name as in the driver.
 const NAME: &str = r"\\.\pipe\portripple-hidkey";
@@ -145,6 +159,10 @@ fn frames(channel: [u8; 4], command: u8, data: &[u8]) -> Vec<Frame> {
 }
 
 struct Pipe(HANDLE);
+// SAFETY: kernel handles may be used from any thread.
+unsafe impl Send for Pipe {}
+// SAFETY: as above.
+unsafe impl Sync for Pipe {}
 impl Drop for Pipe {
     fn drop(&mut self) {
         // SAFETY: the handle is open and owned here.
@@ -224,7 +242,7 @@ fn create() -> io::Result<Pipe> {
         CreateNamedPipeW(
             wide(NAME).as_ptr(),
             // Fails when another program already took the name.
-            PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
+            PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE | FILE_FLAG_OVERLAPPED,
             PIPE_TYPE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
             1,
             4096,
@@ -243,38 +261,81 @@ fn create() -> io::Result<Pipe> {
     }
 }
 
+/// Runs one overlapped operation on the pipe and waits for its end. Answers go
+/// out while a read waits, which a plain handle would not allow.
+fn finish(pipe: &Pipe, operation: impl FnOnce(*mut OVERLAPPED) -> i32) -> io::Result<u32> {
+    // SAFETY: a manual-reset event without a name.
+    let event = unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) };
+    if event.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    let event = Pipe(event);
+    // SAFETY: all zero is a valid OVERLAPPED.
+    let mut state: OVERLAPPED = unsafe { std::mem::zeroed() };
+    state.hEvent = event.0;
+    if operation(&mut state) == 0 {
+        // SAFETY: reads the error of the operation.
+        match unsafe { GetLastError() } {
+            ERROR_IO_PENDING => {}
+            ERROR_PIPE_CONNECTED => return Ok(0),
+            _ => return Err(io::Error::last_os_error()),
+        }
+    }
+    let mut count = 0;
+    // SAFETY: `state` lives until the operation ended, which this waits for.
+    if unsafe { GetOverlappedResult(pipe.0, &state, &mut count, 1) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(count)
+}
+
 fn read(pipe: &Pipe) -> Option<Frame> {
     let mut frame = [0; 64];
     let mut filled = 0;
     while filled < frame.len() {
-        let mut count = 0;
-        // SAFETY: the rest of the frame is writable for the length given.
-        let done = unsafe {
+        let rest = &mut frame[filled..];
+        // SAFETY: the rest is writable for its length, until `finish` returns.
+        let count = finish(pipe, |state| unsafe {
             ReadFile(
                 pipe.0,
-                frame[filled..].as_mut_ptr(),
-                (frame.len() - filled) as u32,
-                &mut count,
+                rest.as_mut_ptr(),
+                rest.len() as u32,
                 null_mut(),
+                state,
             )
-        };
-        if done == 0 || count == 0 {
-            return None;
+        });
+        match count {
+            Ok(0) | Err(_) => return None,
+            Ok(count) => filled += count as usize,
         }
-        filled += count as usize;
     }
     Some(frame)
 }
 
 fn write(pipe: &Pipe, frame: &Frame) -> bool {
-    let mut count = 0;
-    // SAFETY: the frame is readable for its length.
-    let done = unsafe { WriteFile(pipe.0, frame.as_ptr(), 64, &mut count, null_mut()) };
-    done != 0 && count == 64
+    // SAFETY: the frame is readable for its length, until `finish` returns.
+    let count = finish(pipe, |state| unsafe {
+        WriteFile(pipe.0, frame.as_ptr(), 64, null_mut(), state)
+    });
+    count.is_ok_and(|count| count == 64)
 }
 
 fn hex(frame: &Frame) -> String {
     frame.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn wait(pipe: &Pipe) -> io::Result<()> {
+    crate::print!("Waiting for the driver.");
+    // SAFETY: the pipe is open. A client may have come before the call.
+    finish(pipe, |state| unsafe { ConnectNamedPipe(pipe.0, state) })?;
+    crate::print!("The driver is connected.");
+    Ok(())
+}
+
+fn leave(pipe: &Pipe) {
+    crate::print!("The driver is gone.");
+    // SAFETY: the pipe is open.
+    unsafe { DisconnectNamedPipe(pipe.0) };
 }
 
 /// Waits for the driver and answers it until the program is stopped.
@@ -283,15 +344,7 @@ pub fn stand_in() -> io::Result<()> {
     let start = Instant::now();
     let log = |text: &str| crate::print!("{:9.3} {text}", start.elapsed().as_secs_f64());
     loop {
-        log("waiting for the driver");
-        // SAFETY: the pipe is open. A client may have come before the call.
-        if unsafe { ConnectNamedPipe(pipe.0, null_mut()) } == 0
-            // SAFETY: reads the error of the line above.
-            && unsafe { GetLastError() } != ERROR_PIPE_CONNECTED
-        {
-            return Err(io::Error::last_os_error());
-        }
-        log("the driver is connected");
+        wait(&pipe)?;
         let mut key = StandIn::default();
         while let Some(frame) = read(&pipe) {
             log(&format!("from Windows {}", hex(&frame)));
@@ -302,12 +355,61 @@ pub fn stand_in() -> io::Result<()> {
                 }
             }
         }
-        log("the driver is gone");
-        // SAFETY: the pipe is open.
-        unsafe { DisconnectNamedPipe(pipe.0) };
+        leave(&pipe);
     }
 }
 
+/// What the key says, and the ssh process behind it, reaped when done.
+struct Answers(ChildStdout, Child);
+impl io::Read for Answers {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        self.0.read(buffer)
+    }
+}
+impl Drop for Answers {
+    fn drop(&mut self) {
+        let _ = self.1.kill();
+        let _ = self.1.wait();
+    }
+}
+
+/// A session like that of `key-stdio`: the other computer starts the share that
+/// the pairing allows.
+fn session(host: &str) -> io::Result<relay::Link> {
+    let mut child = crate::ssh(host)?
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let pipes = child.stdin.take().zip(child.stdout.take());
+    let (Some((to, from)), Some(messages)) = (pipes, child.stderr.take()) else {
+        return Err(io::Error::other("ssh without pipes"));
+    };
+    // Its thread ends with the process.
+    drop(Messages::read(messages, messages::show));
+    Ok((Box::new(to), Box::new(Answers(from, child))))
+}
+
+/// Makes the security key of another computer the one that Windows sees.
+pub fn bridge(host: &str) -> io::Result<()> {
+    let host = crate::alias(host)?.to_owned();
+    let pipe = Arc::new(create()?);
+    loop {
+        wait(&pipe)?;
+        let (out, one) = (pipe.clone(), Mutex::new(()));
+        let sink: relay::Sink = Arc::new(move |frame: &Frame| {
+            // Two threads answer; their frames must not mix.
+            let _one = one.lock();
+            write(&out, frame);
+        });
+        let mut relay = relay::Relay::new(|| session(&host), sink);
+        while let Some(frame) = read(&pipe) {
+            relay.forward(&frame);
+        }
+        relay.reset();
+        leave(&pipe);
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;

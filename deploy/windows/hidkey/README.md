@@ -2,8 +2,10 @@
 
 A UMDF 2 driver, written in Rust, that shows Windows a FIDO HID device
 (usage page `0xF1D0`, usage 1, 64-byte reports). It moves the reports over the
-pipe `\\.\pipe\portripple-hidkey`; `portripple hidkey-stub` answers
-`CTAPHID_INIT` and `authenticatorGetInfo` for now, and denies the rest.
+pipe `\\.\pipe\portripple-hidkey`. `portripple hidkey SSH_ALIAS` passes them to the
+security key of a paired computer and connects again when that session ends;
+`portripple hidkey-stub` answers `CTAPHID_INIT` and `authenticatorGetInfo`
+itself, for tests without a key.
 
 The pipe is open to the person who started the program and to user-mode driver
 hosts. The driver only talks to a program of the console session.
@@ -27,7 +29,7 @@ It also needs Rust and the C++ build tools of Visual Studio.
 .\deploy\windows\hidkey\build.ps1
 .\deploy\windows\hidkey\sign.ps1
 .\deploy\windows\hidkey\install.ps1    # as administrator
-portripple hidkey-stub                 # as yourself
+portripple hidkey SSH_ALIAS            # as yourself
 .\deploy\windows\hidkey\uninstall.ps1  # as administrator
 ```
 

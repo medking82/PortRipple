@@ -88,7 +88,8 @@ Client:
   input SSH_ALIAS (Windows: use the keyboard and mouse of another computer)
   take SSH_ALIAS... (USB/IP: take the devices from another computer)
   key SSH_ALIAS[,BACKUP...] (Linux) | key-auto SSH_ALIAS[,BACKUP...] (Linux system socket) | key-stdio SSH_ALIAS (raw CTAPHID)
-  hidkey-stub (Windows: answer the virtual security key driver, for tests)
+  hidkey SSH_ALIAS (Windows: the security key of another computer for browsers, with the driver)
+  hidkey-stub (Windows: answer that driver without a key, for tests)
 DIR must be an absolute, private directory. See README for SSH pairing.",
     )
 }
@@ -451,6 +452,8 @@ fn run(args: &[&str]) -> io::Result<()> {
         ["serve", d, name] => shares::serve(Path::new(d), name),
         #[cfg(all(feature = "desktop", windows))]
         ["hidkey-stub"] => hidkey::stand_in(),
+        #[cfg(all(feature = "desktop", windows))]
+        ["hidkey", host] => hidkey::bridge(host),
         ["key-stdio", host] => {
             #[cfg(target_os = "linux")]
             let status = remote::run(host)?;
