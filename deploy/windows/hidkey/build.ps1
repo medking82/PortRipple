@@ -29,6 +29,15 @@ $package = "$repo\target\hidkey-package"
 if (Test-Path $package) { Remove-Item $package -Recurse -Force }
 New-Item -ItemType Directory $package | Out-Null
 Copy-Item "$env:CARGO_TARGET_DIR\release\portripple_hidkey.dll" $package
+# wdk-build links every driver with /INTEGRITYCHECK, and Windows then refuses a
+# DLL that this computer's certificate signed. The linker does not take it back
+# (LNK4056), so editbin clears the flag, before the catalog and the signature.
+$tools = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -find 'VC\Tools\MSVC\**\bin\Hostx64\x64\editbin.exe' | Select-Object -Last 1
+& $tools /nologo /INTEGRITYCHECK:NO "$package\portripple_hidkey.dll"
+if ($LASTEXITCODE) { throw 'editbin failed' }
+if (& (Join-Path (Split-Path $tools) 'dumpbin.exe') /headers "$package\portripple_hidkey.dll" | Select-String 'Check integrity') {
+    throw 'The DLL still asks for forced integrity checking.'
+}
 Copy-Item "$PSScriptRoot\driver\portripple_hidkey.inx" "$package\portripple_hidkey.inf"
 
 $bin = "$root\bin\$version"

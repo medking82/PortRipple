@@ -31,13 +31,14 @@ portripple hidkey-stub                 # as yourself
 .\deploy\windows\hidkey\uninstall.ps1  # as administrator
 ```
 
-The DLL is linked without forced integrity checking (`build.rs`). With it,
+`build.ps1` clears the DLL's forced integrity checking flag. With it,
 Windows 11 build 26300 installed the package but refused to load the DLL in
 `WUDFHost.exe` (event 3004, invalid root certificate).
 
 If the stand-in keeps waiting, the driver notes why in
 `portripple-hidkey-driver.log` in the temporary directory of its host account.
-`install.ps1` collects it with the system logs in`n`target\hidkey-diagnostics.log`.
+`install.ps1` collects it with the system logs in
+`target\hidkey-diagnostics.log`.
 
 The driver follows the outline of Microsoft's description of WDF HID minidrivers
 and of the `vhidmini2` sample, without its source.
