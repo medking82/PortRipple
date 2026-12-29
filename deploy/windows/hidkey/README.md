@@ -31,9 +31,9 @@ portripple hidkey-stub                 # as yourself
 .\deploy\windows\hidkey\uninstall.ps1  # as administrator
 ```
 
-**It does not start yet.** On Windows 11 build 26300 with memory integrity on,
-the package installs, but Code Integrity refuses the DLL in `WUDFHost.exe`
-(event 3004, invalid root certificate) and the device reports a failed start.
+The DLL is linked without forced integrity checking (`build.rs`). With it,
+Windows 11 build 26300 installed the package but refused to load the DLL in
+`WUDFHost.exe` (event 3004, invalid root certificate).
 
 If the stand-in keeps waiting, the driver notes why in
 `portripple-hidkey-driver.log` in the temporary directory of its host account.
