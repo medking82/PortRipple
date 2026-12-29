@@ -4,6 +4,8 @@ mod console;
 #[cfg(feature = "desktop")]
 mod desktop;
 mod fido;
+#[cfg(all(feature = "desktop", windows))]
+mod hidkey;
 mod input;
 mod lang;
 #[cfg(target_os = "macos")]
@@ -86,6 +88,8 @@ Client:
   input SSH_ALIAS (Windows: use the keyboard and mouse of another computer)
   take SSH_ALIAS... (USB/IP: take the devices from another computer)
   key SSH_ALIAS[,BACKUP...] (Linux) | key-auto SSH_ALIAS[,BACKUP...] (Linux system socket) | key-stdio SSH_ALIAS (raw CTAPHID)
+  hidkey SSH_ALIAS (Windows: the security key of another computer for browsers, with the driver)
+  hidkey-stub (Windows: answer that driver without a key, for tests)
 DIR must be an absolute, private directory. See README for SSH pairing.",
     )
 }
@@ -351,7 +355,7 @@ fn listen(host: &str, p: u16, check: bool) -> io::Result<()> {
     let (failed, failures) = std::sync::mpsc::channel();
     if check {
         let pool = pool.clone();
-        thread::spawn(move || scheduler::check(&pool, &failures));
+        thread::spawn(move || scheduler::check(&pool, scheduler::Kind::Port, &failures));
     }
     let count = Arc::new(AtomicUsize::new(0));
     for socket in listener.incoming() {
@@ -446,6 +450,15 @@ fn run(args: &[&str]) -> io::Result<()> {
         ["input", host, input::UNTIL_EOF, input::RETURN_ONLY] => input::client(host, true, true),
         ["take", hosts @ ..] if !hosts.is_empty() => take::take(hosts),
         ["serve", d, name] => shares::serve(Path::new(d), name),
+        #[cfg(all(feature = "desktop", windows))]
+        ["hidkey-stub", copy @ ..] if copy.len() < 2 => hidkey::stand_in(copy.first().copied()),
+        #[cfg(all(feature = "desktop", windows))]
+        ["hidkey", host, input::UNTIL_EOF] => {
+            until_eof();
+            hidkey::bridge(host)
+        }
+        #[cfg(all(feature = "desktop", windows))]
+        ["hidkey", host] => hidkey::bridge(host),
         ["key-stdio", host] => {
             #[cfg(target_os = "linux")]
             let status = remote::run(host)?;

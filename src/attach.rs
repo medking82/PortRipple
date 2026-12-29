@@ -21,6 +21,8 @@ use std::{
     time::{Duration, Instant},
 };
 pub const MISSING: &str = "Install a USB/IP client first: usbip-win2 on Windows, usbip on Linux.";
+/// A security key connection ends itself after a refused PIN request.
+pub const PIN_STOPPED: &str = "Stopped after a refused PIN request.";
 pub const OPEN: &str =
     "This connection is already open in another PortRipple program on this computer.";
 #[cfg(unix)]

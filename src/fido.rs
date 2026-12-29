@@ -542,7 +542,8 @@ pub fn check(vid: u16, pid: u16) -> io::Result<()> {
     open(vid, pid).map(drop)
 }
 fn open(vid: u16, pid: u16) -> io::Result<HidDevice> {
-    if (vid, pid) == (0xf00d, 1) {
+    // The virtual keys of PortRipple: that of Linux, and of Windows.
+    if matches!((vid, pid), (0xf00d, 1) | (0x1209, 1)) {
         return Err(io::Error::other("cannot re-export the virtual FIDO device"));
     }
     let api = HidApi::new().map_err(io::Error::other)?;

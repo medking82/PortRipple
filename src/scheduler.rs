@@ -14,7 +14,7 @@ pub enum Kind {
     Usb,
     /// What a local port can lead to.
     Port,
-    #[cfg(any(target_os = "linux", test))]
+    #[cfg(any(target_os = "linux", all(windows, feature = "desktop"), test))]
     Fido,
 }
 
@@ -27,7 +27,7 @@ impl Kind {
                 .strip_prefix("PortRipple/USBIP ")
                 .filter(|s| !s.is_empty())
                 .map(String::from),
-            #[cfg(any(target_os = "linux", test))]
+            #[cfg(any(target_os = "linux", all(windows, feature = "desktop"), test))]
             Self::Fido => line
                 .strip_prefix("PortRipple/FIDO ")
                 .filter(|id| {
@@ -178,11 +178,11 @@ fn ready(host: &str, kind: Kind, limit: Duration) -> io::Result<Session> {
 }
 /// Logs in without using the share, so that the app can say whether it works.
 /// It tries again until that succeeds, and again after a use of it failed.
-pub fn check(pool: &Pool, failed: &mpsc::Receiver<()>) {
+pub fn check(pool: &Pool, kind: Kind, failed: &mpsc::Receiver<()>) {
     loop {
         let mut pace = Pace::new(Duration::from_secs(3));
         loop {
-            match pool.ready(Kind::Port) {
+            match pool.ready(kind) {
                 Ok((i, mut session)) => {
                     let _ = session.child.kill();
                     let _ = session.child.wait();

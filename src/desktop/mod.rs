@@ -1338,7 +1338,9 @@ impl Console {
             enter |= resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
         }
         let note = if client {
-            if self.key {
+            if self.key && cfg!(windows) {
+                lang::KEY_NOTE[self.lang.0]
+            } else if self.key {
                 lang::UHID[self.lang.0]
             } else {
                 lang::LISTEN[self.lang.0]
