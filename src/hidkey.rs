@@ -14,6 +14,7 @@ use std::{
 };
 
 use crate::messages::{self, Messages};
+use serde_cbor::Value;
 use windows_sys::Win32::{
     Foundation::{
         CloseHandle, ERROR_IO_PENDING, ERROR_PIPE_CONNECTED, GetLastError, HANDLE,
@@ -52,6 +53,7 @@ const INVALID_COMMAND: u8 = 0x01;
 const INVALID_LENGTH: u8 = 0x03;
 const INVALID_SEQUENCE: u8 = 0x04;
 const GET_INFO: u8 = 0x04;
+const CLIENT_PIN: u8 = 0x06;
 const OPERATION_DENIED: u8 = 0x27;
 /// The longest CTAPHID message: 57 bytes, then 128 frames of 59.
 const LONGEST: usize = 57 + 128 * 59;
@@ -64,7 +66,7 @@ struct Message {
     sequence: u8,
 }
 
-/// A key that only says what it is, and denies everything else.
+/// A key that says what it is and that it has a PIN, and denies everything else.
 #[derive(Default)]
 struct StandIn {
     channels: u32,
@@ -122,6 +124,9 @@ impl StandIn {
             }
             PING => frames(channel, PING, &message.data),
             CBOR if message.data.first() == Some(&GET_INFO) => frames(channel, CBOR, &info()),
+            CBOR if message.data.first() == Some(&CLIENT_PIN) => {
+                frames(channel, CBOR, &pin(&message.data[1..]))
+            }
             CBOR => frames(channel, CBOR, &[OPERATION_DENIED]),
             CANCEL => Vec::new(),
             _ => frames(channel, ERROR, &[INVALID_COMMAND]),
@@ -129,15 +134,76 @@ impl StandIn {
     }
 }
 
-/// The answer to authenticatorGetInfo: success, then versions, AAGUID, options.
+/// The answer to authenticatorGetInfo: what a key with a PIN says, so that
+/// Windows asks for one the way it asks a real key.
 fn info() -> Vec<u8> {
-    let mut reply = vec![0x00, 0xa3, 0x01, 0x81, 0x68];
-    reply.extend_from_slice(b"FIDO_2_0");
-    reply.extend_from_slice(&[0x03, 0x50]);
-    reply.extend_from_slice(&[0; 16]);
-    reply.extend_from_slice(&[0x04, 0xa2, 0x62, b'r', b'k', 0xf4, 0x62, b'u', b'p', 0xf5]);
+    let texts = |all: &[&str]| Value::Array(all.iter().map(|t| Value::Text((*t).into())).collect());
+    let options = [
+        "rk",
+        "up",
+        "credMgmt",
+        "authnrCfg",
+        "clientPin",
+        "largeBlobs",
+        "pinUvAuthToken",
+        "makeCredUvNotRqd",
+    ];
+    let options = options.map(|name| (Value::Text(name.into()), Value::Bool(true)));
+    let versions = texts(&["U2F_V2", "FIDO_2_0", "FIDO_2_1"]);
+    let extensions = texts(&["credProtect", "hmac-secret", "largeBlobKey", "credBlob"]);
+    let protocols = Value::Array(vec![Value::Integer(2), Value::Integer(1)]);
+    reply(&[
+        (1, versions),
+        (2, extensions),
+        (3, Value::Bytes(vec![0; 16])),
+        (4, Value::Map(options.into_iter().collect())),
+        (6, protocols),
+    ])
+}
+
+/// Success, then a CBOR map.
+fn reply(entries: &[(i128, Value)]) -> Vec<u8> {
+    let map = entries.iter().map(|(n, v)| (Value::Integer(*n), v.clone()));
+    let mut reply = vec![0x00];
+    // A map in memory always encodes.
+    reply.extend(serde_cbor::to_vec(&Value::Map(map.collect())).unwrap_or_default());
     reply
 }
+
+/// What a PIN request gets before the PIN: the tries left and a key to encrypt
+/// to. The request that carries the PIN is denied, and nothing reads it.
+fn pin(body: &[u8]) -> Vec<u8> {
+    let subcommand = serde_cbor::from_slice::<Value>(body)
+        .ok()
+        .and_then(|v| match v {
+            Value::Map(mut map) => map.remove(&Value::Integer(2)),
+            _ => None,
+        });
+    match subcommand {
+        Some(Value::Integer(1)) => reply(&[(3, Value::Integer(8))]),
+        Some(Value::Integer(2)) => {
+            let point = [
+                (1, Value::Integer(2)),
+                (3, Value::Integer(-25)),
+                (-1, Value::Integer(1)),
+                (-2, Value::Bytes(POINT_X.to_vec())),
+                (-3, Value::Bytes(POINT_Y.to_vec())),
+            ];
+            let point = point.map(|(n, v)| (Value::Integer(n), v));
+            reply(&[(1, Value::Map(point.into_iter().collect()))])
+        }
+        _ => vec![OPERATION_DENIED],
+    }
+}
+/// The base point of P-256, a public key that Windows accepts.
+const POINT_X: [u8; 32] = [
+    0x6b, 0x17, 0xd1, 0xf2, 0xe1, 0x2c, 0x42, 0x47, 0xf8, 0xbc, 0xe6, 0xe5, 0x63, 0xa4, 0x40, 0xf2,
+    0x77, 0x03, 0x7d, 0x81, 0x2d, 0xeb, 0x33, 0xa0, 0xf4, 0xa1, 0x39, 0x45, 0xd8, 0x98, 0xc2, 0x96,
+];
+const POINT_Y: [u8; 32] = [
+    0x4f, 0xe3, 0x42, 0xe2, 0xfe, 0x1a, 0x7f, 0x9b, 0x8e, 0xe7, 0xeb, 0x4a, 0x7c, 0x0f, 0x9e, 0x16,
+    0x2b, 0xce, 0x33, 0x57, 0x6b, 0x31, 0x5e, 0xce, 0xcb, 0xb6, 0x40, 0x68, 0x37, 0xbf, 0x51, 0xf5,
+];
 
 /// One message as an initialization frame and its continuations.
 fn frames(channel: [u8; 4], command: u8, data: &[u8]) -> Vec<Frame> {
@@ -320,10 +386,6 @@ fn write(pipe: &Pipe, frame: &Frame) -> bool {
     count.is_ok_and(|count| count == 64)
 }
 
-fn hex(frame: &Frame) -> String {
-    frame.iter().map(|byte| format!("{byte:02x}")).collect()
-}
-
 fn wait(pipe: &Pipe) -> io::Result<()> {
     crate::print!("Waiting for the driver.");
     // SAFETY: the pipe is open. A client may have come before the call.
@@ -346,10 +408,16 @@ pub fn stand_in() -> io::Result<()> {
     loop {
         wait(&pipe)?;
         let mut key = StandIn::default();
+        let mut part = None;
+        // Contents are not logged: somebody can type their real PIN.
         while let Some(frame) = read(&pipe) {
-            log(&format!("from Windows {}", hex(&frame)));
+            if frame[4] & 0x80 != 0 {
+                log(&format!("from Windows: {}", relay::name(&frame)));
+            }
+            if let Some(line) = relay::pin_request(&mut part, &frame) {
+                log(&line);
+            }
             for reply in key.receive(&frame) {
-                log(&format!("to Windows   {}", hex(&reply)));
                 if !write(&pipe, &reply) {
                     break;
                 }
@@ -456,11 +524,7 @@ mod tests {
     fn get_info_is_answered_and_the_rest_denied() {
         let mut key = StandIn::default();
         let answer = info();
-        // A map of three entries, ending with the value of "up".
-        assert_eq!(
-            (answer[0], answer[1], answer.last()),
-            (0, 0xa3, Some(&0xf5))
-        );
+        assert_eq!(answer[..2], [0, 0xa5]);
         let replies = key.receive(&request([0, 0, 0, 1], CBOR, &[GET_INFO])[0]);
         assert_eq!(
             replies[0][7..7 + answer.len().min(57)],
