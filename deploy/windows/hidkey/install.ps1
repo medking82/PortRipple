@@ -86,25 +86,29 @@ public static class RootDevice {
     "reboot required: $([RootDevice]::Install($id, $inf))"
 
     Start-Sleep -Seconds 3
-    Get-PnpDevice | Where-Object { $_.HardwareID -contains $id } | ForEach-Object {
-        "device $($_.InstanceId): $($_.Status), problem $($_.Problem)"
-        Get-PnpDeviceProperty -InstanceId $_.InstanceId -KeyName DEVPKEY_Device_DriverInfPath, DEVPKEY_Device_Children, DEVPKEY_Device_ProblemStatus |
-            Format-List KeyName, Data
-    }
-    'done'
+    $device = Get-PnpDevice | Where-Object { $_.HardwareID -contains $id } | Select-Object -First 1
+    "device $($device.InstanceId): $($device.Status), problem $($device.Problem)"
+    if ($device.Status -ne 'OK') { throw 'The device did not start.' }
+    'INSTALLED. The virtual security key is running.'
 } catch {
     "FAILED: $_"
     $failed = $true
 } finally {
-    # What tells why a driver was refused, did not load or did not reach the pipe.
-    '--- driver log'
-    Get-ChildItem "$env:SystemRoot\ServiceProfiles\LocalService\AppData\Local\Temp", "$env:SystemRoot\SystemTemp", "$env:SystemRoot\Temp" -Filter portripple-hidkey-driver.log -ErrorAction SilentlyContinue |
-        ForEach-Object { $_.FullName; Get-Content $_.FullName -Tail 60 }
-    '--- setupapi.dev.log'
-    Get-Content "$env:SystemRoot\INF\setupapi.dev.log" -Tail 400 | Select-String 'portripple|PortRippleHidKey|sig:|!!!'
-    '--- user-mode driver framework events'
-    Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-Windows-DriverFrameworks-UserMode/Operational'; StartTime = $started } -MaxEvents 40 -ErrorAction SilentlyContinue |
-        Format-Table TimeCreated, Id, Message -Wrap
     Stop-Transcript | Out-Null
+    # What tells why a driver was refused, did not load or did not reach the
+    # pipe. It goes to a file: on the screen it only buries the result.
+    & {
+        '--- driver log'
+        Get-ChildItem "$env:SystemRoot\ServiceProfiles\LocalService\AppData\Local\Temp", "$env:SystemRoot\SystemTemp", "$env:SystemRoot\Temp" -Filter portripple-hidkey-driver.log -ErrorAction SilentlyContinue |
+            ForEach-Object { $_.FullName; Get-Content $_.FullName -Tail 60 }
+        '--- setupapi.dev.log'
+        Get-Content "$env:SystemRoot\INF\setupapi.dev.log" -Tail 400 | Select-String 'portripple|PortRippleHidKey|sig:|!!!'
+        '--- code integrity and driver framework events'
+        foreach ($log in 'Microsoft-Windows-CodeIntegrity/Operational', 'Microsoft-Windows-DriverFrameworks-UserMode/Operational') {
+            Get-WinEvent -FilterHashtable @{ LogName = $log; StartTime = $started } -MaxEvents 40 -ErrorAction SilentlyContinue |
+                Format-List TimeCreated, Id, Message
+        }
+    } | Out-File "$repo\target\hidkey-diagnostics.log" -Encoding utf8
+    "details: $repo\target\hidkey-install.log and hidkey-diagnostics.log"
 }
 if ($failed) { exit 1 }
