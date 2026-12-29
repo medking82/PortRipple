@@ -428,7 +428,7 @@ pub fn stand_in(copy: Option<&str>) -> io::Result<()> {
             if frame[4] & 0x80 != 0 {
                 log(&format!("from Windows: {}", relay::name(&frame)));
             }
-            if let Some(line) = relay::pin_request(&mut part, &frame) {
+            if let Some((_, line)) = relay::pin_request(&mut part, &frame) {
                 log(&line);
             }
             for reply in key.receive(&frame) {
@@ -484,15 +484,15 @@ fn session(host: &str) -> io::Result<relay::Link> {
 pub fn bridge(host: &str) -> io::Result<()> {
     let host = crate::alias(host)?.to_owned();
     let pipe = Arc::new(create()?);
+    let (out, one) = (pipe.clone(), Mutex::new(()));
+    let sink: relay::Sink = Arc::new(move |frame: &Frame| {
+        // Two threads answer; their frames must not mix.
+        let _one = one.lock();
+        write(&out, frame);
+    });
+    let mut relay = relay::Relay::new(|| session(&host), sink);
     loop {
         wait(&pipe)?;
-        let (out, one) = (pipe.clone(), Mutex::new(()));
-        let sink: relay::Sink = Arc::new(move |frame: &Frame| {
-            // Two threads answer; their frames must not mix.
-            let _one = one.lock();
-            write(&out, frame);
-        });
-        let mut relay = relay::Relay::new(|| session(&host), sink);
         while let Some(frame) = read(&pipe) {
             relay.forward(&frame);
         }

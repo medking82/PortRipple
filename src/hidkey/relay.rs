@@ -4,6 +4,10 @@
 //! A new session knows no channel: the other computer ends it for a request on a
 //! channel that it did not give out. So only `CTAPHID_INIT` starts a session, and
 //! a request on any other channel is refused here.
+//!
+//! A key counts wrong PINs and erases itself after eight. So after one refusal of
+//! a PIN, or of the token that a PIN buys, nothing is passed on until the relay
+//! is started again.
 
 use std::{
     io::{self, Read, Write},
@@ -37,6 +41,8 @@ struct Session {
     answered: bool,
     /// The channel that asked what the key can do.
     asked: Option<[u8; 4]>,
+    /// The channel that gave a PIN, or a fingerprint, for a token.
+    token: Option<[u8; 4]>,
     /// A PIN request that is still arriving: its channel, length and bytes.
     pin: Option<Gathered>,
 }
@@ -46,6 +52,8 @@ struct State {
     session: Option<Session>,
     sessions: u64,
     failed: Option<Instant>,
+    /// A PIN was refused.
+    stopped: bool,
 }
 
 pub struct Relay<C> {
@@ -60,10 +68,28 @@ fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+impl State {
+    /// Ends the session from this side. The key may have counted a PIN whose
+    /// answer did not come yet, so that stops everything too.
+    fn end(&mut self) {
+        if self.session.take().is_some_and(|s| s.token.is_some()) {
+            self.stopped = true;
+            stop();
+        }
+    }
+}
+
 fn refuse(sink: &Sink, channel: [u8; 4], code: u8) {
     for frame in frames(channel, ERROR, &[code]) {
         sink(&frame);
     }
+}
+
+/// The CBOR answers that are about a PIN: wrong, blocked, not authorized.
+const PIN_ERRORS: std::ops::RangeInclusive<u8> = 0x31..=0x34;
+
+fn stop() {
+    crate::eprint!("Stopped after a refused PIN request. Start the connection again.");
 }
 
 /// What a report starts, without its contents: they can hold a PIN.
@@ -130,7 +156,8 @@ pub(super) fn without_large_blobs(answer: &[u8]) -> Vec<u8> {
 
 /// What kind of PIN request a whole one is, to see which the other computer
 /// refuses. Only numbers that say what is asked for, never the PIN or keys.
-pub(super) fn pin_request(part: &mut Option<Gathered>, frame: &Frame) -> Option<String> {
+/// The flag says that the request asks for a token.
+pub(super) fn pin_request(part: &mut Option<Gathered>, frame: &Frame) -> Option<(bool, String)> {
     if frame[4] == CBOR && frame[7] == CLIENT_PIN {
         *part = Some(Gathered::start(frame));
     } else if frame[4] & 0x80 == 0
@@ -141,11 +168,11 @@ pub(super) fn pin_request(part: &mut Option<Gathered>, frame: &Frame) -> Option<
     let data = part.take_if(|p| p.complete())?.data;
     let body = data.get(1..)?;
     let Ok(value) = serde_cbor::from_slice::<serde_cbor::Value>(body) else {
-        return Some("PIN request that cannot be read".into());
+        return Some((true, "PIN request that cannot be read".into()));
     };
     let canonical = serde_cbor::to_vec(&value).is_ok_and(|bytes| bytes == body);
     let serde_cbor::Value::Map(map) = value else {
-        return Some("PIN request that is no map".into());
+        return Some((true, "PIN request that is no map".into()));
     };
     let number = |key| match map.get(&serde_cbor::Value::Integer(key)) {
         Some(serde_cbor::Value::Integer(n)) => n.to_string(),
@@ -158,11 +185,14 @@ pub(super) fn pin_request(part: &mut Option<Gathered>, frame: &Frame) -> Option<
             _ => None,
         })
         .collect();
-    Some(format!(
-        "PIN request {} with permissions {}, fields {fields:?}, canonical {canonical}",
-        number(2),
+    let subcommand = number(2);
+    // getPinToken, and the two requests with permissions.
+    let token = matches!(&subcommand[..], "5" | "6" | "9");
+    let line = format!(
+        "PIN request {subcommand} with permissions {}, fields {fields:?}, canonical {canonical}",
         number(9)
-    ))
+    );
+    Some((token, line))
 }
 
 impl<C: FnMut() -> io::Result<Link>> Relay<C> {
@@ -176,7 +206,7 @@ impl<C: FnMut() -> io::Result<Link>> Relay<C> {
 
     /// Ends the session, for a driver that is gone.
     pub fn reset(&mut self) {
-        lock(&self.state).session = None;
+        lock(&self.state).end();
     }
 
     /// One report from Windows.
@@ -184,6 +214,13 @@ impl<C: FnMut() -> io::Result<Link>> Relay<C> {
         let channel: [u8; 4] = frame[..4].try_into().unwrap();
         let (first, command) = (frame[4] & 0x80 != 0, frame[4]);
         let mut state = lock(&self.state);
+        if state.stopped {
+            drop(state);
+            if first && command != CANCEL {
+                refuse(&self.sink, channel, OTHER_ERROR);
+            }
+            return;
+        }
         if state.session.is_none() {
             if !(channel == BROADCAST && command == INIT) {
                 if first && command != CANCEL {
@@ -207,6 +244,7 @@ impl<C: FnMut() -> io::Result<Link>> Relay<C> {
                         waiting: None,
                         answered: false,
                         asked: None,
+                        token: None,
                         pin: None,
                     });
                     let (shared, sink) = (self.state.clone(), self.sink.clone());
@@ -230,8 +268,11 @@ impl<C: FnMut() -> io::Result<Link>> Relay<C> {
             }
             return;
         }
-        if let Some(line) = pin_request(&mut session.pin, frame) {
+        if let Some((token, line)) = pin_request(&mut session.pin, frame) {
             crate::print!("Windows: {line}");
+            if token {
+                session.token = Some(channel);
+            }
         }
         if first && command != CANCEL {
             crate::print!("Windows: {}", name(frame));
@@ -245,7 +286,7 @@ impl<C: FnMut() -> io::Result<Link>> Relay<C> {
             .and_then(|()| session.to.flush())
             .is_err()
         {
-            state.session = None;
+            state.end();
             state.failed = Some(Instant::now());
             drop(state);
             refuse(&self.sink, channel, OTHER_ERROR);
@@ -275,6 +316,22 @@ fn listen(number: u64, mut from: Box<dyn Read + Send>, state: &Mutex<State>, sin
             session.asked = None;
             info = Some(Gathered::start(&frame));
         }
+        // The answer to a request for a token, or a complaint about a PIN.
+        let answer = frame[4] == CBOR || frame[4] == ERROR;
+        let token = answer && session.token == Some(channel);
+        if token {
+            session.token = None;
+        }
+        let refused = frame[4] == CBOR && PIN_ERRORS.contains(&frame[7])
+            || token && (frame[4] == ERROR || frame[7] != 0);
+        if refused {
+            shared.stopped = true;
+            shared.session = None;
+            drop(shared);
+            stop();
+            sink(&frame);
+            return;
+        }
         drop(shared);
         let own = info.as_ref().is_some_and(|part: &Gathered| {
             part.channel == channel && (frame[4] == CBOR || frame[4] & 0x80 == 0)
@@ -303,6 +360,11 @@ fn listen(number: u64, mut from: Box<dyn Read + Send>, state: &Mutex<State>, sin
     };
     if !session.answered {
         shared.failed = Some(Instant::now());
+    }
+    // The key may have counted a PIN whose answer never came.
+    if session.token.is_some() {
+        shared.stopped = true;
+        stop();
     }
     drop(shared);
     crate::print!("The session with the key ended.");
@@ -380,8 +442,10 @@ mod tests {
         let mut part = None;
         let parts = frames([1; 4], CBOR, &body);
         assert_eq!(pin_request(&mut part, &parts[0]), None);
+        let (token, line) = pin_request(&mut part, &parts[1]).unwrap();
+        assert!(token);
         assert_eq!(
-            pin_request(&mut part, &parts[1]).unwrap(),
+            line,
             "PIN request 9 with permissions 3, fields [1, 2, 6, 9, 10], canonical true"
         );
     }
@@ -421,6 +485,50 @@ mod tests {
         for frame in frames([2; 4], CBOR, &expected) {
             assert_eq!(next(&windows), frame);
         }
+    }
+
+    #[test]
+    fn one_refused_pin_stops_everything() {
+        // {1: 2, 2: 9}, answered with a wrong PIN or refused by the other computer.
+        for (command, status) in [(CBOR, 0x31), (CBOR, 0x27), (ERROR, 0x01)] {
+            let (mut relay, sessions, windows) = relay();
+            let mut far = open(&mut relay, &sessions, &windows, [2; 4]);
+            relay.forward(&report([2; 4], CBOR, &[CLIENT_PIN, 0xa2, 1, 2, 2, 9]));
+            read(&mut far);
+            far.1
+                .write_all(&report([2; 4], command, &[status]))
+                .unwrap();
+            assert_eq!(next(&windows)[7], status);
+            relay.reset();
+            relay.forward(&report(BROADCAST, INIT, &[1; 8]));
+            assert_eq!(next(&windows)[4..8], [ERROR, 0, 1, OTHER_ERROR]);
+            assert!(sessions.try_recv().is_err());
+        }
+    }
+
+    #[test]
+    fn a_token_request_without_an_answer_stops_everything() {
+        let (mut relay, sessions, windows) = relay();
+        let mut far = open(&mut relay, &sessions, &windows, [2; 4]);
+        relay.forward(&report([2; 4], CBOR, &[CLIENT_PIN, 0xa2, 1, 2, 2, 9]));
+        read(&mut far);
+        drop(far);
+        next(&windows);
+        relay.forward(&report(BROADCAST, INIT, &[1; 8]));
+        assert_eq!(next(&windows)[4..8], [ERROR, 0, 1, OTHER_ERROR]);
+        assert!(sessions.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_driver_that_leaves_during_a_token_request_stops_everything() {
+        let (mut relay, sessions, windows) = relay();
+        let mut far = open(&mut relay, &sessions, &windows, [2; 4]);
+        relay.forward(&report([2; 4], CBOR, &[CLIENT_PIN, 0xa2, 1, 2, 2, 9]));
+        read(&mut far);
+        relay.reset();
+        relay.forward(&report(BROADCAST, INIT, &[1; 8]));
+        assert_eq!(next(&windows)[4..8], [ERROR, 0, 1, OTHER_ERROR]);
+        assert!(sessions.try_recv().is_err());
     }
 
     #[test]
