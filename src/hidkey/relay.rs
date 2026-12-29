@@ -21,6 +21,7 @@ use crate::messages::{self, News, Reason};
 
 use super::{CANCEL, CBOR, CLIENT_PIN, ERROR, Frame, GET_INFO, INIT, frames};
 
+const CHANNEL_BUSY: u8 = 0x06;
 const INVALID_CHANNEL: u8 = 0x0b;
 const OTHER_ERROR: u8 = 0x7f;
 const KEEPALIVE: u8 = 0xbb;
@@ -338,7 +339,8 @@ fn listen(number: u64, mut from: Box<dyn Read + Send>, state: &Mutex<State>, sin
             session.token = None;
         }
         let refused = frame[4] == CBOR && PIN_ERRORS.contains(&frame[7])
-            || token && (frame[4] == ERROR || frame[7] != 0);
+            // Busy means that the request did not get to the key.
+            || token && frame[7] != 0 && (frame[4] != ERROR || frame[7] != CHANNEL_BUSY);
         if refused {
             shared.stopped = true;
             shared.session = None;
@@ -519,6 +521,20 @@ mod tests {
             assert_eq!(next(&windows)[4..8], [ERROR, 0, 1, OTHER_ERROR]);
             assert!(sessions.try_recv().is_err());
         }
+    }
+
+    #[test]
+    fn a_busy_key_stops_nothing() {
+        let (mut relay, sessions, windows) = relay();
+        let mut far = open(&mut relay, &sessions, &windows, [2; 4]);
+        relay.forward(&report([2; 4], CBOR, &[CLIENT_PIN, 0xa2, 1, 2, 2, 9]));
+        read(&mut far);
+        let busy = report([2; 4], ERROR, &[CHANNEL_BUSY]);
+        far.1.write_all(&busy).unwrap();
+        assert_eq!(next(&windows), busy);
+        let again = report([2; 4], CBOR, &[4]);
+        relay.forward(&again);
+        assert_eq!(read(&mut far), again);
     }
 
     #[test]
