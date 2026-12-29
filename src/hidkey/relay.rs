@@ -17,6 +17,8 @@ use std::{
 
 use serde_cbor::Value;
 
+use crate::messages::{self, News, Reason};
+
 use super::{CANCEL, CBOR, CLIENT_PIN, ERROR, Frame, GET_INFO, INIT, frames};
 
 const INVALID_CHANNEL: u8 = 0x0b;
@@ -88,8 +90,18 @@ fn refuse(sink: &Sink, channel: [u8; 4], code: u8) {
 /// The CBOR answers that are about a PIN: wrong, blocked, not authorized.
 const PIN_ERRORS: std::ops::RangeInclusive<u8> = 0x31..=0x34;
 
+/// Says why, and ends the connection of the app. Nothing starts it again by
+/// itself, so the next PIN is one that its owner decides to type.
 fn stop() {
-    crate::eprint!("Stopped after a refused PIN request. Start the connection again.");
+    if !messages::app() {
+        return crate::eprint!("{}", crate::attach::PIN_STOPPED);
+    }
+    News::Lost(Reason::said(crate::attach::PIN_STOPPED)).tell();
+    std::thread::spawn(|| {
+        // Windows still gets the answer that stopped this.
+        std::thread::sleep(Duration::from_millis(500));
+        std::process::exit(1);
+    });
 }
 
 /// What a report starts, without its contents: they can hold a PIN.
@@ -253,7 +265,10 @@ impl<C: FnMut() -> io::Result<Link>> Relay<C> {
                 Err(error) => {
                     state.failed = Some(Instant::now());
                     drop(state);
-                    crate::eprint!("{error}");
+                    // The app hears why from the check of the connection.
+                    if !messages::app() {
+                        crate::eprint!("{error}");
+                    }
                     return refuse(&self.sink, channel, OTHER_ERROR);
                 }
             }

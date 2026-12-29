@@ -73,6 +73,7 @@ pub fn reason(reason: &Reason, language: Lang) -> String {
         pair::STILL_OPEN => OLD_SESSION[l].into(),
         attach::MISSING => NO_USBIP[l].into(),
         attach::OPEN => LINK_OPEN[l].into(),
+        attach::PIN_STOPPED => PIN_STOPPED[l].into(),
         take::IN_USE => USED[l].into(),
         take::NOT_ALLOWED => NO_SWITCH[l].replace("{}", SWITCHING[l]),
         take::OLD => NEWER[l].into(),

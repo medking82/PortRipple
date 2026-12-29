@@ -7,18 +7,21 @@ mod relay;
 
 use std::{
     io,
-    process::{Child, ChildStdout, Stdio},
+    process::{Child, ChildStdout},
     ptr::null_mut,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, mpsc},
     time::Instant,
 };
 
-use crate::messages::{self, Messages};
+use crate::{
+    messages::{self, News, Reason},
+    scheduler::{self, Kind, Pool},
+};
 use serde_cbor::Value;
 use windows_sys::Win32::{
     Foundation::{
-        CloseHandle, ERROR_IO_PENDING, ERROR_PIPE_CONNECTED, GetLastError, HANDLE,
-        INVALID_HANDLE_VALUE, LocalFree,
+        CloseHandle, ERROR_ACCESS_DENIED, ERROR_IO_PENDING, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED,
+        GetLastError, HANDLE, INVALID_HANDLE_VALUE, LocalFree,
     },
     Security::{
         Authorization::{
@@ -463,36 +466,68 @@ impl Drop for Answers {
     }
 }
 
-/// A session like that of `key-stdio`: the other computer starts the share that
-/// the pairing allows.
-fn session(host: &str) -> io::Result<relay::Link> {
-    let mut child = crate::ssh(host)?
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
+/// A session with a computer that has said that it shares a key.
+fn session(pool: &Pool) -> io::Result<relay::Link> {
+    let (_, session) = pool.ready(Kind::Fido)?;
+    let mut child = session.child;
     let pipes = child.stdin.take().zip(child.stdout.take());
-    let (Some((to, from)), Some(messages)) = (pipes, child.stderr.take()) else {
+    let Some((to, from)) = pipes else {
         return Err(io::Error::other("ssh without pipes"));
     };
-    // Its thread ends with the process.
-    drop(Messages::read(messages, messages::show));
     Ok((Box::new(to), Box::new(Answers(from, child))))
 }
 
-/// Makes the security key of another computer the one that Windows sees.
-pub fn bridge(host: &str) -> io::Result<()> {
-    let host = crate::alias(host)?.to_owned();
-    let pipe = Arc::new(create()?);
+/// Whether the driver runs: Windows then has its key.
+pub fn installed() -> bool {
+    hidapi::HidApi::new().is_ok_and(|api| {
+        api.device_list().any(|device| {
+            (device.vendor_id(), device.product_id()) == (0x1209, 1)
+                && device.usage_page() == 0xf1d0
+        })
+    })
+}
+
+/// Whether another program has the pipe already.
+fn taken(e: &io::Error) -> bool {
+    // There is one instance, and the first one only.
+    let code = e.raw_os_error().map(|code| code as u32);
+    matches!(code, Some(ERROR_PIPE_BUSY | ERROR_ACCESS_DENIED))
+}
+
+/// Makes the security key of another computer the one that Windows sees. The
+/// app hears whether that computer answers.
+pub fn bridge(hosts: &str) -> io::Result<()> {
+    let pool = Arc::new(Pool::new(hosts)?);
+    let pipe = match create() {
+        Ok(pipe) => Arc::new(pipe),
+        // Another program has the pipe: one connection serves the driver.
+        Err(e) if messages::app() && taken(&e) => {
+            News::Lost(Reason::said(crate::attach::OPEN)).tell();
+            return Ok(());
+        }
+        Err(e) => return Err(e),
+    };
+    let (failed, failures) = mpsc::channel();
+    let mut failures = messages::app().then_some(failures);
     let (out, one) = (pipe.clone(), Mutex::new(()));
     let sink: relay::Sink = Arc::new(move |frame: &Frame| {
         // Two threads answer; their frames must not mix.
         let _one = one.lock();
         write(&out, frame);
     });
-    let mut relay = relay::Relay::new(|| session(&host), sink);
+    let shared = pool.clone();
+    let connect = move || {
+        session(&shared).inspect_err(|_| {
+            let _ = failed.send(());
+        })
+    };
+    let mut relay = relay::Relay::new(connect, sink);
     loop {
         wait(&pipe)?;
+        if let Some(failures) = failures.take() {
+            let pool = pool.clone();
+            std::thread::spawn(move || scheduler::check(&pool, Kind::Fido, &failures));
+        }
         while let Some(frame) = read(&pipe) {
             relay.forward(&frame);
         }

@@ -7,6 +7,13 @@ security key of a paired computer and connects again when that session ends;
 `portripple hidkey-stub` answers `CTAPHID_INIT` and `authenticatorGetInfo`
 itself, for tests without a key.
 
+With the driver installed, Connect on a paired security key in the app does the
+same, and Disconnect frees it. After one refused PIN request the connection
+ends: a key erases itself after eight wrong PINs.
+
+The computer with the key passes on no request for large blobs, so Windows does
+not hear that the key has them.
+
 The pipe is open to the person who started the program and to user-mode driver
 hosts. The driver only talks to a program of the console session.
 

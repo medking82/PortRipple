@@ -355,7 +355,7 @@ fn listen(host: &str, p: u16, check: bool) -> io::Result<()> {
     let (failed, failures) = std::sync::mpsc::channel();
     if check {
         let pool = pool.clone();
-        thread::spawn(move || scheduler::check(&pool, &failures));
+        thread::spawn(move || scheduler::check(&pool, scheduler::Kind::Port, &failures));
     }
     let count = Arc::new(AtomicUsize::new(0));
     for socket in listener.incoming() {
@@ -452,6 +452,11 @@ fn run(args: &[&str]) -> io::Result<()> {
         ["serve", d, name] => shares::serve(Path::new(d), name),
         #[cfg(all(feature = "desktop", windows))]
         ["hidkey-stub", copy @ ..] if copy.len() < 2 => hidkey::stand_in(copy.first().copied()),
+        #[cfg(all(feature = "desktop", windows))]
+        ["hidkey", host, input::UNTIL_EOF] => {
+            until_eof();
+            hidkey::bridge(host)
+        }
         #[cfg(all(feature = "desktop", windows))]
         ["hidkey", host] => hidkey::bridge(host),
         ["key-stdio", host] => {

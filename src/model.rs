@@ -294,6 +294,14 @@ impl Said {
         }
     }
 }
+/// Whether the driver of the virtual security key of Windows runs. Other
+/// systems, and the build without a window, have none.
+fn virtual_key() -> Option<bool> {
+    #[cfg(all(windows, feature = "desktop"))]
+    return Some(crate::hidkey::installed());
+    #[cfg(not(all(windows, feature = "desktop")))]
+    None
+}
 pub struct Tunnel {
     /// What the user entered. `label` changes to the host that answers.
     pub host: String,
@@ -336,11 +344,19 @@ impl Tunnel {
             }
             "Input".to_string()
         } else if kind == Way::Key {
-            if !cfg!(target_os = "linux") {
-                return Err(io::Error::other(lang::LINUX[language.0]));
+            if cfg!(target_os = "linux") {
+                cmd.args(["key", host, UNTIL_EOF]);
+                "FIDO2 / UHID".to_string()
+            } else {
+                match virtual_key() {
+                    Some(true) => cmd.args(["hidkey", host, UNTIL_EOF]),
+                    Some(false) => {
+                        return Err(io::Error::other(lang::NODRIVER[language.0]));
+                    }
+                    None => return Err(io::Error::other(lang::LINUX[language.0])),
+                };
+                "FIDO2".to_string()
             }
-            cmd.args(["key", host, UNTIL_EOF]);
-            "FIDO2 / UHID".to_string()
         } else {
             let n = port(p).map_err(|_| io::Error::other(lang::BADPORT[language.0]))?;
             cmd.args(["client", host, p, UNTIL_EOF]);
