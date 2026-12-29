@@ -6,6 +6,8 @@
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path "$PSScriptRoot\..\..\..").Path
 $package = "$repo\target\hidkey-package"
+$started = Get-Date
+$failed = $false
 Start-Transcript "$repo\target\hidkey-install.log" -Force | Out-Null
 try {
     $inf = "$package\portripple_hidkey.inf"
@@ -92,7 +94,17 @@ public static class RootDevice {
     'done'
 } catch {
     "FAILED: $_"
-    exit 1
+    $failed = $true
 } finally {
+    # What tells why a driver was refused, did not load or did not reach the pipe.
+    '--- driver log'
+    Get-ChildItem "$env:SystemRoot\ServiceProfiles\LocalService\AppData\Local\Temp", "$env:SystemRoot\SystemTemp", "$env:SystemRoot\Temp" -Filter portripple-hidkey-driver.log -ErrorAction SilentlyContinue |
+        ForEach-Object { $_.FullName; Get-Content $_.FullName -Tail 60 }
+    '--- setupapi.dev.log'
+    Get-Content "$env:SystemRoot\INF\setupapi.dev.log" -Tail 400 | Select-String 'portripple|PortRippleHidKey|sig:|!!!'
+    '--- user-mode driver framework events'
+    Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-Windows-DriverFrameworks-UserMode/Operational'; StartTime = $started } -MaxEvents 40 -ErrorAction SilentlyContinue |
+        Format-Table TimeCreated, Id, Message -Wrap
     Stop-Transcript | Out-Null
 }
+if ($failed) { exit 1 }

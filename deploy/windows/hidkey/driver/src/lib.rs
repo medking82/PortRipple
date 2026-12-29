@@ -2,6 +2,7 @@
 //! `mshidumdf.sys` and the named pipe of `PortRipple`; CTAPHID stays outside.
 
 mod device;
+mod log;
 mod pipe;
 
 use wdk_sys::{
@@ -18,6 +19,8 @@ pub unsafe extern "system" fn driver_entry(
     registry_path: PCUNICODE_STRING,
 ) -> NTSTATUS {
     wdk_panic::install_panic_hook();
+    log::line("driver loaded");
+    log::identity();
     let mut config = WDF_DRIVER_CONFIG {
         Size: size_of::<WDF_DRIVER_CONFIG>() as ULONG,
         EvtDriverDeviceAdd: Some(device::add),

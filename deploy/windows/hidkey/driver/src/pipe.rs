@@ -12,8 +12,8 @@ use std::{
 
 use windows_sys::Win32::{
     Foundation::{
-        CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_IO_PENDING, GENERIC_READ, GENERIC_WRITE,
-        GetLastError, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
+        CloseHandle, ERROR_IO_PENDING, GENERIC_READ, GENERIC_WRITE, GetLastError, HANDLE,
+        INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
     },
     Storage::FileSystem::{
         CreateFileW, FILE_FLAG_OVERLAPPED, OPEN_EXISTING, ReadFile, SECURITY_IDENTIFICATION,
@@ -28,6 +28,8 @@ use windows_sys::Win32::{
         },
     },
 };
+
+use crate::log;
 
 pub type Frame = [u8; 64];
 /// The same name as in `src/hidkey.rs` of `PortRipple`.
@@ -80,8 +82,19 @@ pub fn stop() {
 }
 
 fn run(stop: &Handle, received: fn(Frame)) {
+    let mut last = String::new();
     loop {
-        if let Some(pipe) = connect() {
+        let result = connect();
+        let state = match &result {
+            Ok(_) => "connected".to_owned(),
+            Err(why) => why.clone(),
+        };
+        // Every half second brings the same answer; write only what changes.
+        if state != last {
+            log::line(&state);
+            last = state;
+        }
+        if let Ok(pipe) = result {
             let pipe = Arc::new(pipe);
             if let Ok(mut slot) = PIPE.lock() {
                 *slot = Some(pipe.clone());
@@ -89,6 +102,8 @@ fn run(stop: &Handle, received: fn(Frame)) {
             while let Some(frame) = receive(&pipe, stop) {
                 received(frame);
             }
+            last = "disconnected".to_owned();
+            log::line(&last);
             if let Ok(mut slot) = PIPE.lock() {
                 *slot = None;
             }
@@ -100,7 +115,7 @@ fn run(stop: &Handle, received: fn(Frame)) {
     }
 }
 
-fn connect() -> Option<Handle> {
+fn connect() -> Result<Handle, String> {
     let name: Vec<u16> = NAME.encode_utf16().chain([0]).collect();
     // SAFETY: `name` ends in zero. The server may only learn who calls.
     let handle = unsafe {
@@ -117,21 +132,22 @@ fn connect() -> Option<Handle> {
     if handle == INVALID_HANDLE_VALUE {
         // SAFETY: reads the error of the call above.
         let error = unsafe { GetLastError() };
-        // Not there yet is the usual case; anything else is worth a debugger line.
-        if error != ERROR_FILE_NOT_FOUND {
-            wdk::println!("PortRipple pipe: error {error}");
-        }
-        return None;
+        return Err(format!("open the pipe: error {error}"));
     }
     let handle = Handle(handle);
     let mut session = 0;
     // SAFETY: the handle is open and `session` is valid for writing.
-    let ours = unsafe {
-        GetNamedPipeServerSessionId(handle.0, &mut session) != 0
-            && session == WTSGetActiveConsoleSessionId()
-    };
+    if unsafe { GetNamedPipeServerSessionId(handle.0, &mut session) } == 0 {
+        return Err("the session of the server is unknown".to_owned());
+    }
+    // SAFETY: takes nothing.
+    let console = unsafe { WTSGetActiveConsoleSessionId() };
     // Only the program of the person at this computer is a key.
-    ours.then_some(handle)
+    if session == console {
+        Ok(handle)
+    } else {
+        Err(format!("server in session {session}, console is {console}"))
+    }
 }
 
 fn overlapped(event: &Handle) -> OVERLAPPED {

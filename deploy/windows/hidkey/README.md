@@ -31,5 +31,9 @@ portripple hidkey-stub                 # as yourself
 .\deploy\windows\hidkey\uninstall.ps1  # as administrator
 ```
 
+If the stand-in keeps waiting, the driver notes why in
+`portripple-hidkey-driver.log` in the temporary directory of its host account,
+and `install.ps1` prints it with the setup and driver framework logs.
+
 The driver follows the outline of Microsoft's description of WDF HID minidrivers
 and of the `vhidmini2` sample, without its source.
