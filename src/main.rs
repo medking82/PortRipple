@@ -451,7 +451,7 @@ fn run(args: &[&str]) -> io::Result<()> {
         ["take", hosts @ ..] if !hosts.is_empty() => take::take(hosts),
         ["serve", d, name] => shares::serve(Path::new(d), name),
         #[cfg(all(feature = "desktop", windows))]
-        ["hidkey-stub"] => hidkey::stand_in(),
+        ["hidkey-stub", copy @ ..] if copy.len() < 2 => hidkey::stand_in(copy.first().copied()),
         #[cfg(all(feature = "desktop", windows))]
         ["hidkey", host] => hidkey::bridge(host),
         ["key-stdio", host] => {

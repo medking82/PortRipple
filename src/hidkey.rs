@@ -70,6 +70,8 @@ struct Message {
 #[derive(Default)]
 struct StandIn {
     channels: u32,
+    /// The getInfo answer of a real key, to see what Windows asks that one.
+    copied: Option<Vec<u8>>,
     partial: Option<Message>,
 }
 
@@ -123,7 +125,10 @@ impl StandIn {
                 frames(channel, INIT, &reply)
             }
             PING => frames(channel, PING, &message.data),
-            CBOR if message.data.first() == Some(&GET_INFO) => frames(channel, CBOR, &info()),
+            CBOR if message.data.first() == Some(&GET_INFO) => {
+                let own = || self.copied.clone().unwrap_or_else(info);
+                frames(channel, CBOR, &own())
+            }
             CBOR if message.data.first() == Some(&CLIENT_PIN) => {
                 frames(channel, CBOR, &pin(&message.data[1..]))
             }
@@ -401,13 +406,18 @@ fn leave(pipe: &Pipe) {
 }
 
 /// Waits for the driver and answers it until the program is stopped.
-pub fn stand_in() -> io::Result<()> {
+/// `copy` is a file with the getInfo answer of a key in hexadecimal.
+pub fn stand_in(copy: Option<&str>) -> io::Result<()> {
+    let copied = copy.map(answer_in).transpose()?;
     let pipe = create()?;
     let start = Instant::now();
     let log = |text: &str| crate::print!("{:9.3} {text}", start.elapsed().as_secs_f64());
     loop {
         wait(&pipe)?;
-        let mut key = StandIn::default();
+        let mut key = StandIn {
+            copied: copied.clone(),
+            ..StandIn::default()
+        };
         let mut part = None;
         // Contents are not logged: somebody can type their real PIN.
         while let Some(frame) = read(&pipe) {
@@ -425,6 +435,14 @@ pub fn stand_in() -> io::Result<()> {
         }
         leave(&pipe);
     }
+}
+
+/// The bytes of a file of hexadecimal pairs.
+fn answer_in(path: &str) -> io::Result<Vec<u8>> {
+    std::fs::read_to_string(path)?
+        .split_whitespace()
+        .map(|pair| u8::from_str_radix(pair, 16).map_err(io::Error::other))
+        .collect()
 }
 
 /// What the key says, and the ssh process behind it, reaped when done.
