@@ -126,7 +126,11 @@ impl StandIn {
             }
             PING => frames(channel, PING, &message.data),
             CBOR if message.data.first() == Some(&GET_INFO) => {
-                let own = || self.copied.clone().unwrap_or_else(info);
+                // As the relay would pass it on.
+                let own = || match &self.copied {
+                    Some(copied) => relay::without_large_blobs(copied),
+                    None => info(),
+                };
                 frames(channel, CBOR, &own())
             }
             CBOR if message.data.first() == Some(&CLIENT_PIN) => {

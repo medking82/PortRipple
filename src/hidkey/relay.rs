@@ -11,7 +11,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::{CANCEL, CBOR, CLIENT_PIN, ERROR, Frame, INIT, frames};
+use serde_cbor::Value;
+
+use super::{CANCEL, CBOR, CLIENT_PIN, ERROR, Frame, GET_INFO, INIT, frames};
 
 const INVALID_CHANNEL: u8 = 0x0b;
 const OTHER_ERROR: u8 = 0x7f;
@@ -33,8 +35,10 @@ struct Session {
     /// The channel of a request without an answer yet.
     waiting: Option<[u8; 4]>,
     answered: bool,
+    /// The channel that asked what the key can do.
+    asked: Option<[u8; 4]>,
     /// A PIN request that is still arriving: its channel, length and bytes.
-    pin: Option<([u8; 4], usize, Vec<u8>)>,
+    pin: Option<Gathered>,
 }
 
 #[derive(Default)]
@@ -72,23 +76,69 @@ pub(super) fn name(frame: &Frame) -> String {
     }
 }
 
+/// A message whose frames are still arriving.
+pub(super) struct Gathered {
+    channel: [u8; 4],
+    length: usize,
+    data: Vec<u8>,
+}
+
+impl Gathered {
+    fn start(frame: &Frame) -> Self {
+        let length = usize::from(u16::from_be_bytes([frame[5], frame[6]]));
+        Self {
+            channel: frame[..4].try_into().unwrap(),
+            length,
+            data: frame[7..7 + length.min(57)].to_vec(),
+        }
+    }
+    fn add(&mut self, frame: &Frame) {
+        let wanted = (self.length - self.data.len()).min(59);
+        self.data.extend_from_slice(&frame[5..5 + wanted]);
+    }
+    fn complete(&self) -> bool {
+        self.data.len() == self.length
+    }
+}
+
+/// The answer to getInfo without large blobs. Windows would ask for the right
+/// to write them together with the right to sign in, which the other computer
+/// refuses, and it passes on no request that writes them anyway.
+pub(super) fn without_large_blobs(answer: &[u8]) -> Vec<u8> {
+    let unchanged = || answer.to_vec();
+    let Some((0, body)) = answer.split_first() else {
+        return unchanged();
+    };
+    let Ok(Value::Map(mut map)) = serde_cbor::from_slice::<Value>(body) else {
+        return unchanged();
+    };
+    // Extensions, options and the room for large blobs.
+    if let Some(Value::Array(extensions)) = map.get_mut(&Value::Integer(2)) {
+        extensions.retain(|e| *e != Value::Text("largeBlobKey".into()));
+    }
+    if let Some(Value::Map(options)) = map.get_mut(&Value::Integer(4)) {
+        options.remove(&Value::Text("largeBlobs".into()));
+    }
+    map.remove(&Value::Integer(11));
+    let mut changed = vec![0];
+    match serde_cbor::to_vec(&Value::Map(map)) {
+        Ok(body) => changed.extend(body),
+        Err(_) => return unchanged(),
+    }
+    changed
+}
+
 /// What kind of PIN request a whole one is, to see which the other computer
 /// refuses. Only numbers that say what is asked for, never the PIN or keys.
-pub(super) fn pin_request(
-    part: &mut Option<([u8; 4], usize, Vec<u8>)>,
-    frame: &Frame,
-) -> Option<String> {
-    let channel: [u8; 4] = frame[..4].try_into().unwrap();
+pub(super) fn pin_request(part: &mut Option<Gathered>, frame: &Frame) -> Option<String> {
     if frame[4] == CBOR && frame[7] == CLIENT_PIN {
-        let length = usize::from(u16::from_be_bytes([frame[5], frame[6]]));
-        *part = Some((channel, length, frame[7..7 + length.min(57)].to_vec()));
+        *part = Some(Gathered::start(frame));
     } else if frame[4] & 0x80 == 0
-        && let Some((_, length, data)) = part.as_mut().filter(|p| p.0 == channel)
+        && let Some(part) = part.as_mut().filter(|p| p.channel == frame[..4])
     {
-        let wanted = (*length - data.len()).min(59);
-        data.extend_from_slice(&frame[5..5 + wanted]);
+        part.add(frame);
     }
-    let (_, _, data) = part.take_if(|p| p.2.len() == p.1)?;
+    let data = part.take_if(|p| p.complete())?.data;
     let body = data.get(1..)?;
     let Ok(value) = serde_cbor::from_slice::<serde_cbor::Value>(body) else {
         return Some("PIN request that cannot be read".into());
@@ -156,6 +206,7 @@ impl<C: FnMut() -> io::Result<Link>> Relay<C> {
                         channels: Vec::new(),
                         waiting: None,
                         answered: false,
+                        asked: None,
                         pin: None,
                     });
                     let (shared, sink) = (self.state.clone(), self.sink.clone());
@@ -185,6 +236,8 @@ impl<C: FnMut() -> io::Result<Link>> Relay<C> {
         if first && command != CANCEL {
             crate::print!("Windows: {}", name(frame));
             session.waiting = Some(channel);
+            let get_info = command == CBOR && frame[5..8] == [0, 1, GET_INFO];
+            session.asked = get_info.then_some(channel);
         }
         if session
             .to
@@ -203,6 +256,7 @@ impl<C: FnMut() -> io::Result<Link>> Relay<C> {
 /// Hands the answers of one session to Windows until it ends.
 fn listen(number: u64, mut from: Box<dyn Read + Send>, state: &Mutex<State>, sink: &Sink) {
     let mut frame = [0; 64];
+    let mut info = None;
     while from.read_exact(&mut frame).is_ok() {
         let mut shared = lock(state);
         let Some(session) = shared.session.as_mut().filter(|s| s.number == number) else {
@@ -217,8 +271,28 @@ fn listen(number: u64, mut from: Box<dyn Read + Send>, state: &Mutex<State>, sin
             crate::print!("key: {}", name(&frame));
             session.waiting = session.waiting.filter(|waiting| *waiting != channel);
         }
+        if frame[4] == CBOR && session.asked == Some(channel) {
+            session.asked = None;
+            info = Some(Gathered::start(&frame));
+        }
         drop(shared);
-        sink(&frame);
+        let own = info.as_ref().is_some_and(|part: &Gathered| {
+            part.channel == channel && (frame[4] == CBOR || frame[4] & 0x80 == 0)
+        });
+        if !own {
+            sink(&frame);
+            continue;
+        }
+        if frame[4] != CBOR
+            && let Some(part) = &mut info
+        {
+            part.add(&frame);
+        }
+        if let Some(part) = info.take_if(|part| part.complete()) {
+            frames(channel, CBOR, &without_large_blobs(&part.data))
+                .iter()
+                .for_each(|frame| sink(frame));
+        }
     }
     let mut shared = lock(state);
     if shared.session.as_ref().is_none_or(|s| s.number != number) {
@@ -310,6 +384,43 @@ mod tests {
             pin_request(&mut part, &parts[1]).unwrap(),
             "PIN request 9 with permissions 3, fields [1, 2, 6, 9, 10], canonical true"
         );
+    }
+
+    #[test]
+    fn windows_does_not_hear_of_large_blobs() {
+        let text = |t: &str| Value::Text(t.into());
+        let map = |entries: Vec<(Value, Value)>| Value::Map(entries.into_iter().collect());
+        let answer = |extensions: Vec<Value>, options: Vec<(Value, Value)>, room: bool| {
+            let mut entries = vec![
+                (Value::Integer(2), Value::Array(extensions)),
+                (Value::Integer(3), Value::Bytes(vec![7; 100])),
+                (Value::Integer(4), map(options)),
+            ];
+            if room {
+                entries.push((Value::Integer(11), Value::Integer(4096)));
+            }
+            let mut all = vec![0];
+            all.extend(serde_cbor::to_vec(&map(entries)).unwrap());
+            all
+        };
+        let pin = (text("clientPin"), Value::Bool(true));
+        let blobs = (text("largeBlobs"), Value::Bool(true));
+        let full = answer(
+            vec![text("largeBlobKey"), text("hmac-secret")],
+            vec![pin.clone(), blobs],
+            true,
+        );
+        let (mut relay, sessions, windows) = relay();
+        let mut far = open(&mut relay, &sessions, &windows, [2; 4]);
+        relay.forward(&report([2; 4], CBOR, &[GET_INFO]));
+        read(&mut far);
+        for frame in frames([2; 4], CBOR, &full) {
+            far.1.write_all(&frame).unwrap();
+        }
+        let expected = answer(vec![text("hmac-secret")], vec![pin], false);
+        for frame in frames([2; 4], CBOR, &expected) {
+            assert_eq!(next(&windows), frame);
+        }
     }
 
     #[test]
